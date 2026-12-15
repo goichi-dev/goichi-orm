@@ -37,3 +37,9 @@ version is bumped for breaking changes.
   within a batch, an auto-numbered key as the target, and on MySQL/MariaDB a
   second unique key the rows could hit or a partial index are errors.
 - `orm.MariaDB` is its own dialect value (MariaDB upserts with `VALUES()`).
+- `orm.Check(ctx, db, models...)` compares structs with their tables at startup
+  or in CI: missing tables and columns, column types a field cannot hold,
+  NULL-able columns read into fields that cannot be NULL, unwritten NOT NULL
+  columns without a default, the primary key and its default, declared unique
+  keys (on Postgres through `EXPLAIN INSERT ... ON CONFLICT`), and on
+  MySQL/MariaDB unique indexes the struct does not declare.
