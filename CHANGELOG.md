@@ -34,6 +34,11 @@ version is bumped for breaking changes.
   rollback on error or panic.
 - `OnQuery` hook with the statement, value count, duration and error, never
   the values.
+- `orm.Date` and `orm.TimeOfDay` for `DATE` and `TIME` columns: no zone that
+  could move a birth date to the day before, `"2026-12-16"` and `"08:30"` in
+  JSON, and an error for a day or time that does not exist or was never set.
+- `orm.Model` to embed: `ID`, `CreatedAt` and `UpdatedAt`, without a
+  `DeletedAt`.
 - `Insert`, `InsertAll`, `Update`, `UpdateWhere`, `Delete` and `DeleteWhere`
   for structs with a `TableName` method. Zero values are written (tag
   `db:",default"` to use the column default), `Update` writes only the listed

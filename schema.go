@@ -325,6 +325,9 @@ func sameSet(a, b []string, eq func(a, b string) bool) bool {
 }
 
 func canHoldNull(t reflect.Type) bool {
+	if t == dateType || t == timeOfDayType {
+		return false
+	}
 	return slices.Contains(nullableKinds, t.Kind()) || reflect.PointerTo(t).Implements(scannerType)
 }
 
@@ -338,10 +341,15 @@ func fieldFits(t reflect.Type, dbType string) string {
 		}
 		return ""
 	}
-	if reflect.PointerTo(t).Implements(scannerType) {
+	ty := strings.ToLower(dbType)
+	switch {
+	case t == dateType && ty != "date":
+		return "which an orm.Date cannot read"
+	case t == timeOfDayType && (!strings.HasPrefix(ty, "time") || strings.HasPrefix(ty, "timestamp") || strings.Contains(ty, "with time zone")):
+		return "which an orm.TimeOfDay cannot read"
+	case reflect.PointerTo(t).Implements(scannerType):
 		return ""
 	}
-	ty := strings.ToLower(dbType)
 	isInt := hasAny(ty, "int", "serial") && !hasAny(ty, "interval", "point")
 	isNum := isInt || hasAny(ty, "numeric", "decimal", "real", "double", "float")
 	switch t.Kind() {
