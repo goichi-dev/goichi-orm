@@ -54,3 +54,10 @@ version is bumped for breaking changes.
   MySQL and MariaDB run statement by statement with `DELIMITER` support, and
   a failure leaves the row dirty, which blocks further runs until fixed by
   hand. `orm.MigrationStatus` and `orm.ReadMigrations` list them.
+- `orm.Draft(ctx, db, models...)` writes the SQL of a new migration from
+  structs: `CREATE TABLE`, `ADD COLUMN` (NOT NULL columns get a zero
+  `DEFAULT`) and `CREATE UNIQUE INDEX` (with `LOWER`/`UPPER` and partial
+  indexes), types from Go types or the GORM tags `type`, `size`, `not null`
+  and `default`. It never drops or changes what exists; every other
+  difference, an unknown type and an index name already in use become
+  `-- TODO` comments.
