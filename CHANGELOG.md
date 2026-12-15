@@ -16,6 +16,13 @@ version is bumped for breaking changes.
   literal `?`. Strings, quoted names, comments and dollar quotes are skipped
   by each dialect's rules; count and style mistakes are errors before
   anything is sent.
+- `orm.Filter` for a `WHERE` whose conditions depend on the request and
+  `orm.Sort(input, columns...)` for an `ORDER BY` the client picks, both
+  passed as the value of a placeholder. Their SQL text must be constant, or
+  it does not compile; columns not listed are `ErrSort`; an empty `Filter` in
+  a statement that changes rows is `ErrNoCondition`; a `Filter` or `Sort` in
+  the wrong place, and a plain value after `ORDER BY ?` or `GROUP BY ?`, are
+  errors.
 - `Select[T]` and `Get[T]` into structs (by `db` tag, GORM `column` tag or
   snake_case name), struct pointers or single columns. Unmatched columns are
   errors.

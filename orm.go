@@ -122,6 +122,9 @@ func (db *DB) Dialect() Dialect { return db.dialect }
 
 // Exec runs a statement that returns no rows.
 func (db *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if err := checkFilters(query, args, true); err != nil {
+		return nil, err
+	}
 	q, values, err := bind(db.dialect, query, args)
 	if err != nil {
 		return nil, err
@@ -131,6 +134,9 @@ func (db *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, 
 
 // Rows runs a query and returns the rows to read one by one. Close them.
 func (db *DB) Rows(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if err := checkFilters(query, args, false); err != nil {
+		return nil, err
+	}
 	q, values, err := bind(db.dialect, query, args)
 	if err != nil {
 		return nil, err

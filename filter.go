@@ -1,0 +1,295 @@
+package orm
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+const (
+	posValue = iota
+	posCondition
+	posOrder
+	posComma
+	posGroup
+)
+
+var (
+	// ErrSort is returned when the input given to Sort names a column that is
+	// not in its list, or the same one twice. It is the client's mistake: 400.
+	ErrSort = errors.New("orm: cannot sort by this")
+
+	errFragment = errors.New("orm: a Filter or Sort stands for a ? or @name, not for $1 or an Array")
+)
+
+// constSQL only accepts constant strings from other packages, so SQL text
+// built from a request does not compile.
+type constSQL string
+
+type fragment struct {
+	filter Filter
+	order  Order
+	sort   bool
+}
+
+func (f *fragment) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
+	if f.sort {
+		return f.order.writeSQL(d, b)
+	}
+	return f.filter.writeSQL(d, b, out)
+}
+
+// Filter is a WHERE condition put together at run time, for a search where
+// each field may be left out. Pass it as the value of a placeholder:
+//
+//	var f orm.Filter
+//	f.Add("hosp = ?", hosp)
+//	if name != "" {
+//		f.Add("name LIKE ?", name+"%")
+//	}
+//	orm.Select[Patient](ctx, db, "SELECT * FROM patients WHERE ?", f)
+//
+// A Filter with nothing added matches every row when reading, and is
+// ErrNoCondition in a statement that changes rows.
+type Filter struct{ conds []cond }
+
+type cond struct {
+	text constSQL
+	args []any
+}
+
+// Add appends a condition; a row must meet all of them. It uses ?
+// placeholders as queries do, lists included, and may hold an OR: each
+// condition gets its own parentheses. The text must be a constant, so text
+// from a request does not compile; values go in args.
+func (f *Filter) Add(condition constSQL, args ...any) {
+	f.conds = append(f.conds, cond{condition, slices.Clone(args)})
+}
+
+// Empty reports whether nothing was added.
+func (f Filter) Empty() bool { return len(f.conds) == 0 }
+
+func (f Filter) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
+	if f.Empty() {
+		b.WriteString("(1 = 1)")
+		return nil
+	}
+	b.WriteByte('(')
+	for i, c := range f.conds {
+		if i > 0 {
+			b.WriteString(" AND ")
+		}
+		if err := c.writeSQL(d, b, out); err != nil {
+			return fmt.Errorf("%w (in Filter condition %q)", err, string(c.text))
+		}
+	}
+	b.WriteByte(')')
+	return nil
+}
+
+func (c cond) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
+	text := string(c.text)
+	if strings.TrimSpace(text) == "" {
+		return errors.New("orm: empty condition")
+	}
+	if strings.Contains(text, "--") || strings.Contains(text, "/*") || (d.kind == kindMySQL && strings.Contains(text, "#")) {
+		return errors.New("orm: a comment could hide the conditions after it")
+	}
+	p, err := parseCached(d, text, false)
+	if err != nil {
+		return err
+	}
+	if p.style == styleDollar {
+		return errors.New("orm: use ? placeholders")
+	}
+	for _, v := range c.args {
+		if _, ok := asFragment(v); ok {
+			return errors.New("orm: a Filter or Sort cannot go inside a Filter; write an OR in one condition")
+		}
+	}
+	if len(c.args) != len(p.params) {
+		return fmt.Errorf("orm: %d values given for %d placeholders", len(c.args), len(p.params))
+	}
+	b.WriteByte('(')
+	if err := p.write(d, b, out, func(i int, _ string) (any, error) { return c.args[i], nil }); err != nil {
+		return err
+	}
+	b.WriteByte(')')
+	return nil
+}
+
+// Order is the result of Sort.
+type Order struct {
+	terms []term
+	err   error
+}
+
+type term struct {
+	column string
+	desc   bool
+}
+
+// Sort turns a sort order from a request, such as "name" or
+// "-created_at,name" (- is descending), into the value of the placeholder
+// after ORDER BY. Only the listed columns are allowed, written as here;
+// anything else is ErrSort. An empty input sorts by the first column; for
+// another default use cmp.Or(input, "-created_at").
+//
+//	orm.Select[Patient](ctx, db, "SELECT * FROM patients ORDER BY ?",
+//		orm.Sort(input, "name", "created_at"))
+func Sort(input string, columns ...constSQL) Order {
+	if len(columns) == 0 {
+		return Order{err: errors.New("orm: Sort needs the columns that may be sorted by")}
+	}
+	if strings.TrimSpace(input) == "" {
+		return Order{terms: []term{{column: string(columns[0])}}}
+	}
+	var o Order
+	for name := range strings.SplitSeq(input, ",") {
+		name, desc := strings.CutPrefix(strings.TrimSpace(name), "-")
+		i := slices.Index(columns, constSQL(name))
+		if i < 0 || slices.ContainsFunc(o.terms, func(t term) bool { return t.column == name }) {
+			return Order{err: fmt.Errorf("%w; use each of these at most once: %s", ErrSort, joinColumns(columns))}
+		}
+		o.terms = append(o.terms, term{string(columns[i]), desc})
+	}
+	return o
+}
+
+func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
+	if o.err != nil {
+		return o.err
+	}
+	if len(o.terms) == 0 {
+		return errors.New("orm: an Order comes from orm.Sort")
+	}
+	for i, t := range o.terms {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(quoteIdent(d, t.column))
+		if t.desc {
+			b.WriteString(" DESC")
+		}
+	}
+	return nil
+}
+
+func joinColumns(columns []constSQL) string {
+	names := make([]string, len(columns))
+	for i, c := range columns {
+		names[i] = string(c)
+	}
+	return strings.Join(names, ", ")
+}
+
+// position says what the text before a placeholder makes of it, so a Filter
+// or Sort in the wrong place, or a plain value after ORDER BY, is an error
+// and not a query that quietly does something else.
+func position(before string) byte {
+	before = strings.TrimRight(before, " \t\r\n")
+	if strings.HasSuffix(before, ",") {
+		return posComma
+	}
+	last, rest := lastWord(before)
+	switch last {
+	case "WHERE", "AND", "OR", "NOT", "ON", "HAVING", "WHEN":
+		return posCondition
+	case "BY":
+		switch prev, _ := lastWord(strings.TrimRight(rest, " \t\r\n")); prev {
+		case "ORDER":
+			return posOrder
+		case "GROUP":
+			return posGroup
+		}
+	}
+	return posValue
+}
+
+func lastWord(s string) (word, rest string) {
+	i := len(s)
+	for i > 0 && isIdent(s[i-1]) {
+		i--
+	}
+	return strings.ToUpper(s[i:]), s[:i]
+}
+
+func checkPosition(pos byte, sort, isFragment bool) error {
+	if !isFragment {
+		switch pos {
+		case posOrder:
+			return errors.New("orm: ORDER BY ? with a plain value does not sort; use orm.Sort")
+		case posGroup:
+			return errors.New("orm: GROUP BY ? with a plain value does not group; write the column")
+		}
+		return nil
+	}
+	if !sort && pos != posCondition {
+		return errors.New("orm: a Filter goes after WHERE, AND, OR, NOT, ON, HAVING or WHEN")
+	}
+	if sort && pos != posOrder && pos != posComma {
+		return errors.New("orm: a Sort goes after ORDER BY, or after a comma in it")
+	}
+	return nil
+}
+
+func asFragment(v any) (fragment, bool) {
+	switch f := v.(type) {
+	case Filter:
+		return fragment{filter: f}, true
+	case *Filter:
+		if f == nil {
+			return fragment{}, true
+		}
+		return fragment{filter: *f}, true
+	case Order:
+		return fragment{order: f, sort: true}, true
+	case *Order:
+		if f == nil {
+			return fragment{sort: true}, true
+		}
+		return fragment{order: *f, sort: true}, true
+	}
+	return fragment{}, false
+}
+
+func checkFilters(query string, args []any, exec bool) error {
+	for _, v := range args {
+		switch a := v.(type) {
+		case sql.NamedArg:
+			v = a.Value
+		case map[string]any:
+			for _, v := range a {
+				if emptyFilter(v) && (exec || changesRows(query)) {
+					return ErrNoCondition
+				}
+			}
+			continue
+		}
+		if emptyFilter(v) && (exec || changesRows(query)) {
+			return ErrNoCondition
+		}
+	}
+	return nil
+}
+
+func emptyFilter(v any) bool {
+	switch f := v.(type) {
+	case Filter:
+		return f.Empty()
+	case *Filter:
+		return f == nil || f.Empty()
+	}
+	return false
+}
+
+func changesRows(query string) bool {
+	for word := range strings.FieldsFuncSeq(query, func(r rune) bool { return r > 127 || !isIdent(byte(r)) }) {
+		if strings.EqualFold(word, "delete") || strings.EqualFold(word, "update") {
+			return true
+		}
+	}
+	return false
+}
