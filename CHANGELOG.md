@@ -43,3 +43,14 @@ version is bumped for breaking changes.
   columns without a default, the primary key and its default, declared unique
   keys (on Postgres through `EXPLAIN INSERT ... ON CONFLICT`), and on
   MySQL/MariaDB unique indexes the struct does not declare.
+- `orm.Migrate(ctx, db, fsys)` applies versioned SQL files (`0001_name.sql`,
+  `embed.FS` or any `fs.FS`) in order, each once, recorded with checksums in
+  `goichi_orm_migrations` (`orm.MigrationsTable` to rename). Every check runs
+  before anything is applied: changed, deleted or dirty migrations, duplicate
+  versions, and files older than the newest applied one
+  (`orm.AllowOutOfOrder`). A database lock (`pg_advisory_lock`, `GET_LOCK`)
+  makes instances take turns. Postgres runs each file in one transaction
+  with its record (`-- orm:no-transaction` for `CREATE INDEX CONCURRENTLY`);
+  MySQL and MariaDB run statement by statement with `DELIMITER` support, and
+  a failure leaves the row dirty, which blocks further runs until fixed by
+  hand. `orm.MigrationStatus` and `orm.ReadMigrations` list them.

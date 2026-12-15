@@ -1,0 +1,689 @@
+package orm
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io/fs"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	defaultMigrationsTable = "goichi_orm_migrations"
+	maxVersionDigits       = 18
+	maxMigrationName       = 255
+	asciiSpace             = " \t\n\r\f\v"
+)
+
+var txControl = []string{"BEGIN", "START", "COMMIT", "ROLLBACK", "ABORT"}
+
+// Migration is one versioned SQL file, read by ReadMigrations.
+type Migration struct {
+	// Version is the number the file name starts with; files run in its order.
+	Version int64
+	// Name is the rest of the file name, without the extension.
+	Name string
+	// File is the file name as found.
+	File string
+	// SQL is the file's text.
+	SQL string
+	// NoTransaction is set by a leading "-- orm:no-transaction" comment.
+	NoTransaction bool
+
+	checksum string
+}
+
+// MigrationState is one migration as MigrationStatus sees it.
+type MigrationState struct {
+	Version int64
+	Name    string
+	// Applied is true when the database has a row for the version.
+	Applied bool
+	// AppliedAt is when it was applied, in UTC.
+	AppliedAt time.Time
+	// Dirty marks a migration that started without a transaction and did not
+	// finish. Migrate refuses to run until the row is fixed by hand.
+	Dirty bool
+	// Changed marks an applied migration whose file is no longer the same.
+	Changed bool
+	// Missing marks an applied migration that has no file any more.
+	Missing bool
+}
+
+// MigrateOption changes Migrate and MigrationStatus.
+type MigrateOption func(*migrateConfig)
+
+type migrateConfig struct {
+	table      string
+	outOfOrder bool
+}
+
+type appliedRow struct {
+	Version  int64  `db:"version"`
+	Name     string `db:"name"`
+	Checksum string `db:"checksum"`
+	Dirty    bool   `db:"dirty"`
+	At       string `db:"applied_at"`
+}
+
+type conner interface {
+	Conn(ctx context.Context) (*sql.Conn, error)
+}
+
+// MigrationsTable names the table that records applied migrations, in
+// lowercase letters, digits and underscores, with an optional schema:
+// "app_migrations" or "ops.migrations". The default is goichi_orm_migrations.
+func MigrationsTable(name string) MigrateOption {
+	return func(c *migrateConfig) { c.table = name }
+}
+
+// AllowOutOfOrder lets Migrate apply a migration whose version is lower than
+// one already applied, as happens when branches are merged. Without it that
+// is an error.
+func AllowOutOfOrder() MigrateOption {
+	return func(c *migrateConfig) { c.outOfOrder = true }
+}
+
+// ReadMigrations reads the migration files at the top of fsys: names of the
+// form 0001_create_users.sql, a version of up to 18 digits, an underscore and
+// a name. A .up.sql ending is read as .sql and .down.sql files are skipped,
+// so a folder made for golang-migrate can be used. Other files and folders
+// are skipped; a .sql file with another kind of name, or two files with the
+// same version, is an error. Pass fs.Sub(embedded, "migrations") for files
+// embedded from a folder.
+func ReadMigrations(fsys fs.FS) ([]Migration, error) {
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return nil, fmt.Errorf("orm: read migrations: %w", err)
+	}
+	var (
+		ms   []Migration
+		dirs []string
+		errs []error
+	)
+	for _, e := range entries {
+		file := e.Name()
+		if e.IsDir() {
+			dirs = append(dirs, file)
+			continue
+		}
+		if !strings.HasSuffix(file, ".sql") || strings.HasSuffix(file, ".down.sql") {
+			continue
+		}
+		m, err := migrationFromName(file)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		data, err := fs.ReadFile(fsys, file)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("orm: read migration %s: %w", file, err))
+			continue
+		}
+		text := strings.TrimPrefix(string(data), "\uFEFF")
+		if !utf8.ValidString(text) {
+			errs = append(errs, fmt.Errorf("orm: migration %s is not UTF-8", file))
+			continue
+		}
+		m.SQL = text
+		sum := sha256.Sum256([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
+		m.checksum = hex.EncodeToString(sum[:])
+		if m.NoTransaction, err = migrationDirectives(text); err != nil {
+			errs = append(errs, fmt.Errorf("orm: migration %s: %w", file, err))
+			continue
+		}
+		ms = append(ms, m)
+	}
+	slices.SortFunc(ms, func(a, b Migration) int {
+		if a.Version != b.Version {
+			return compareInt(a.Version, b.Version)
+		}
+		return strings.Compare(a.File, b.File)
+	})
+	for i := 1; i < len(ms); i++ {
+		if ms[i].Version == ms[i-1].Version {
+			errs = append(errs, fmt.Errorf("orm: migrations %s and %s have the same version %d", ms[i-1].File, ms[i].File, ms[i].Version))
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	if len(ms) == 0 {
+		if len(dirs) > 0 {
+			return nil, fmt.Errorf("orm: no migration files found, only folders (%s); pass fs.Sub(fsys, %q)", strings.Join(dirs, ", "), dirs[0])
+		}
+		return nil, errors.New("orm: no migration files found")
+	}
+	return ms, nil
+}
+
+func compareInt(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+func migrationFromName(file string) (Migration, error) {
+	base := strings.TrimSuffix(strings.TrimSuffix(file, ".sql"), ".up")
+	i := 0
+	for i < len(base) && isDigit(base[i]) {
+		i++
+	}
+	bad := func(why string) (Migration, error) {
+		return Migration{}, fmt.Errorf("orm: migration file %s: %s; name files like 0001_create_users.sql", file, why)
+	}
+	switch {
+	case i == 0:
+		return bad("no version number at the start")
+	case i > maxVersionDigits:
+		return bad(fmt.Sprintf("version longer than %d digits", maxVersionDigits))
+	case i == len(base) || base[i] != '_':
+		return bad("no underscore after the version")
+	case i+1 == len(base):
+		return bad("no name after the version")
+	case len(base)-i-1 > maxMigrationName:
+		return bad(fmt.Sprintf("name longer than %d bytes", maxMigrationName))
+	case !utf8.ValidString(base):
+		return bad("name is not UTF-8")
+	}
+	v, err := strconv.ParseInt(base[:i], 10, 64)
+	if err != nil || v == 0 {
+		return bad("version must be 1 or more")
+	}
+	return Migration{Version: v, Name: base[i+1:], File: file}, nil
+}
+
+func migrationDirectives(text string) (noTx bool, err error) {
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		rest, ok := strings.CutPrefix(line, "--")
+		if !ok {
+			break
+		}
+		d, ok := strings.CutPrefix(strings.TrimSpace(rest), "orm:")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(d) {
+		case "no-transaction":
+			noTx = true
+		default:
+			return false, fmt.Errorf("unknown directive %q (known: orm:no-transaction)", line)
+		}
+	}
+	return noTx, nil
+}
+
+// Migrate applies the migrations in fsys (see ReadMigrations) that the
+// database has not applied yet, in version order, and returns the ones it
+// applied. db must run on a database (a *sql.DB or *sql.Conn), not inside a
+// transaction. Instances that start together take turns: a database lock
+// (pg_advisory_lock, or GET_LOCK on MySQL and MariaDB) is held while
+// migrating, so each migration runs once.
+//
+// Nothing runs unless every check passes first: an applied migration whose
+// file changed (by checksum; line endings do not count) or is gone, one left
+// dirty, a pending migration older than an applied one (see
+// AllowOutOfOrder), and every pending file must split into statements.
+//
+// On Postgres each file runs in one transaction with its record, so a
+// failure leaves nothing behind. A file that starts with the comment
+// "-- orm:no-transaction" (for CREATE INDEX CONCURRENTLY and the like) runs
+// statement by statement outside one. MySQL and MariaDB commit most DDL as
+// they go, so there every file runs that way. Such a file is recorded as
+// dirty before its first statement and marked done after its last; when one
+// fails it stays dirty, the error says which statement, and Migrate refuses
+// to run again until the row is fixed by hand: finish the work and set dirty
+// to false, or undo it and delete the row.
+func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]Migration, error) {
+	cfg, err := migrateOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	files, err := ReadMigrations(fsys)
+	if err != nil {
+		return nil, err
+	}
+	if db.inTx {
+		return nil, errors.New("orm: Migrate needs a database, not a transaction")
+	}
+	var (
+		conn  *sql.Conn
+		owned bool
+	)
+	switch q := db.q.(type) {
+	case *sql.Conn:
+		conn = q
+	case conner:
+		if conn, err = q.Conn(ctx); err != nil {
+			return nil, err
+		}
+		owned = true
+		defer conn.Close()
+	default:
+		return nil, fmt.Errorf("orm: Migrate needs a *sql.DB or *sql.Conn, not %T", db.q)
+	}
+	cdb := &DB{q: conn, dialect: db.dialect, cfg: db.cfg}
+	unlock, err := cdb.migrationLock(ctx, cfg.table)
+	if err != nil {
+		if owned {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		return nil, err
+	}
+	defer func() {
+		if !unlock() {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	if err := cdb.createMigrationsTable(ctx, cfg.table); err != nil {
+		return nil, err
+	}
+	rows, err := Select[appliedRow](ctx, cdb, cdb.appliedQuery(cfg.table))
+	if err != nil {
+		return nil, err
+	}
+	pending, err := pendingMigrations(db.dialect, files, rows, cfg)
+	if err != nil {
+		return nil, err
+	}
+	var done []Migration
+	for _, p := range pending {
+		if err := cdb.applyMigration(ctx, cfg.table, p); err != nil {
+			return done, err
+		}
+		done = append(done, p.Migration)
+	}
+	return done, nil
+}
+
+// MigrationStatus lists every migration in fsys and every one the database
+// has recorded, in version order, without changing anything and without the
+// lock. A database without the migrations table has applied none.
+func MigrationStatus(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]MigrationState, error) {
+	cfg, err := migrateOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	files, err := ReadMigrations(fsys)
+	if err != nil {
+		return nil, err
+	}
+	var rows []appliedRow
+	exists, err := db.tableExists(ctx, cfg.table)
+	if err != nil {
+		return nil, err
+	}
+	if exists {
+		if rows, err = Select[appliedRow](ctx, db, db.appliedQuery(cfg.table)); err != nil {
+			return nil, err
+		}
+	}
+	byVersion := make(map[int64]appliedRow, len(rows))
+	for _, r := range rows {
+		byVersion[r.Version] = r
+	}
+	var out []MigrationState
+	for _, f := range files {
+		s := MigrationState{Version: f.Version, Name: f.Name}
+		if r, ok := byVersion[f.Version]; ok {
+			delete(byVersion, f.Version)
+			s.Applied, s.Dirty, s.Changed = true, r.Dirty, r.Checksum != f.checksum
+			if s.AppliedAt, err = parseAppliedAt(r.At); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, s)
+	}
+	for _, r := range byVersion {
+		s := MigrationState{Version: r.Version, Name: r.Name, Applied: true, Dirty: r.Dirty, Missing: true}
+		if s.AppliedAt, err = parseAppliedAt(r.At); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(a, b MigrationState) int { return compareInt(a.Version, b.Version) })
+	return out, nil
+}
+
+func parseAppliedAt(s string) (time.Time, error) {
+	t, err := time.Parse("2006-01-02T15:04:05.999999", s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("orm: applied_at %q: %w", s, err)
+	}
+	return t, nil
+}
+
+func migrateOptions(opts []MigrateOption) (migrateConfig, error) {
+	cfg := migrateConfig{table: defaultMigrationsTable}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	parts := strings.Split(cfg.table, ".")
+	if len(parts) > 2 {
+		return cfg, fmt.Errorf("orm: migrations table %q: at most a schema and a name", cfg.table)
+	}
+	for _, p := range parts {
+		ok := p != "" && len(p) <= 63 && !isDigit(p[0])
+		for i := 0; ok && i < len(p); i++ {
+			c := p[i]
+			ok = c == '_' || isDigit(c) || ('a' <= c && c <= 'z')
+		}
+		if !ok {
+			return cfg, fmt.Errorf("orm: migrations table %q: use lowercase letters, digits and underscores", cfg.table)
+		}
+	}
+	return cfg, nil
+}
+
+type pendingMigration struct {
+	Migration
+	stmts []string
+}
+
+func pendingMigrations(d Dialect, files []Migration, rows []appliedRow, cfg migrateConfig) ([]pendingMigration, error) {
+	var errs []error
+	byVersion := make(map[int64]Migration, len(files))
+	for _, f := range files {
+		byVersion[f.Version] = f
+	}
+	applied := make(map[int64]bool, len(rows))
+	var latest int64
+	for _, r := range rows {
+		applied[r.Version] = true
+		latest = max(latest, r.Version)
+		f, ok := byVersion[r.Version]
+		switch {
+		case r.Dirty:
+			errs = append(errs, fmt.Errorf("orm: migration %d (%s) did not finish and is marked dirty in %s; finish or undo it by hand, then set dirty to false or delete the row", r.Version, r.Name, cfg.table))
+		case !ok:
+			errs = append(errs, fmt.Errorf("orm: migration %d (%s) was applied but its file is gone", r.Version, r.Name))
+		case f.checksum != r.Checksum:
+			errs = append(errs, fmt.Errorf("orm: migration %s was changed after it was applied; add a new migration instead", f.File))
+		}
+	}
+	var pending []pendingMigration
+	for _, f := range files {
+		if applied[f.Version] {
+			continue
+		}
+		if f.Version < latest && !cfg.outOfOrder {
+			errs = append(errs, fmt.Errorf("orm: migration %s is older than applied migration %d; renumber it or use orm.AllowOutOfOrder", f.File, latest))
+		}
+		stmts, err := splitSQL(d, f.SQL)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("orm: migration %s: %w", f.File, err))
+			continue
+		}
+		if len(stmts) == 0 {
+			errs = append(errs, fmt.Errorf("orm: migration %s has no SQL", f.File))
+			continue
+		}
+		if d.kind == kindPostgres && !f.NoTransaction {
+			for _, s := range stmts {
+				if w := firstWord(d, s); slices.Contains(txControl, w) {
+					errs = append(errs, fmt.Errorf("orm: migration %s runs %s; each file already runs in a transaction (or start it with -- orm:no-transaction)", f.File, w))
+					break
+				}
+			}
+		}
+		pending = append(pending, pendingMigration{Migration: f, stmts: stmts})
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return pending, nil
+}
+
+func (db *DB) applyMigration(ctx context.Context, table string, m pendingMigration) error {
+	t := quoteIdent(db.dialect, table)
+	start := time.Now()
+	ms := func() int64 { return time.Since(start).Milliseconds() }
+	if db.dialect.kind == kindPostgres && !m.NoTransaction {
+		err := db.Tx(ctx, func(tx *DB) error {
+			if _, err := tx.run(ctx, m.SQL, nil); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "INSERT INTO "+t+" (version, name, checksum, dirty, applied_at, duration_ms) VALUES (?, ?, ?, FALSE, now(), ?)",
+				m.Version, m.Name, m.checksum, ms())
+			return err
+		})
+		if err != nil {
+			hint := ""
+			if strings.Contains(err.Error(), "inside a transaction block") {
+				hint = " (start the file with -- orm:no-transaction)"
+			}
+			return fmt.Errorf("orm: migration %s failed, nothing of it was applied%s: %w", m.File, hint, err)
+		}
+		return nil
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO "+t+" (version, name, checksum, dirty, applied_at, duration_ms) VALUES (?, ?, ?, TRUE, "+db.nowUTC()+", 0)",
+		m.Version, m.Name, m.checksum); err != nil {
+		return fmt.Errorf("orm: migration %s: record it: %w", m.File, err)
+	}
+	for i, s := range m.stmts {
+		if _, err := db.run(ctx, s, nil); err != nil {
+			return fmt.Errorf("orm: migration %s: statement %d of %d failed; the migration is marked dirty in %s, statements before it were applied: %w",
+				m.File, i+1, len(m.stmts), table, err)
+		}
+	}
+	if _, err := db.Exec(context.WithoutCancel(ctx), "UPDATE "+t+" SET dirty = FALSE, applied_at = "+db.nowUTC()+", duration_ms = ? WHERE version = ?", ms(), m.Version); err != nil {
+		return fmt.Errorf("orm: migration %s ran but is still marked dirty in %s: %w", m.File, table, err)
+	}
+	return nil
+}
+
+func (db *DB) nowUTC() string {
+	if db.dialect.kind == kindPostgres {
+		return "now()"
+	}
+	return "UTC_TIMESTAMP(6)"
+}
+
+func (db *DB) appliedQuery(table string) string {
+	at := "to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US')"
+	if db.dialect.kind == kindMySQL {
+		at = "DATE_FORMAT(applied_at, '%Y-%m-%dT%H:%i:%s.%f')"
+	}
+	return "SELECT version, name, checksum, dirty, " + at + " AS applied_at FROM " + quoteIdent(db.dialect, table) + " ORDER BY version"
+}
+
+func (db *DB) createMigrationsTable(ctx context.Context, table string) error {
+	ddl := "CREATE TABLE IF NOT EXISTS " + quoteIdent(db.dialect, table) +
+		" (version BIGINT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, dirty BOOLEAN NOT NULL, applied_at TIMESTAMPTZ NOT NULL, duration_ms BIGINT NOT NULL)"
+	if db.dialect.kind == kindMySQL {
+		ddl = "CREATE TABLE IF NOT EXISTS " + quoteIdent(db.dialect, table) +
+			" (version BIGINT NOT NULL PRIMARY KEY, name VARCHAR(255) NOT NULL, checksum CHAR(64) NOT NULL, dirty BOOLEAN NOT NULL, applied_at DATETIME(6) NOT NULL, duration_ms BIGINT NOT NULL) CHARACTER SET utf8mb4"
+	}
+	if _, err := db.run(ctx, ddl, nil); err != nil {
+		return fmt.Errorf("orm: create %s: %w", table, err)
+	}
+	return nil
+}
+
+func (db *DB) tableExists(ctx context.Context, table string) (bool, error) {
+	if db.dialect.kind == kindPostgres {
+		return Get[bool](ctx, db, "SELECT to_regclass(?) IS NOT NULL", table)
+	}
+	schema, name := "", table
+	if i := strings.IndexByte(table, '.'); i >= 0 {
+		schema, name = table[:i], table[i+1:]
+	}
+	n, err := Get[int64](ctx, db, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?", schema, name)
+	return n > 0, err
+}
+
+// migrationLock takes the lock on db's connection and returns the function
+// that releases it, which reports false when the lock may still be held, so
+// the connection must not go back to the pool.
+func (db *DB) migrationLock(ctx context.Context, table string) (func() bool, error) {
+	h := fnv.New64a()
+	if db.dialect.kind == kindPostgres {
+		h.Write([]byte("goichi-orm migrations " + table))
+		key := int64(h.Sum64())
+		if _, err := db.Exec(ctx, "SELECT pg_advisory_lock(?)", key); err != nil {
+			return nil, fmt.Errorf("orm: migration lock: %w", err)
+		}
+		return func() bool {
+			ok, err := Get[bool](context.WithoutCancel(ctx), db, "SELECT pg_advisory_unlock(?)", key)
+			return err == nil && ok
+		}, nil
+	}
+	schema := ""
+	if i := strings.IndexByte(table, '.'); i >= 0 {
+		schema = table[:i]
+	} else {
+		cur, err := Get[sql.NullString](ctx, db, "SELECT DATABASE()")
+		if err != nil {
+			return nil, fmt.Errorf("orm: migration lock: %w", err)
+		}
+		if cur.String == "" {
+			return nil, errors.New("orm: migration lock: no database selected; name one in the DSN or in MigrationsTable")
+		}
+		schema = cur.String
+	}
+	h.Write([]byte(schema + "." + table))
+	name := fmt.Sprintf("goichi_orm_%016x", h.Sum64())
+	for {
+		got, err := Get[sql.NullInt64](ctx, db, "SELECT GET_LOCK(?, 2)", name)
+		if err != nil {
+			return nil, fmt.Errorf("orm: migration lock: %w", err)
+		}
+		if got.Valid && got.Int64 == 1 {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("orm: migration lock: %w", err)
+		}
+	}
+	return func() bool {
+		ok, err := Get[sql.NullInt64](context.WithoutCancel(ctx), db, "SELECT RELEASE_LOCK(?)", name)
+		return err == nil && ok.Valid && ok.Int64 == 1
+	}, nil
+}
+
+// splitSQL splits a migration file into statements at semicolons outside
+// strings, quoted names, comments and Postgres dollar quotes. On MySQL a
+// DELIMITER line, as the mysql client reads it, changes the terminator for
+// stored programs. Statements holding only comments are dropped.
+func splitSQL(d Dialect, s string) ([]string, error) {
+	pg := d.kind == kindPostgres
+	var out []string
+	delim := ";"
+	start, content := 0, false
+	flush := func(end int) {
+		if content {
+			out = append(out, strings.Trim(s[start:end], asciiSpace))
+		}
+		content = false
+	}
+	n := len(s)
+	for i := 0; i < n; {
+		c := s[i]
+		if !pg && !content && hasWordPrefix(s[i:], "DELIMITER") {
+			end := skipLine(s, i)
+			nd := strings.TrimSpace(s[i+len("DELIMITER") : end])
+			if nd == "" || strings.ContainsAny(nd, " \t'\"`") {
+				return nil, fmt.Errorf("DELIMITER needs one terminator without spaces or quotes, got %q", nd)
+			}
+			delim, i, start = nd, end, end
+			continue
+		}
+		if strings.HasPrefix(s[i:], delim) {
+			flush(i)
+			i += len(delim)
+			start = i
+			continue
+		}
+		switch {
+		case c == '\'':
+			escapes := !pg || (i > 0 && (s[i-1] == 'e' || s[i-1] == 'E') && (i < 2 || !isIdent(s[i-2])))
+			end, ok := skipQuoted(s, i, '\'', escapes)
+			if !ok {
+				return nil, errors.New("unterminated string literal")
+			}
+			i, content = end, true
+		case c == '"' || (c == '`' && !pg):
+			end, ok := skipQuoted(s, i, c, c == '"' && !pg)
+			if !ok {
+				return nil, errors.New("unterminated quoted identifier")
+			}
+			i, content = end, true
+		case c == '-' && i+1 < n && s[i+1] == '-' && (pg || i+2 >= n || s[i+2] <= ' '):
+			i = skipLine(s, i)
+		case c == '#' && !pg:
+			i = skipLine(s, i)
+		case c == '/' && i+1 < n && s[i+1] == '*':
+			if !pg && i+2 < n && (s[i+2] == '!' || (s[i+2] == 'M' && i+3 < n && s[i+3] == '!')) {
+				content = true
+			}
+			end, ok := skipBlock(s, i, pg)
+			if !ok {
+				return nil, errors.New("unterminated comment")
+			}
+			i = end
+		case c == '$' && pg && (i == 0 || !isIdent(s[i-1])):
+			end, ok := skipDollarQuote(s, i)
+			if ok {
+				i, content = end, true
+				continue
+			}
+			if end < 0 {
+				return nil, errors.New("unterminated dollar-quoted string")
+			}
+			i, content = i+1, true
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
+			i++
+		default:
+			i, content = i+1, true
+		}
+	}
+	flush(n)
+	return out, nil
+}
+
+func hasWordPrefix(s, word string) bool {
+	return len(s) > len(word) && strings.EqualFold(s[:len(word)], word) && (s[len(word)] == ' ' || s[len(word)] == '\t')
+}
+
+// firstWord returns the first keyword of a statement in upper case, after any
+// leading comments.
+func firstWord(d Dialect, s string) string {
+	pg := d.kind == kindPostgres
+	i := 0
+	for i < len(s) {
+		switch c := s[i]; {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
+			i++
+		case c == '-' && i+1 < len(s) && s[i+1] == '-':
+			i = skipLine(s, i)
+		case c == '#' && !pg:
+			i = skipLine(s, i)
+		case c == '/' && i+1 < len(s) && s[i+1] == '*':
+			i, _ = skipBlock(s, i, pg)
+		default:
+			j := i
+			for j < len(s) && (('a' <= s[j] && s[j] <= 'z') || ('A' <= s[j] && s[j] <= 'Z')) {
+				j++
+			}
+			return strings.ToUpper(s[i:j])
+		}
+	}
+	return ""
+}

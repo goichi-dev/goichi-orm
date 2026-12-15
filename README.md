@@ -8,9 +8,9 @@ results scanned into typed structs, and transactions that cannot be left open.
 Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
 
 > **Early work.** Done so far: placeholders, `Select`, `Get`, `Exec`,
-> transactions, `Insert` / `Update` / `Delete` / `Upsert` from structs, and
-> the check of structs against the real schema. Migrations come next (see
-> [Planned](#planned)). The API may change in any `v0.x` release.
+> transactions, `Insert` / `Update` / `Delete` / `Upsert` from structs, the
+> check of structs against the real schema, and versioned SQL migrations.
+> Migrations written from structs come next (see [Planned](#planned)). The API may change in any `v0.x` release.
 
 ```bash
 go get github.com/goichi-dev/goichi-orm
@@ -245,6 +245,67 @@ Run it at startup or in CI. It reports:
 It reads only the catalog otherwise, and inside a transaction it uses
 savepoints, so a failed EXPLAIN does not end the transaction.
 
+## Migrations
+
+Versioned SQL files, applied in order, each once:
+
+```
+migrations/
+  0001_create_patients.sql
+  0002_add_phone.sql
+  0003_index_hosp.sql
+```
+
+```go
+//go:embed migrations/*.sql
+var files embed.FS
+
+migrations, _ := fs.Sub(files, "migrations")
+applied, err := orm.Migrate(ctx, db, migrations)
+```
+
+- A file name is a version (up to 18 digits, so `20261215103000` works too),
+  an underscore and a name. `.up.sql` is read as `.sql` and `.down.sql` is
+  skipped, so a golang-migrate folder can be used. Down migrations never run:
+  undo with a new migration.
+- Applied versions are recorded in `goichi_orm_migrations` (change it with
+  `orm.MigrationsTable`), with a checksum of each file. Line endings and a
+  byte order mark do not count, so a checkout on Windows does not look changed.
+- Nothing runs until every check passes: a file changed or deleted after it
+  was applied, a migration left dirty, two files with one version, or a new
+  file older than the newest applied one (`orm.AllowOutOfOrder()` allows it,
+  for merged branches).
+- Instances that start at the same time take turns on a database lock
+  (`pg_advisory_lock`, or `GET_LOCK` on MySQL and MariaDB), so each
+  migration runs once. `db` must be a database, not a transaction.
+- SQL runs as written: `?` is not a placeholder here, so jsonb operators work.
+
+**Postgres** runs each file in one transaction together with its record: a
+failure leaves nothing of it behind. Statements that cannot run in a
+transaction, such as `CREATE INDEX CONCURRENTLY`, go in a file that starts
+with `-- orm:no-transaction`. `BEGIN` or `COMMIT` in an ordinary file is an
+error.
+
+**MySQL and MariaDB** commit most DDL as they go, so each file runs statement
+by statement (the driver needs no `multiStatements`), split at `;` outside
+strings and comments. `DELIMITER //` lines work as in the `mysql` client, for
+triggers and procedures. A no-transaction file on Postgres runs the same way.
+
+Such a file is recorded as dirty before its first statement and marked done
+after its last. When a statement fails, the error says which one, the row
+stays dirty, and `Migrate` refuses to run until it is fixed by hand:
+
+```sql
+-- finished the rest by hand:
+UPDATE goichi_orm_migrations SET dirty = false WHERE version = 3;
+-- or undid what had run and want the file to run again:
+DELETE FROM goichi_orm_migrations WHERE version = 3;
+```
+
+`orm.MigrationStatus(ctx, db, migrations)` lists every migration with
+`Applied`, `AppliedAt`, `Dirty`, `Changed` and `Missing`, without changing
+anything, for a health check or CI.
+
 ## Transactions
 
 `db.Tx(ctx, fn)` commits when `fn` returns nil and rolls back when it returns
@@ -269,7 +330,8 @@ so logs cannot leak personal data through it.
 
 In this order, each with tests against Postgres, MySQL and MariaDB:
 
-1. Migrations.
+1. A draft migration written from structs, then an opt-in `AutoMigrate`
+   that only creates and adds.
 2. Benchmarks against GORM and sqlx in
    [goichi-bench](https://github.com/goichi-dev/goichi-bench).
 
@@ -278,6 +340,7 @@ In this order, each with tests against Postgres, MySQL and MariaDB:
 ```bash
 go test ./...                       # unit tests and the placeholder fuzz seeds
 go test -fuzz FuzzBind -fuzztime 1m # fuzz the placeholder reader
+go test -fuzz FuzzSplitSQL -fuzztime 1m # fuzz the migration statement splitter
 cd itest && go test ./...           # against real databases, skipped without:
 #   GOICHI_ORM_POSTGRES="postgres://user:pass@localhost:5432/db?sslmode=disable"
 #   GOICHI_ORM_MYSQL="user:pass@tcp(localhost:3306)/db?parseTime=true&loc=UTC"
