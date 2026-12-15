@@ -10,6 +10,13 @@ import (
 	"strings"
 )
 
+const (
+	fixNone fixKind = iota
+	fixTable
+	fixColumn
+	fixUnique
+)
+
 var nullableKinds = []reflect.Kind{reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map}
 
 type dbColumn struct {
@@ -23,6 +30,14 @@ type dbIndexPart struct {
 	Index string         `db:"index_name"`
 	Col   sql.NullString `db:"col"`
 	Expr  sql.NullString `db:"expr"`
+}
+
+type fixKind int
+
+type problem struct {
+	text string
+	fix  fixKind
+	ref  int
 }
 
 type dbIndex struct {
@@ -68,13 +83,13 @@ func Check(ctx context.Context, db *DB, models ...any) error {
 			continue
 		}
 		for _, p := range problems {
-			errs = append(errs, fmt.Errorf("orm: %s (%s): %s", m.table, m.typ, p))
+			errs = append(errs, fmt.Errorf("orm: %s (%s): %s", m.table, m.typ, p.text))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (m *model) check(ctx context.Context, db *DB) ([]string, error) {
+func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 	schema, table := "", m.table
 	if i := strings.LastIndexByte(table, '.'); i >= 0 {
 		schema, table = table[:i], table[i+1:]
@@ -94,7 +109,7 @@ func (m *model) check(ctx context.Context, db *DB) ([]string, error) {
 		return nil, err
 	}
 	if cols == nil {
-		return []string{"table does not exist"}, nil
+		return []problem{{text: "table does not exist", fix: fixTable}}, nil
 	}
 	same := func(a, b string) bool {
 		if db.dialect.kind == kindPostgres {
@@ -102,30 +117,35 @@ func (m *model) check(ctx context.Context, db *DB) ([]string, error) {
 		}
 		return strings.EqualFold(a, b)
 	}
-	var problems []string
+	var problems []problem
+	add := func(format string, args ...any) {
+		problems = append(problems, problem{text: fmt.Sprintf(format, args...)})
+	}
+	missing := map[int]bool{}
 	used := make([]bool, len(cols))
 	for ci, c := range m.cols {
 		j := slices.IndexFunc(cols, func(dc dbColumn) bool { return same(dc.Name, c.name) })
 		if j < 0 {
-			problems = append(problems, fmt.Sprintf("column %s does not exist", c.name))
+			problems = append(problems, problem{text: fmt.Sprintf("column %s does not exist", c.name), fix: fixColumn, ref: ci})
+			missing[ci] = true
 			continue
 		}
 		used[j] = true
 		dc := cols[j]
 		f := m.typ.FieldByIndex(c.index)
 		if p := fieldFits(f.Type, dc.Type); p != "" {
-			problems = append(problems, fmt.Sprintf("column %s is %s, %s", c.name, dc.Type, p))
+			add("column %s is %s, %s", c.name, dc.Type, p)
 		}
 		if dc.Nullable && !canHoldNull(f.Type) {
-			problems = append(problems, fmt.Sprintf("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s]", c.name, f.Name, f.Type, f.Type, f.Type))
+			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s]", c.name, f.Name, f.Type, f.Type, f.Type)
 		}
 		if ci == m.autoPK && !dc.Default {
-			problems = append(problems, fmt.Sprintf("column %s has no default, but a zero %s is inserted as DEFAULT; give it an identity, serial or AUTO_INCREMENT, or tag it db:\"%s,pk\" with a non-integer type", c.name, f.Name, c.name))
+			add("column %s has no default, but a zero %s is inserted as DEFAULT; give it an identity, serial or AUTO_INCREMENT, or tag it db:\"%s,pk\" with a non-integer type", c.name, f.Name, c.name)
 		}
 	}
 	for j, dc := range cols {
 		if !used[j] && !dc.Nullable && !dc.Default {
-			problems = append(problems, fmt.Sprintf("column %s is NOT NULL without a default and %s has no field for it, so every Insert fails", dc.Name, m.typ))
+			add("column %s is NOT NULL without a default and %s has no field for it, so every Insert fails", dc.Name, m.typ)
 		}
 	}
 	var want []string
@@ -137,10 +157,10 @@ func (m *model) check(ctx context.Context, db *DB) ([]string, error) {
 		if len(pk) > 0 {
 			have = "(" + strings.Join(pk, ", ") + ")"
 		}
-		problems = append(problems, fmt.Sprintf("primary key is %s, the struct says (%s)", have, strings.Join(want, ", ")))
+		add("primary key is %s, the struct says (%s)", have, strings.Join(want, ", "))
 	}
 	if db.dialect.kind == kindPostgres {
-		return m.checkPgUniques(ctx, db, problems)
+		return m.checkPgUniques(ctx, db, problems, missing)
 	}
 	return m.checkMySQLUniques(db.dialect, indexes, problems), nil
 }
@@ -214,9 +234,13 @@ func normalizeExpr(s string) string {
 	}, strings.ToLower(s))
 }
 
-func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []string) ([]string, error) {
-	for _, u := range m.uniques {
+func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []problem, missing map[int]bool) ([]problem, error) {
+	for ui, u := range m.uniques {
 		if u.pk || u.opaque {
+			continue
+		}
+		if slices.ContainsFunc(u.parts, func(p keyPart) bool { return missing[p.col] }) {
+			problems = append(problems, problem{text: fmt.Sprintf("no unique index matches %s", m.describe(u)), fix: fixUnique, ref: ui})
 			continue
 		}
 		var b strings.Builder
@@ -248,19 +272,19 @@ func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []string) (
 		if len(have) > 0 {
 			list = strings.Join(have, "; ")
 		}
-		problems = append(problems, fmt.Sprintf("no unique index matches %s, so an Upsert on it fails; unique indexes: %s", m.describe(u), list))
+		problems = append(problems, problem{text: fmt.Sprintf("no unique index matches %s, so an Upsert on it fails; unique indexes: %s", m.describe(u), list), fix: fixUnique, ref: ui})
 	}
 	return problems, nil
 }
 
-func (m *model) checkMySQLUniques(d Dialect, indexes []dbIndex, problems []string) []string {
+func (m *model) checkMySQLUniques(d Dialect, indexes []dbIndex, problems []problem) []problem {
 	matched := make([]bool, len(indexes))
-	for _, u := range m.uniques {
+	for ui, u := range m.uniques {
 		if u.pk {
 			continue
 		}
 		if u.where != "" {
-			problems = append(problems, fmt.Sprintf("%s has a condition, and %s has no partial indexes", m.describe(u), d))
+			problems = append(problems, problem{text: fmt.Sprintf("%s has a condition, and %s has no partial indexes", m.describe(u), d)})
 			continue
 		}
 		want := make([]string, len(u.parts))
@@ -277,12 +301,12 @@ func (m *model) checkMySQLUniques(d Dialect, indexes []dbIndex, problems []strin
 			}
 		}
 		if !found && !u.opaque {
-			problems = append(problems, fmt.Sprintf("no unique index matches %s", m.describe(u)))
+			problems = append(problems, problem{text: fmt.Sprintf("no unique index matches %s", m.describe(u)), fix: fixUnique, ref: ui})
 		}
 	}
 	for i, ix := range indexes {
 		if !matched[i] {
-			problems = append(problems, fmt.Sprintf("unique index %s (%s) is not declared in the struct; on %s any unique key starts an upsert's update, so declare it", ix.name, strings.Join(ix.shown, ", "), d))
+			problems = append(problems, problem{text: fmt.Sprintf("unique index %s (%s) is not declared in the struct; on %s any unique key starts an upsert's update, so declare it", ix.name, strings.Join(ix.shown, ", "), d)})
 		}
 	}
 	return problems

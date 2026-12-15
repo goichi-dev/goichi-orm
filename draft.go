@@ -1,0 +1,403 @@
+package orm
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+)
+
+var (
+	nullTypes = map[reflect.Type]reflect.Type{
+		reflect.TypeFor[sql.NullString]():  reflect.TypeFor[string](),
+		reflect.TypeFor[sql.NullInt64]():   reflect.TypeFor[int64](),
+		reflect.TypeFor[sql.NullInt32]():   reflect.TypeFor[int32](),
+		reflect.TypeFor[sql.NullInt16]():   reflect.TypeFor[int16](),
+		reflect.TypeFor[sql.NullByte]():    reflect.TypeFor[int16](),
+		reflect.TypeFor[sql.NullFloat64](): reflect.TypeFor[float64](),
+		reflect.TypeFor[sql.NullBool]():    reflect.TypeFor[bool](),
+		reflect.TypeFor[sql.NullTime]():    timeType,
+	}
+	pgTypes = map[reflect.Kind]string{
+		reflect.Bool: "BOOLEAN", reflect.Int16: "SMALLINT", reflect.Int32: "INTEGER", reflect.Int: "BIGINT", reflect.Int64: "BIGINT",
+		reflect.Uint16: "NUMERIC(5,0)", reflect.Uint32: "NUMERIC(10,0)", reflect.Uint: "NUMERIC(20,0)", reflect.Uint64: "NUMERIC(20,0)",
+		reflect.Float32: "REAL", reflect.Float64: "DOUBLE PRECISION",
+	}
+	mysqlTypes = map[reflect.Kind]string{
+		reflect.Bool: "BOOLEAN", reflect.Int8: "TINYINT", reflect.Int16: "SMALLINT", reflect.Int32: "INT", reflect.Int: "BIGINT", reflect.Int64: "BIGINT",
+		reflect.Uint8: "TINYINT UNSIGNED", reflect.Uint16: "SMALLINT UNSIGNED", reflect.Uint32: "INT UNSIGNED", reflect.Uint: "BIGINT UNSIGNED",
+		reflect.Uint64: "BIGINT UNSIGNED", reflect.Float32: "FLOAT", reflect.Float64: "DOUBLE",
+	}
+)
+
+type draft struct {
+	d     Dialect
+	stmts []string
+	todos []string
+	taken map[string]bool
+}
+
+type colSpec struct {
+	typ      string
+	nullable bool
+	def      string
+	todo     string
+}
+
+// Draft returns SQL for a new migration file that brings the database up to
+// the models (struct values or pointers with TableName(), as for Check): a
+// CREATE TABLE for each missing table, ADD COLUMN for each missing column and
+// CREATE UNIQUE INDEX for each declared unique key the table lacks. It never
+// drops, renames or changes what exists. Every other difference Check would
+// report, and every column type it cannot choose, is written as a
+// "-- TODO" comment for you to settle by hand. It returns "" when there is
+// nothing to write. Review the draft before you save it as a migration.
+//
+// Column types come from the Go types (*T and sql.Null types are NULL-able,
+// everything else NOT NULL), or from the GORM tags type, size, not null and
+// default. A column added to an existing table gets a DEFAULT of its zero
+// value when it is NOT NULL, so rows already there can take it.
+func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
+	dr := &draft{d: db.dialect}
+	var errs []error
+	for _, v := range models {
+		t := reflect.TypeOf(v)
+		for t != nil && t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if t == nil {
+			errs = append(errs, errors.New("orm: Draft of a nil model"))
+			continue
+		}
+		m, err := modelOf(t)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		problems, err := m.check(ctx, db)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
+			continue
+		}
+		if dr.taken, err = m.takenIndexNames(ctx, db, problems); err != nil {
+			errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
+			continue
+		}
+		dr.model(m, problems)
+	}
+	if len(errs) > 0 {
+		return "", errors.Join(errs...)
+	}
+	return dr.String(), nil
+}
+
+func (dr *draft) String() string {
+	if len(dr.stmts) == 0 && len(dr.todos) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, s := range dr.stmts {
+		b.WriteString(s)
+		b.WriteString(";\n")
+	}
+	if len(dr.todos) > 0 {
+		if len(dr.stmts) > 0 {
+			b.WriteByte('\n')
+		}
+		for _, t := range dr.todos {
+			b.WriteString("-- TODO ")
+			b.WriteString(strings.ReplaceAll(t, "\n", " "))
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func (dr *draft) todo(m *model, format string, args ...any) {
+	dr.todos = append(dr.todos, m.table+": "+fmt.Sprintf(format, args...))
+}
+
+func (dr *draft) model(m *model, problems []problem) {
+	for _, p := range problems {
+		switch p.fix {
+		case fixTable:
+			dr.createTable(m)
+			return
+		case fixColumn:
+			dr.addColumn(m, p.ref)
+		case fixUnique:
+			dr.createUnique(m, p.ref)
+		default:
+			dr.todo(m, "%s", p.text)
+		}
+	}
+}
+
+func (dr *draft) createTable(m *model) {
+	var b strings.Builder
+	b.WriteString("CREATE TABLE ")
+	b.WriteString(quoteIdent(dr.d, m.table))
+	b.WriteString(" (\n")
+	ok := true
+	for ci := range m.cols {
+		spec := dr.column(m, ci)
+		if spec.todo != "" {
+			dr.todo(m, "%s", spec.todo)
+			ok = false
+			continue
+		}
+		b.WriteString("  ")
+		b.WriteString(dr.columnSQL(m, ci, spec))
+		b.WriteString(",\n")
+	}
+	pk := make([]string, len(m.pk))
+	for i, ci := range m.pk {
+		pk[i] = quoteIdent(dr.d, m.cols[ci].name)
+	}
+	b.WriteString("  PRIMARY KEY (")
+	b.WriteString(strings.Join(pk, ", "))
+	b.WriteString(")\n)")
+	if !ok {
+		return
+	}
+	dr.stmts = append(dr.stmts, b.String())
+	for ui, u := range m.uniques {
+		if u.pk {
+			continue
+		}
+		if u.opaque {
+			dr.todo(m, "unique key %s uses a GORM where or expression; write it by hand, or declare it with Indexes()", u.name)
+			continue
+		}
+		dr.createUnique(m, ui)
+	}
+}
+
+func (dr *draft) addColumn(m *model, ci int) {
+	spec := dr.column(m, ci)
+	if spec.todo != "" {
+		dr.todo(m, "%s", spec.todo)
+		return
+	}
+	if !spec.nullable && spec.def == "" {
+		spec.def = dr.zeroDefault(spec.typ)
+		if spec.def == "" {
+			dr.todo(m, "column %s is NOT NULL and has no zero default; on a table with rows add it NULL-able, fill it, then set NOT NULL", m.cols[ci].name)
+		}
+	}
+	dr.stmts = append(dr.stmts, "ALTER TABLE "+quoteIdent(dr.d, m.table)+" ADD COLUMN "+dr.columnSQL(m, ci, spec))
+}
+
+func (dr *draft) createUnique(m *model, ui int) {
+	u := m.uniques[ui]
+	if u.opaque {
+		dr.todo(m, "unique key %s uses a GORM where or expression; write it by hand, or declare it with Indexes()", u.name)
+		return
+	}
+	if dr.taken[u.name] {
+		dr.todo(m, "index %s already exists but is not %s; drop or rename it by hand, then draft again", u.name, m.describe(u))
+		return
+	}
+	if u.where != "" && dr.d.kind == kindMySQL {
+		dr.todo(m, "%s has a condition, and %s has no partial indexes", m.describe(u), dr.d)
+		return
+	}
+	parts := make([]string, len(u.parts))
+	for i, p := range u.parts {
+		col := quoteIdent(dr.d, m.cols[p.col].name)
+		switch {
+		case p.fn == "":
+			parts[i] = col
+		case dr.d.maria:
+			dr.todo(m, "%s needs an index on an expression, which MariaDB does not have; add a generated column and index it", m.describe(u))
+			return
+		case dr.d.kind == kindMySQL:
+			parts[i] = "(" + strings.ToUpper(p.fn) + "(" + col + "))"
+		default:
+			parts[i] = p.fn + "(" + col + ")"
+		}
+	}
+	s := "CREATE UNIQUE INDEX " + quoteIdent(dr.d, u.name) + " ON " + quoteIdent(dr.d, m.table) + " (" + strings.Join(parts, ", ") + ")"
+	if u.where != "" {
+		s += " WHERE " + u.where
+	}
+	dr.stmts = append(dr.stmts, s)
+}
+
+// takenIndexNames reports which unique keys the draft would create under a
+// name the database already uses: on Postgres for any relation of the
+// schema, on MySQL and MariaDB for an index of the table.
+func (m *model) takenIndexNames(ctx context.Context, db *DB, problems []problem) (map[string]bool, error) {
+	need := false
+	for _, p := range problems {
+		need = need || p.fix == fixUnique || (p.fix == fixTable && db.dialect.kind == kindPostgres)
+	}
+	if !need {
+		return nil, nil
+	}
+	schema, table := "", m.table
+	if i := strings.LastIndexByte(table, '.'); i >= 0 {
+		schema, table = table[:i], table[i+1:]
+	}
+	taken := map[string]bool{}
+	for _, u := range m.uniques {
+		if u.pk || u.opaque {
+			continue
+		}
+		var (
+			found bool
+			err   error
+		)
+		if db.dialect.kind == kindPostgres {
+			name := u.name
+			if schema != "" {
+				name = schema + "." + name
+			}
+			found, err = Get[bool](ctx, db, "SELECT to_regclass(?) IS NOT NULL", quoteIdent(db.dialect, name))
+		} else {
+			found, err = Get[bool](ctx, db, `SELECT COUNT(*) > 0 FROM information_schema.STATISTICS
+				WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ? AND INDEX_NAME = ?`, schema, table, u.name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		taken[u.name] = found
+	}
+	return taken, nil
+}
+
+func (dr *draft) columnSQL(m *model, ci int, spec colSpec) string {
+	s := quoteIdent(dr.d, m.cols[ci].name) + " " + spec.typ
+	switch {
+	case ci == m.autoPK && dr.d.kind == kindPostgres:
+		return s + " GENERATED BY DEFAULT AS IDENTITY"
+	case ci == m.autoPK:
+		return s + " NOT NULL AUTO_INCREMENT"
+	}
+	if !spec.nullable {
+		s += " NOT NULL"
+	}
+	if spec.def != "" {
+		s += " DEFAULT " + spec.def
+	}
+	return s
+}
+
+// column chooses the SQL type of a model's column; todo explains why it
+// could not.
+func (dr *draft) column(m *model, ci int) colSpec {
+	c := m.cols[ci]
+	f := m.typ.FieldByIndex(c.index)
+	var spec colSpec
+	size, notNull := 0, false
+	for part := range strings.SplitSeq(f.Tag.Get("gorm"), ";") {
+		k, v, _ := strings.Cut(strings.TrimSpace(part), ":")
+		v = strings.TrimSpace(v)
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "type":
+			spec.typ = v
+		case "size":
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				spec.todo = fmt.Sprintf("column %s: GORM size %q is not a positive number", c.name, v)
+				return spec
+			}
+			size = n
+		case "not null":
+			notNull = true
+		case "default":
+			spec.def = v
+		}
+	}
+	for _, s := range []string{spec.typ, spec.def} {
+		if strings.ContainsAny(s, ";") || strings.Contains(s, "--") || strings.Contains(s, "/*") {
+			spec.todo = fmt.Sprintf("column %s: GORM type or default %q holds ; or a comment", c.name, s)
+			return spec
+		}
+	}
+	t := f.Type
+	if t.Kind() == reflect.Pointer {
+		spec.nullable, t = true, t.Elem()
+	}
+	if inner, ok := nullTypes[t]; ok {
+		spec.nullable, t = true, inner
+	} else if t.PkgPath() == "database/sql" && strings.HasPrefix(t.Name(), "Null[") {
+		spec.nullable, t = true, t.Field(0).Type
+	}
+	if notNull || c.pk {
+		spec.nullable = false
+	}
+	if c.omitZero && spec.def == "" && ci != m.autoPK {
+		spec.todo = fmt.Sprintf("column %s is tagged default but has no GORM default:...; add its DEFAULT by hand", c.name)
+		return spec
+	}
+	if spec.typ == "" {
+		spec.typ = dr.goType(t, size, ci == m.autoPK)
+		if spec.typ == "" {
+			spec.todo = fmt.Sprintf("column %s: no SQL type for %s; tag the field gorm:\"type:...\"", c.name, f.Type)
+		}
+	}
+	return spec
+}
+
+func (dr *draft) goType(t reflect.Type, size int, auto bool) string {
+	pg := dr.d.kind == kindPostgres
+	if t == timeType {
+		if pg {
+			return "TIMESTAMPTZ"
+		}
+		return "DATETIME(6)"
+	}
+	k := t.Kind()
+	if pg && auto {
+		switch k {
+		case reflect.Int16:
+			return "SMALLINT"
+		case reflect.Int32:
+			return "INTEGER"
+		case reflect.Int, reflect.Int64, reflect.Uint, reflect.Uint64:
+			return "BIGINT"
+		}
+		return ""
+	}
+	switch k {
+	case reflect.String:
+		switch {
+		case size > 0 && (pg || size <= 16383):
+			return "VARCHAR(" + strconv.Itoa(size) + ")"
+		case pg:
+			return "TEXT"
+		case size > 0:
+			return "LONGTEXT"
+		}
+		return "VARCHAR(255)"
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			if pg {
+				return "BYTEA"
+			}
+			return "LONGBLOB"
+		}
+		return ""
+	}
+	if pg {
+		return pgTypes[k]
+	}
+	return mysqlTypes[k]
+}
+
+func (dr *draft) zeroDefault(typ string) string {
+	ty := strings.ToUpper(typ)
+	switch {
+	case strings.Contains(ty, "BOOL"):
+		return "FALSE"
+	case hasAny(ty, "INT", "NUMERIC", "DECIMAL", "REAL", "FLOAT", "DOUBLE"):
+		return "0"
+	case strings.Contains(ty, "CHAR"), strings.Contains(ty, "TEXT") && dr.d.kind == kindPostgres:
+		return "''"
+	}
+	return ""
+}
