@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"database/sql"
 	"reflect"
 	"strings"
 	"testing"
@@ -117,6 +118,46 @@ func TestConflictTarget(t *testing.T) {
 	}
 	if _, err := d.conflictTarget(MySQL, OnConflict("code", "hospcode").DoUpdate("price"), rowsOf(drug{Hospcode: "1", Code: "c"})); err == nil {
 		t.Error("MySQL accepted a struct with a second unique key")
+	}
+}
+
+type nullable struct {
+	ID    int64
+	Email *string        `db:"email,unique"`
+	Phone sql.NullString `db:"phone,unique"`
+}
+
+func (nullable) TableName() string { return "n" }
+
+func TestBatchKeysAndNull(t *testing.T) {
+	m, err := modelOf(reflect.TypeFor[nullable]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := "a@x", "a@x"
+	cases := []struct {
+		name string
+		c    *Conflict
+		rows []reflect.Value
+		dup  bool
+	}{
+		{"nil pointers do not collide", OnConflict("email").DoNothing(), rowsOf(nullable{}, nullable{}), false},
+		{"pointers to equal values collide", OnConflict("email").DoNothing(), rowsOf(nullable{Email: &a}, nullable{Email: &b}), true},
+		{"invalid NullString does not collide", OnConflict("phone").DoNothing(), rowsOf(nullable{}, nullable{}), false},
+		{"valid NullString collides", OnConflict("phone").DoNothing(), rowsOf(nullable{Phone: sql.NullString{String: "1", Valid: true}}, nullable{Phone: sql.NullString{String: "1", Valid: true}}), true},
+	}
+	for _, c := range cases {
+		_, err := m.conflictTarget(Postgres, c.c, c.rows)
+		if got := err != nil && strings.Contains(err.Error(), "rows 0 and 1"); got != c.dup {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	base := OnConflict("email")
+	if _, err := m.conflictTarget(Postgres, base.DoNothing(), rowsOf(nullable{})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.conflictTarget(Postgres, base.DoUpdate("phone"), rowsOf(nullable{})); err != nil {
+		t.Fatalf("a Conflict reused with another action: %v", err)
 	}
 }
 

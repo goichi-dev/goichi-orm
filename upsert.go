@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
@@ -35,26 +36,29 @@ func OnConflictIndex(name string) *Conflict {
 }
 
 // DoUpdate writes these columns of the new row over the existing one.
-// UpdatedAt is written as well.
+// UpdatedAt is written as well. It returns a new Conflict; c is unchanged.
 func (c *Conflict) DoUpdate(columns ...string) *Conflict {
-	c.update = columns
-	c.actions++
-	return c
+	n := *c
+	n.update = append([]string(nil), columns...)
+	n.actions++
+	return &n
 }
 
 // DoUpdateAll writes every column of the new row over the existing one,
 // except the key, the conflict columns, CreatedAt and read-only columns.
 func (c *Conflict) DoUpdateAll() *Conflict {
-	c.all = true
-	c.actions++
-	return c
+	n := *c
+	n.all = true
+	n.actions++
+	return &n
 }
 
 // DoNothing keeps the existing row.
 func (c *Conflict) DoNothing() *Conflict {
-	c.nothing = true
-	c.actions++
-	return c
+	n := *c
+	n.nothing = true
+	n.actions++
+	return &n
 }
 
 // Upsert inserts v, or when its key already exists, does what c says.
@@ -209,11 +213,15 @@ func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*u
 		}
 	}
 	seen := make(map[string]int, len(rows))
+rows:
 	for i, rv := range rows {
 		var key strings.Builder
 		for _, p := range target.parts {
-			v := rv.FieldByIndex(m.cols[p.col].index).Interface()
-			s := fmt.Sprintf("%#v", v)
+			v, null := keyValue(rv.FieldByIndex(m.cols[p.col].index))
+			if null {
+				continue rows
+			}
+			s := fmt.Sprintf("%T %#v", v, v)
 			switch p.fn {
 			case "lower":
 				s = strings.ToLower(s)
@@ -229,6 +237,27 @@ func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*u
 		seen[key.String()] = i
 	}
 	return target, nil
+}
+
+func keyValue(f reflect.Value) (any, bool) {
+	for f.Kind() == reflect.Pointer {
+		if f.IsNil() {
+			return nil, true
+		}
+		if f.Type().Implements(valuerType) {
+			break
+		}
+		f = f.Elem()
+	}
+	v := f.Interface()
+	if valuer, ok := v.(driver.Valuer); ok {
+		dv, err := valuer.Value()
+		if err != nil || dv == nil {
+			return nil, err == nil
+		}
+		return dv, false
+	}
+	return v, false
 }
 
 func (m *model) uniqueList() string {
