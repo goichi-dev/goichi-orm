@@ -18,7 +18,7 @@ func dropAll(t *testing.T, db *orm.DB, tables ...string) {
 	t.Helper()
 	drop := func() {
 		for _, tb := range tables {
-			_, _ = db.Exec(context.Background(), "DROP TABLE IF EXISTS "+tb)
+			_, _ = db.Exec(context.Background(), orm.Unsafe("DROP TABLE IF EXISTS "+tb))
 		}
 	}
 	drop()
@@ -93,7 +93,7 @@ SELECT 'a?b';`
 		if err == nil || !strings.Contains(err.Error(), "0002_seed.sql was changed") || !strings.Contains(err.Error(), "4 (more) was applied but its file is gone") {
 			t.Fatalf("changed and gone: %v", err)
 		}
-		if ok, _ := orm.Get[bool](ctx, db, existsSQL(d), "orm_mig_never"); ok {
+		if ok, _ := orm.Get[bool](ctx, db, orm.Unsafe(existsSQL(d)), "orm_mig_never"); ok {
 			t.Fatal("a pending migration ran although the checks failed")
 		}
 		states, _ = orm.MigrationStatus(ctx, db, fsys, table)
@@ -136,7 +136,7 @@ func TestMigrateFailure(t *testing.T) {
 		if err == nil || len(done) != 1 || done[0].Version != 1 {
 			t.Fatalf("failing run %+v %v", done, err)
 		}
-		f2, _ := orm.Get[bool](ctx, db, existsSQL(d), "orm_mig_f2")
+		f2, _ := orm.Get[bool](ctx, db, orm.Unsafe(existsSQL(d)), "orm_mig_f2")
 		states, serr := orm.MigrationStatus(ctx, db, fsys, table)
 		if serr != nil {
 			t.Fatal(serr)

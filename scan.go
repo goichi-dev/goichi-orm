@@ -34,8 +34,10 @@ type fieldRef struct {
 // fields by `db` tag, then `gorm:"column:..."`, then the field name in
 // snake_case), a pointer to one, or a single-column value such as int64,
 // string or time.Time. A column that has no field is an error, not dropped.
-// No rows is an empty slice, not an error.
-func Select[T any](ctx context.Context, db *DB, query string, args ...any) ([]T, error) {
+// No rows is an empty slice, not an error. The query must be a constant, so
+// text from a request does not compile; see Unsafe for queries made at run
+// time.
+func Select[T any](ctx context.Context, db *DB, query constSQL, args ...any) ([]T, error) {
 	rows, err := db.Rows(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -60,7 +62,7 @@ func Select[T any](ctx context.Context, db *DB, query string, args ...any) ([]T,
 
 // Get runs a query and returns its first row as a T (see Select). No rows is
 // sql.ErrNoRows.
-func Get[T any](ctx context.Context, db *DB, query string, args ...any) (T, error) {
+func Get[T any](ctx context.Context, db *DB, query constSQL, args ...any) (T, error) {
 	var out T
 	rows, err := db.Rows(ctx, query, args...)
 	if err != nil {

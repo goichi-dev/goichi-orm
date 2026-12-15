@@ -31,13 +31,11 @@ func main() {
 		fmt.Printf("sql: %s (%d values)\n", q.SQL, q.Args)
 	}))
 
-	for _, stmt := range []string{
-		"DROP TABLE IF EXISTS patients",
-		"CREATE TABLE patients (id BIGINT PRIMARY KEY, name TEXT NOT NULL, hosp TEXT NOT NULL, phone TEXT)",
-	} {
-		if _, err := db.Exec(ctx, stmt); err != nil {
-			log.Fatal(err)
-		}
+	if _, err := db.Exec(ctx, "DROP TABLE IF EXISTS patients"); err != nil {
+		log.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE patients (id BIGINT PRIMARY KEY, name TEXT NOT NULL, hosp TEXT NOT NULL, phone TEXT)"); err != nil {
+		log.Fatal(err)
 	}
 
 	err = db.Tx(ctx, func(tx *orm.DB) error {

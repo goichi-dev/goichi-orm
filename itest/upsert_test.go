@@ -63,7 +63,7 @@ func createUpsertTables(t *testing.T, db *orm.DB) {
 	mustExec(t, db, "CREATE TABLE orm_visits (hospcode VARCHAR(5) NOT NULL, seq BIGINT NOT NULL, note VARCHAR(50) NOT NULL, PRIMARY KEY (hospcode, seq))")
 	t.Cleanup(func() {
 		for _, table := range []string{"orm_opd", "orm_logins", "orm_tickets", "orm_visits"} {
-			_, _ = db.Exec(context.Background(), "DROP TABLE IF EXISTS "+table)
+			_, _ = db.Exec(context.Background(), orm.Unsafe("DROP TABLE IF EXISTS "+table))
 		}
 	})
 }

@@ -4,7 +4,8 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/goichi-dev/goichi-orm.svg)](https://pkg.go.dev/github.com/goichi-dev/goichi-orm)
 
 SQL for Postgres and MySQL/MariaDB with the placeholders you already know,
-results scanned into typed structs, and transactions that cannot be left open.
+results scanned into typed structs, transactions that cannot be left open, and
+SQL built from a request refused by the compiler.
 Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
 
 > **Early work.** Done so far: placeholders, `Select`, `Get`, `Exec`,
@@ -92,6 +93,27 @@ for the upsert syntax.
   or `@@`.
 - Error messages never contain the values.
 
+## SQL injection does not compile
+
+Every parameter that takes SQL text (`Select`, `Get`, `Exec`, `Rows`,
+`UpdateWhere`, `DeleteWhere`, `Filter.Add`, the columns of `Sort` and
+`Where` of an index) accepts only a constant:
+
+```go
+orm.Get[User](ctx, db, "SELECT * FROM users WHERE name = ?", name)         // fine
+orm.Get[User](ctx, db, "SELECT * FROM users WHERE name = '"+name+"'")      // does not compile
+orm.Get[User](ctx, db, fmt.Sprintf("SELECT * FROM users ORDER BY %s", by)) // does not compile
+```
+
+- The compiler says `cannot use ... as orm.constSQL value`. Put the query in
+  a `const` (not a `var`), pass what varies as a value, and use
+  [`Filter` and `Sort`](#search-and-sort-from-a-request) for optional
+  conditions and orders.
+- `orm.Unsafe(text)` is for text that is really made at run time: a query
+  read from a file, a query builder's output, a table name from your own
+  configuration. Searching a code base for `orm.Unsafe` finds every place
+  where an injection could be.
+
 ## Search and sort from a request
 
 A search form where every field may be empty, and a sort order the client
@@ -111,8 +133,6 @@ if errors.Is(err, orm.ErrSort) {
 }
 ```
 
-- The text given to `Add` and the columns given to `Sort` must be constants.
-  Text built from a request, by `+` or `fmt.Sprintf`, does not compile.
 - `Sort` reads `name`, `-created_at` (descending) or both with a comma. Only
   the listed columns are allowed, each once. Empty input sorts by the first
   one; `cmp.Or(input, "-created_at")` sets another default.

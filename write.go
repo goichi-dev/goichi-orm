@@ -179,15 +179,15 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 
 // UpdateWhere sets columns of T's table on the rows matching where and
 // returns the number changed. Column names are checked against T, so they
-// can come from a request; values are always parameters. where uses ?
-// placeholders and cannot be empty. UpdatedAt is set to now unless set lists
-// it.
-func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where string, args ...any) (int64, error) {
+// can come from a request; values are always parameters. where is a constant
+// (see Unsafe), uses ? placeholders and cannot be empty. UpdatedAt is set to
+// now unless set lists it.
+func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where constSQL, args ...any) (int64, error) {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
 		return 0, err
 	}
-	if strings.TrimSpace(where) == "" {
+	if strings.TrimSpace(string(where)) == "" {
 		return 0, ErrNoCondition
 	}
 	if len(set) == 0 {
@@ -229,9 +229,9 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where s
 		all = append(all, Array(vals[ci]))
 	}
 	b.WriteString(" WHERE ")
-	b.WriteString(where)
+	b.WriteString(string(where))
 	all = append(all, args...)
-	res, err := db.Exec(ctx, b.String(), all...)
+	res, err := db.Exec(ctx, constSQL(b.String()), all...)
 	if err != nil {
 		return 0, err
 	}
@@ -265,16 +265,17 @@ func Delete[T any](ctx context.Context, db *DB, v *T) (int64, error) {
 }
 
 // DeleteWhere removes the rows of T's table matching where and returns the
-// number removed. where uses ? placeholders and cannot be empty.
-func DeleteWhere[T any](ctx context.Context, db *DB, where string, args ...any) (int64, error) {
+// number removed. where is a constant (see Unsafe), uses ? placeholders and
+// cannot be empty.
+func DeleteWhere[T any](ctx context.Context, db *DB, where constSQL, args ...any) (int64, error) {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
 		return 0, err
 	}
-	if strings.TrimSpace(where) == "" {
+	if strings.TrimSpace(string(where)) == "" {
 		return 0, ErrNoCondition
 	}
-	res, err := db.Exec(ctx, "DELETE FROM "+m.quoted.in(db.dialect)+" WHERE "+where, args...)
+	res, err := db.Exec(ctx, constSQL("DELETE FROM "+m.quoted.in(db.dialect)+" WHERE ")+where, args...)
 	if err != nil {
 		return 0, err
 	}

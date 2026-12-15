@@ -24,10 +24,6 @@ var (
 	errFragment = errors.New("orm: a Filter or Sort stands for a ? or @name, not for $1 or an Array")
 )
 
-// constSQL only accepts constant strings from other packages, so SQL text
-// built from a request does not compile.
-type constSQL string
-
 type fragment struct {
 	filter Filter
 	order  Order

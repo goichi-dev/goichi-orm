@@ -101,7 +101,7 @@ func TestCheck(t *testing.T) {
 		}
 		t.Cleanup(func() {
 			for _, table := range tables {
-				_, _ = db.Exec(context.Background(), "DROP TABLE IF EXISTS "+table)
+				_, _ = db.Exec(context.Background(), orm.Unsafe("DROP TABLE IF EXISTS "+table))
 			}
 		})
 		mustExec(t, db, fmt.Sprintf("CREATE TABLE orm_chk_good (id %s, hospcode VARCHAR(5) NOT NULL, vn VARCHAR(20) NOT NULL, email %s NOT NULL, note %s NULL, score INT NOT NULL, created_at %s NOT NULL)", id, text, text, ts))
