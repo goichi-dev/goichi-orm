@@ -113,19 +113,18 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 		return err
 	}
 	suffix := m.conflictSQL(db.dialect, target, set)
-	cols := m.writable()
-	perStatement := max(1, maxParams/max(1, len(cols)))
+	perStatement := max(1, maxParams/max(1, len(m.writes)))
 	write := func(db *DB) error {
 		for start := 0; start < len(rows); start += perStatement {
 			chunk := rows[start:min(start+perStatement, len(rows))]
 			var b strings.Builder
-			values := make([]any, 0, len(chunk)*len(cols))
-			m.insertHead(db.dialect, &b, cols)
+			values := make([]any, 0, len(chunk)*len(m.writes))
+			m.insertHead(db.dialect, &b, len(chunk))
 			for i, rv := range chunk {
 				if i > 0 {
 					b.WriteString(", ")
 				}
-				writeRow(db.dialect, &b, m, cols, rv, &values)
+				writeRow(db.dialect, &b, m, rv, &values)
 			}
 			b.WriteString(suffix)
 			if _, err := db.run(ctx, b.String(), values); err != nil {
@@ -319,7 +318,7 @@ func (m *model) conflictSQL(d Dialect, target *uniqueKey, set []int) string {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			col := quoteIdent(d, m.cols[p.col].name)
+			col := m.cols[p.col].quoted.in(d)
 			if p.fn != "" {
 				col = "(" + p.fn + "(" + col + "))"
 			}
@@ -339,7 +338,7 @@ func (m *model) conflictSQL(d Dialect, target *uniqueKey, set []int) string {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			col := quoteIdent(d, m.cols[ci].name)
+			col := m.cols[ci].quoted.in(d)
 			b.WriteString(col + " = EXCLUDED." + col)
 		}
 		return b.String()
@@ -349,7 +348,7 @@ func (m *model) conflictSQL(d Dialect, target *uniqueKey, set []int) string {
 	}
 	b.WriteString(" ON DUPLICATE KEY UPDATE ")
 	if len(set) == 0 {
-		col := quoteIdent(d, m.cols[target.parts[0].col].name)
+		col := m.cols[target.parts[0].col].quoted.in(d)
 		b.WriteString(col + " = " + col)
 		return b.String()
 	}
@@ -357,7 +356,7 @@ func (m *model) conflictSQL(d Dialect, target *uniqueKey, set []int) string {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		col := quoteIdent(d, m.cols[ci].name)
+		col := m.cols[ci].quoted.in(d)
 		if d.maria {
 			b.WriteString(col + " = VALUES(" + col + ")")
 		} else {

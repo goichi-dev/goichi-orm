@@ -43,11 +43,10 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	if err := m.checkKey(rv, true); err != nil {
 		return err
 	}
-	cols := m.writable()
 	var b strings.Builder
-	values := make([]any, 0, len(cols))
-	m.insertHead(db.dialect, &b, cols)
-	writeRow(db.dialect, &b, m, cols, rv, &values)
+	values := make([]any, 0, len(m.writes))
+	m.insertHead(db.dialect, &b, 1)
+	writeRow(db.dialect, &b, m, rv, &values)
 	returning := m.autoPK >= 0 && rv.FieldByIndex(m.cols[m.autoPK].index).IsZero()
 	if !returning {
 		_, err := db.run(ctx, b.String(), values)
@@ -56,7 +55,7 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	field := rv.FieldByIndex(m.cols[m.autoPK].index)
 	if db.dialect.kind == kindPostgres {
 		b.WriteString(" RETURNING ")
-		b.WriteString(quoteIdent(db.dialect, m.cols[m.autoPK].name))
+		b.WriteString(m.cols[m.autoPK].quoted.in(db.dialect))
 		rows, err := db.query(ctx, b.String(), values)
 		if err != nil {
 			return err
@@ -104,19 +103,18 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 			return fmt.Errorf("row %d: %w", i, err)
 		}
 	}
-	cols := m.writable()
-	perStatement := max(1, maxParams/max(1, len(cols)))
+	perStatement := max(1, maxParams/max(1, len(m.writes)))
 	write := func(db *DB) error {
 		for start := 0; start < len(rows); start += perStatement {
 			chunk := rows[start:min(start+perStatement, len(rows))]
 			var b strings.Builder
-			values := make([]any, 0, len(chunk)*len(cols))
-			m.insertHead(db.dialect, &b, cols)
+			values := make([]any, 0, len(chunk)*len(m.writes))
+			m.insertHead(db.dialect, &b, len(chunk))
 			for i := range chunk {
 				if i > 0 {
 					b.WriteString(", ")
 				}
-				writeRow(db.dialect, &b, m, cols, reflect.ValueOf(&chunk[i]).Elem(), &values)
+				writeRow(db.dialect, &b, m, reflect.ValueOf(&chunk[i]).Elem(), &values)
 			}
 			if _, err := db.run(ctx, b.String(), values); err != nil {
 				return err
@@ -154,22 +152,22 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 		return 0, err
 	}
 	if m.updated >= 0 {
-		rv.FieldByIndex(m.cols[m.updated].index).Set(reflect.ValueOf(time.Now()))
+		*rv.FieldByIndex(m.cols[m.updated].index).Addr().Interface().(*time.Time) = time.Now()
 	}
 	d := db.dialect
 	var b strings.Builder
 	values := make([]any, 0, len(set)+len(m.pk))
 	b.WriteString("UPDATE ")
-	b.WriteString(quoteIdent(d, m.table))
+	b.WriteString(m.quoted.in(d))
 	b.WriteString(" SET ")
 	for i, ci := range set {
 		if i > 0 {
 			b.WriteString(", ")
 		}
 		values = append(values, rv.FieldByIndex(m.cols[ci].index).Interface())
-		b.WriteString(quoteIdent(d, m.cols[ci].name))
+		b.WriteString(m.cols[ci].quoted.in(d))
 		b.WriteString(" = ")
-		b.WriteString(placeholder(d, len(values)))
+		writePlaceholder(d, &b, len(values))
 	}
 	m.whereKey(d, &b, rv, &values)
 	res, err := db.run(ctx, b.String(), values)
@@ -220,13 +218,13 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where s
 	var b strings.Builder
 	all := make([]any, 0, len(idx)+len(args))
 	b.WriteString("UPDATE ")
-	b.WriteString(quoteIdent(d, m.table))
+	b.WriteString(m.quoted.in(d))
 	b.WriteString(" SET ")
 	for i, ci := range idx {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		b.WriteString(quoteIdent(d, m.cols[ci].name))
+		b.WriteString(m.cols[ci].quoted.in(d))
 		b.WriteString(" = ?")
 		all = append(all, Array(vals[ci]))
 	}
@@ -257,7 +255,7 @@ func Delete[T any](ctx context.Context, db *DB, v *T) (int64, error) {
 	var b strings.Builder
 	values := make([]any, 0, len(m.pk))
 	b.WriteString("DELETE FROM ")
-	b.WriteString(quoteIdent(db.dialect, m.table))
+	b.WriteString(m.quoted.in(db.dialect))
 	m.whereKey(db.dialect, &b, rv, &values)
 	res, err := db.run(ctx, b.String(), values)
 	if err != nil {
@@ -276,7 +274,7 @@ func DeleteWhere[T any](ctx context.Context, db *DB, where string, args ...any) 
 	if strings.TrimSpace(where) == "" {
 		return 0, ErrNoCondition
 	}
-	res, err := db.Exec(ctx, "DELETE FROM "+quoteIdent(db.dialect, m.table)+" WHERE "+where, args...)
+	res, err := db.Exec(ctx, "DELETE FROM "+m.quoted.in(db.dialect)+" WHERE "+where, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -289,7 +287,7 @@ func stampInsert(m *model, rv reflect.Value, now time.Time) {
 			continue
 		}
 		if f := rv.FieldByIndex(m.cols[ci].index); f.IsZero() {
-			f.Set(reflect.ValueOf(now))
+			*f.Addr().Interface().(*time.Time) = now
 		}
 	}
 }
@@ -306,24 +304,12 @@ func (m *model) checkKey(rv reflect.Value, inserting bool) error {
 	return nil
 }
 
-func (m *model) writable() []int {
-	cols := make([]int, 0, len(m.cols))
-	for i, c := range m.cols {
-		if !c.readOnly {
-			cols = append(cols, i)
-		}
-	}
-	return cols
-}
-
 func (m *model) updateColumns(columns []string) ([]int, error) {
-	var set []int
-	seen := map[int]bool{}
+	set := make([]int, 0, min(len(columns), len(m.cols))+1)
 	for _, name := range columns {
 		if name == All {
 			for i, c := range m.cols {
-				if !c.pk && !c.readOnly && !seen[i] {
-					seen[i] = true
+				if !c.pk && !c.readOnly && !slices.Contains(set, i) {
 					set = append(set, i)
 				}
 			}
@@ -338,13 +324,12 @@ func (m *model) updateColumns(columns []string) ([]int, error) {
 			return nil, fmt.Errorf("orm: Update cannot change primary key %s", c.name)
 		case c.readOnly:
 			return nil, fmt.Errorf("orm: column %s is read-only", c.name)
-		case seen[ci]:
+		case slices.Contains(set, ci):
 			return nil, fmt.Errorf("orm: column %s listed twice", c.name)
 		}
-		seen[ci] = true
 		set = append(set, ci)
 	}
-	if m.updated >= 0 && !seen[m.updated] {
+	if m.updated >= 0 && !slices.Contains(set, m.updated) {
 		set = append(set, m.updated)
 	}
 	if len(set) == 0 {
@@ -353,33 +338,30 @@ func (m *model) updateColumns(columns []string) ([]int, error) {
 	return set, nil
 }
 
-func (m *model) insertHead(d Dialect, b *strings.Builder, cols []int) {
-	b.WriteString("INSERT INTO ")
-	b.WriteString(quoteIdent(d, m.table))
-	b.WriteString(" (")
-	for i, ci := range cols {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString(quoteIdent(d, m.cols[ci].name))
+func (m *model) insertHead(d Dialect, b *strings.Builder, rows int) {
+	head := m.head.in(d)
+	width := 1
+	if d.kind == kindPostgres {
+		width += len(strconv.Itoa(rows * len(m.writes)))
 	}
-	b.WriteString(") VALUES ")
+	b.Grow(len(head) + rows*(len(m.writes)*(width+2)+2) + 32)
+	b.WriteString(head)
 }
 
-func writeRow(d Dialect, b *strings.Builder, m *model, cols []int, rv reflect.Value, values *[]any) {
+func writeRow(d Dialect, b *strings.Builder, m *model, rv reflect.Value, values *[]any) {
 	b.WriteByte('(')
-	for i, ci := range cols {
+	for i, ci := range m.writes {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		c := m.cols[ci]
+		c := &m.cols[ci]
 		f := rv.FieldByIndex(c.index)
 		if (c.omitZero || ci == m.autoPK) && f.IsZero() {
 			b.WriteString("DEFAULT")
 			continue
 		}
 		*values = append(*values, f.Interface())
-		b.WriteString(placeholder(d, len(*values)))
+		writePlaceholder(d, b, len(*values))
 	}
 	b.WriteByte(')')
 }
@@ -391,17 +373,20 @@ func (m *model) whereKey(d Dialect, b *strings.Builder, rv reflect.Value, values
 			b.WriteString(" AND ")
 		}
 		*values = append(*values, rv.FieldByIndex(m.cols[ci].index).Interface())
-		b.WriteString(quoteIdent(d, m.cols[ci].name))
+		b.WriteString(m.cols[ci].quoted.in(d))
 		b.WriteString(" = ")
-		b.WriteString(placeholder(d, len(*values)))
+		writePlaceholder(d, b, len(*values))
 	}
 }
 
-func placeholder(d Dialect, n int) string {
-	if d.kind == kindPostgres {
-		return "$" + strconv.Itoa(n)
+func writePlaceholder(d Dialect, b *strings.Builder, n int) {
+	if d.kind != kindPostgres {
+		b.WriteByte('?')
+		return
 	}
-	return "?"
+	var buf [20]byte
+	b.WriteByte('$')
+	b.Write(strconv.AppendInt(buf[:0], int64(n), 10))
 }
 
 func setInt(f reflect.Value, id int64) error {

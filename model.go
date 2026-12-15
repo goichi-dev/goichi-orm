@@ -78,6 +78,9 @@ type model struct {
 	updated int
 	uniques []uniqueKey
 	groups  map[string]int
+	writes  []int
+	quoted  ident
+	head    ident
 	err     error
 }
 
@@ -88,7 +91,10 @@ type column struct {
 	auto     bool
 	readOnly bool
 	omitZero bool
+	quoted   ident
 }
+
+type ident struct{ ansi, mysql string }
 
 func modelOf(t reflect.Type) (*model, error) {
 	if m, ok := models.Load(t); ok {
@@ -162,7 +168,40 @@ func buildModel(t reflect.Type) *model {
 			m.updated = i
 		}
 	}
+	m.prepareSQL()
 	return m
+}
+
+func (m *model) prepareSQL() {
+	m.quoted = newIdent(m.table)
+	names := make([]ident, 0, len(m.cols))
+	for i := range m.cols {
+		c := &m.cols[i]
+		c.quoted = newIdent(c.name)
+		if !c.readOnly {
+			m.writes = append(m.writes, i)
+			names = append(names, c.quoted)
+		}
+	}
+	head := func(d Dialect) string {
+		cols := make([]string, len(names))
+		for i, n := range names {
+			cols[i] = n.in(d)
+		}
+		return "INSERT INTO " + m.quoted.in(d) + " (" + strings.Join(cols, ", ") + ") VALUES "
+	}
+	m.head = ident{ansi: head(Postgres), mysql: head(MySQL)}
+}
+
+func newIdent(name string) ident {
+	return ident{ansi: quoteIdent(Postgres, name), mysql: quoteIdent(MySQL, name)}
+}
+
+func (n ident) in(d Dialect) string {
+	if d.kind == kindMySQL {
+		return n.mysql
+	}
+	return n.ansi
 }
 
 func (m *model) collect(t reflect.Type, prefix []int) {
@@ -236,6 +275,11 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 
 func (m *model) addUnique(group string, ci int, opaque bool) {
 	if group == "" {
+		for _, u := range m.uniques {
+			if !opaque && !u.opaque && u.name == "" && len(u.parts) == 1 && u.parts[0].col == ci {
+				return
+			}
+		}
 		m.uniques = append(m.uniques, uniqueKey{parts: []keyPart{{col: ci}}, opaque: opaque})
 		return
 	}

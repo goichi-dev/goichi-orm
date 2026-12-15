@@ -208,3 +208,25 @@ func TestConflictSQL(t *testing.T) {
 		}
 	}
 }
+
+type twiceTagged struct {
+	ID   int64
+	Mail string `db:"mail,unique" gorm:"unique;uniqueIndex"`
+	Name string
+}
+
+func (twiceTagged) TableName() string { return "twice" }
+
+func TestUniqueTaggedTwiceIsOneKey(t *testing.T) {
+	m, err := modelOf(reflect.TypeFor[twiceTagged]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.uniques) != 2 {
+		t.Fatalf("keys: %s", m.uniqueList())
+	}
+	rows := []reflect.Value{reflect.ValueOf(twiceTagged{Mail: "a"})}
+	if _, err := m.conflictTarget(MySQL, OnConflict("mail").DoUpdate("name"), rows); err != nil {
+		t.Fatal(err)
+	}
+}
