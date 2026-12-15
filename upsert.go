@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,7 +37,8 @@ func OnConflictIndex(name string) *Conflict {
 }
 
 // DoUpdate writes these columns of the new row over the existing one.
-// UpdatedAt is written as well. It returns a new Conflict; c is unchanged.
+// UpdatedAt is written as well, and UpdatedBy with WithUser. It returns a new
+// Conflict; c is unchanged.
 func (c *Conflict) DoUpdate(columns ...string) *Conflict {
 	n := *c
 	n.update = append([]string(nil), columns...)
@@ -45,7 +47,8 @@ func (c *Conflict) DoUpdate(columns ...string) *Conflict {
 }
 
 // DoUpdateAll writes every column of the new row over the existing one,
-// except the key, the conflict columns, CreatedAt and read-only columns.
+// except the key, the conflict columns, CreatedAt, CreatedBy and read-only
+// columns.
 func (c *Conflict) DoUpdateAll() *Conflict {
 	n := *c
 	n.all = true
@@ -63,8 +66,8 @@ func (c *Conflict) DoNothing() *Conflict {
 
 // Upsert inserts v, or when its key already exists, does what c says.
 // Columns follow Insert's rules. The conflict key must be exactly the primary
-// key or a unique index declared in the struct (tag db:"col,unique" or
-// db:"col,unique=group", GORM's unique / uniqueIndex, or Indexes()); anything
+// key or a unique index declared in the struct (tag orm:"unique" or
+// orm:"unique=group", GORM's unique / uniqueIndex, or Indexes()); anything
 // else is an error before SQL is sent, with the keys that exist. On MySQL and
 // MariaDB, where any unique key can trigger the update, a struct with more
 // than one unique key that rows could collide on is an error too. Keys the
@@ -98,8 +101,14 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 		return nil
 	}
 	now := time.Now()
+	user, hasUser, err := m.userOf(ctx)
+	if err != nil {
+		return err
+	}
 	for i, rv := range rows {
-		stampInsert(m, rv, now)
+		if err := stampInsert(m, rv, now, user, hasUser); err != nil {
+			return err
+		}
 		if err := m.checkKey(rv, true); err != nil {
 			return fmt.Errorf("row %d: %w", i, err)
 		}
@@ -111,6 +120,9 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 	set, err := m.conflictSet(c, target)
 	if err != nil {
 		return err
+	}
+	if hasUser && m.updatedBy >= 0 && len(set) > 0 && !slices.Contains(set, m.updatedBy) {
+		set = append(set, m.updatedBy)
 	}
 	suffix := m.conflictSQL(db.dialect, target, set)
 	perStatement := max(1, maxParams/max(1, len(m.writes)))
@@ -279,7 +291,7 @@ func (m *model) conflictSet(c *Conflict, target *uniqueKey) ([]int, error) {
 	seen := map[int]bool{}
 	if c.all {
 		for i, col := range m.cols {
-			if !col.pk && !col.readOnly && !inTarget[i] && i != m.created {
+			if !col.pk && !col.readOnly && !inTarget[i] && i != m.created && i != m.createdBy {
 				seen[i] = true
 				set = append(set, i)
 			}

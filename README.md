@@ -30,7 +30,7 @@ import orm "github.com/goichi-dev/goichi-orm"
 type Patient struct {
 	ID       int64
 	Name     string
-	Hospcode string `db:"hosp"`
+	Hospcode string `orm:"hosp"`
 	Phone    sql.NullString
 }
 
@@ -151,23 +151,55 @@ if errors.Is(err, orm.ErrSort) {
 is none). `T` is a struct, a pointer to one, or one column's type (`int64`,
 `string`, `time.Time`, `sql.NullString`, any `sql.Scanner`).
 
-- Columns go to fields by `db:"name"` tag, then GORM's `gorm:"column:name"`,
-  then the field name in snake_case as GORM names it (`UserID` -> `user_id`),
-  so GORM models work unchanged. Embedded structs are flattened; `db:"-"`
-  and `gorm:"-"` skip a field.
+- Columns go to fields by the name in the [tag](#tags), or else the field name
+  in snake_case (`UserID` -> `user_id`). `orm:"-"` skips a field. Embedded
+  structs are flattened.
 - A column with no field is an error, not dropped. NULL into a non-nullable
   field is an error from `database/sql`, not a zero value.
 - No rows from `Select` is an empty slice, never nil.
 
 `db.Rows` returns `*sql.Rows` to read one by one; `db.Exec` runs anything else.
 
+## Tags
+
+```go
+type Drug struct {
+	ID    orm.UUID `orm:"pk"`
+	Code  string   `orm:"size=20,unique"`
+	Name  string   `orm:"drug_name"` // the column's name comes first
+	Price float64  `orm:"type=numeric(10,2),default=0"`
+	Notes string   `orm:"-"` // not a column
+}
+```
+
+A field needs no tag when its column is the name in snake_case.
+
+| Option | Meaning |
+|---|---|
+| `pk` | part of the primary key |
+| `unique`, `unique=name` | a unique index; the same name on several fields is one index |
+| `omitzero` | on insert, leave a zero value to the column's `DEFAULT` |
+| `readonly` | read, never written |
+| `type=...`, `size=...`, `notnull`, `default=...` | for `Draft` and `AutoMigrate` |
+
+- An option that does not exist is an error, so `primary` for `pk` cannot pass
+  unseen. Commas inside `( )` and `' '` belong to the value.
+- `default=0` is only the column's `DEFAULT`: a zero in the struct is still
+  written as zero, where GORM would put the default over a `false`.
+- A column called `pk`, `unique` or like another option is named in the `db`
+  tag: `db:"default"`.
+- A `db` tag (sqlx) takes the same form, and is added to the `orm` one.
+  GORM's `column`, `type`, `size`, `not null`, `default`, `primaryKey`,
+  `unique`, `uniqueIndex`, `->` and `-` are read too, so GORM models work
+  unchanged. Where they disagree `orm` wins, then `db`.
+
 ## Writing rows
 
 ```go
 type Visit struct {
-	Hospcode  string `db:"hospcode,pk"`
-	Seq       int64  `db:"seq,pk"`
-	Status    string `db:"status,default"` // zero -> the column's DEFAULT
+	Hospcode  string `orm:"pk"`
+	Seq       int64  `orm:"pk"`
+	Status    string `orm:"omitzero"` // zero -> the column's DEFAULT
 	Note      string
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -178,22 +210,22 @@ func (Visit) TableName() string { return "m_visit" }
 err := orm.Insert(ctx, db, &v)                       // one row
 err = orm.InsertAll(ctx, db, visits)                 // many, in one transaction
 n, err := orm.Update(ctx, db, &v, "status", "note")  // only these columns, by primary key
-n, err = orm.Update(ctx, db, &v, orm.All)            // every column but the key
+n, err = orm.Update(ctx, db, &v, orm.All)            // every column but the key and CreatedAt
 n, err = orm.UpdateWhere[Visit](ctx, db, map[string]any{"status": "closed"}, "hospcode = ? AND seq < ?", "10001", 100)
 n, err = orm.Delete(ctx, db, &v)
 n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
 ```
 
 - The table comes from a `TableName() string` method, which is required:
-  nothing is guessed. The primary key is the fields tagged `db:"name,pk"` or
-  `gorm:"primaryKey"`, or else the field `ID`; composite keys work.
+  nothing is guessed. The primary key is the fields tagged `orm:"pk"`, or else the field `ID`; composite keys work.
 - **Zero values are written.** `0`, `false` and `""` go to the database as
   they are, where GORM would skip them and leave the column's default. To
-  get the default for a zero value, tag the field `db:"name,default"`.
-  `db:"name,readonly"` (or `gorm:"->"`) is never written.
+  get the default for a zero value, tag the field `orm:"omitzero"`.
+  `orm:"readonly"` is never written.
 - A single integer key that is zero is numbered by the database, and `Insert`
   sets it in the struct (`RETURNING` on Postgres, `LastInsertId` on MySQL).
-  `InsertAll` does not read the new keys back.
+  `InsertAll` does not read the new keys back. An empty [UUID](#uuid) key is
+  made by `Insert` and `InsertAll` before they write.
 - A zero `CreatedAt` / `UpdatedAt` (`time.Time`) is set to `time.Now()` on
   insert, and `UpdatedAt` on every update, as in GORM. Which column type to
   give them: [Dates and times](#dates-and-times).
@@ -209,6 +241,53 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   failure leaves no rows behind.
 - Table and column names are quoted (`"order"`, `` `order` ``).
 
+## orm.Model and who changed a row
+
+```go
+type Patient struct {
+	orm.Model // ID, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy
+	Name string
+}
+
+ctx = orm.WithUser(ctx, user.ID) // once, where the request is authenticated
+err := orm.Insert(ctx, db, &p)                   // created_by and updated_by
+n, err := orm.Update(ctx, db, &p, "name")        // updated_by
+```
+
+- With `WithUser`, `Insert`, `InsertAll`, `Upsert`, `Update` and `UpdateWhere`
+  write the user over whatever the struct holds, so `"created_by": "admin"` in
+  a request body changes nothing. An empty user is an error.
+- Without it the fields are ordinary ones, written as they are. Give
+  background jobs a user too (`"nightly-import"`), or the row keeps the name
+  of whoever changed it before.
+- It works in any struct with fields `CreatedBy` and `UpdatedBy` that hold
+  text, an integer or a UUID. In `orm.Model` they are `*string`; a database
+  with `uuid` columns takes them as well.
+- `orm.Model` has no `DeletedAt`: `Delete` deletes. For another key, write the
+  fields out instead of embedding it.
+
+## UUID
+
+```go
+type Order struct {
+	ID       orm.UUID  `orm:"pk"`
+	Customer orm.UUID
+	Coupon   *orm.UUID // NULL-able
+}
+
+o := Order{Customer: id}
+err := orm.Insert(ctx, db, &o)   // o.ID is set, without a round trip
+id, err := orm.ParseUUID("0198c5a2-7b1e-7c3d-9f10-2a4b6c8d0e1f")
+```
+
+- `orm.NewUUID()` is version 7: it starts with the time, so new rows go to the
+  end of the index. It also shows when it was made, so it is not for secrets.
+- `Draft` makes it `UUID` on Postgres and `CHAR(36)` on MySQL and MariaDB.
+- A UUID never set is an error to write, not `00000000-...`.
+- A `string` field tagged `orm:"pk,type=uuid"` (or `gorm:"type:uuid"`) gets a
+  key from `Insert` too. So does a `UUID` type of another package that reads
+  and writes itself (`sql.Scanner`, `driver.Valuer`), as `google/uuid` does.
+
 ## Dates and times
 
 Use the type that says what the column means:
@@ -221,7 +300,7 @@ Use the type that says what the column means:
 
 ```go
 type Appointment struct {
-	orm.Model           // ID, CreatedAt, UpdatedAt
+	orm.Model            // ID, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy
 	Born  orm.Date
 	Day   orm.Date
 	Start orm.TimeOfDay
@@ -243,8 +322,8 @@ not another day.
 A type in a tag is used as written by `Draft` and `AutoMigrate`:
 
 ```go
-LocalAt  time.Time `gorm:"type:timestamp(6)"`
-SignedAt time.Time `gorm:"type:timestamptz(0)"` // Postgres, whole seconds
+LocalAt  time.Time `orm:"type=timestamp(6)"`
+SignedAt time.Time `orm:"type=timestamptz(0)"` // Postgres, whole seconds
 ```
 
 What each gives back for 08:30:15.123456 in Bangkok (+07:00):
@@ -272,8 +351,8 @@ What each gives back for 08:30:15.123456 in Bangkok (+07:00):
 ```go
 type OPDVisit struct {
 	ID       int64
-	Hospcode string `db:"hospcode,unique=opd_hospcode_vn_idx"`
-	VN       string `db:"vn,unique=opd_hospcode_vn_idx"`
+	Hospcode string `orm:"unique=opd_hospcode_vn_idx"`
+	VN       string `orm:"unique=opd_hospcode_vn_idx"`
 	Note     string
 }
 
@@ -293,7 +372,7 @@ silently inserts a duplicate row.
   key declared in the struct, in any order; otherwise the error lists the
   keys that exist. No columns means the primary key, which is an error when
   the database numbers it (every row would be inserted).
-- Declare unique keys with `db:"col,unique"`, `db:"col,unique=name"` for a
+- Declare unique keys with `orm:"unique"`, `orm:"unique=name"` for a
   multi-column one, GORM's `unique` / `uniqueIndex[:name]`, or an
   `Indexes() []orm.Index` method for what tags cannot say:
 
@@ -311,8 +390,8 @@ silently inserts a duplicate row.
   A GORM `uniqueIndex` with `where:` or `expression:` must be redeclared in
   `Indexes()` to be a target.
 - `DoUpdate(columns...)` writes only those columns; `DoUpdateAll()` all but
-  the key, the conflict columns, `CreatedAt` and read-only ones; `UpdatedAt`
-  is written in both. `DoNothing()` keeps the existing row.
+  the key, the conflict columns, `CreatedAt`, `CreatedBy` and read-only ones;
+  `UpdatedAt` is written in both. `DoNothing()` keeps the existing row.
 - Two rows of one `UpsertAll` with the same conflict key are an error on
   every database (Postgres would fail, MySQL would keep the last).
 - MySQL and MariaDB cannot name the conflict key: any unique key starts the
@@ -437,7 +516,7 @@ when there is nothing to write.
 | Go field | Postgres | MySQL / MariaDB |
 |---|---|---|
 | `string` | `TEXT` | `VARCHAR(255)` |
-| `string` with `gorm:"size:100"` | `VARCHAR(100)` | `VARCHAR(100)` |
+| `string` with `orm:"size=100"` | `VARCHAR(100)` | `VARCHAR(100)` |
 | `int64`, `int` | `BIGINT` | `BIGINT` |
 | `int32`, `int16` | `INTEGER`, `SMALLINT` | `INT`, `SMALLINT` |
 | `uint32`, `uint64` | `NUMERIC(10,0)`, `NUMERIC(20,0)` | `INT UNSIGNED`, `BIGINT UNSIGNED` |
@@ -445,12 +524,13 @@ when there is nothing to write.
 | `bool` | `BOOLEAN` | `BOOLEAN` |
 | `time.Time` ([more](#dates-and-times)) | `TIMESTAMPTZ` | `DATETIME(6)` |
 | `orm.Date`, `orm.TimeOfDay` | `DATE`, `TIME(6)` | `DATE`, `TIME(6)` |
+| `orm.UUID` | `UUID` | `CHAR(36)` |
 | `[]byte` | `BYTEA` | `LONGBLOB` |
 | integer primary key | `GENERATED BY DEFAULT AS IDENTITY` | `AUTO_INCREMENT` |
 
 `*T` and the `sql.Null` types are NULL-able, every other field NOT NULL. The
-GORM tags `type`, `size`, `not null` and `default` are honoured, so another
-type is `gorm:"type:jsonb"`. A NOT NULL column added to an existing table gets
+tag options `type`, `size`, `notnull` and `default` change that, so another
+type is `orm:"type=jsonb"`. A NOT NULL column added to an existing table gets
 a `DEFAULT` of its zero value (`0`, `''`, `FALSE`) so the rows already there
 can take it; a `time.Time` or `[]byte` one gets a TODO instead.
 

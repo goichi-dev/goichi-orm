@@ -140,7 +140,7 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s]", c.name, f.Name, f.Type, f.Type, f.Type)
 		}
 		if ci == m.autoPK && !dc.Default {
-			add("column %s has no default, but a zero %s is inserted as DEFAULT; give it an identity, serial or AUTO_INCREMENT, or tag it db:\"%s,pk\" with a non-integer type", c.name, f.Name, c.name)
+			add("column %s has no default, but a zero %s is inserted as DEFAULT; give it an identity, serial or AUTO_INCREMENT, or make the field a non-integer type", c.name, f.Name)
 		}
 	}
 	for j, dc := range cols {
@@ -325,7 +325,7 @@ func sameSet(a, b []string, eq func(a, b string) bool) bool {
 }
 
 func canHoldNull(t reflect.Type) bool {
-	if t == dateType || t == timeOfDayType {
+	if t == dateType || t == timeOfDayType || t == uuidType {
 		return false
 	}
 	return slices.Contains(nullableKinds, t.Kind()) || reflect.PointerTo(t).Implements(scannerType)
@@ -347,6 +347,8 @@ func fieldFits(t reflect.Type, dbType string) string {
 		return "which an orm.Date cannot read"
 	case t == timeOfDayType && (!strings.HasPrefix(ty, "time") || strings.HasPrefix(ty, "timestamp") || strings.Contains(ty, "with time zone")):
 		return "which an orm.TimeOfDay cannot read"
+	case t == uuidType && ty != "uuid" && !hasAny(ty, "char", "text"):
+		return "which an orm.UUID cannot read"
 	case reflect.PointerTo(t).Implements(scannerType):
 		return ""
 	}

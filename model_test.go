@@ -11,7 +11,7 @@ type visit struct {
 	Hospcode  string `db:"hospcode,pk"`
 	Seq       int64  `gorm:"column:seq;primaryKey"`
 	Note      string
-	Status    string `db:"status,default"`
+	Status    string `db:"status,omitzero"`
 	Total     int    `gorm:"->"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -83,7 +83,7 @@ func TestUpdateColumns(t *testing.T) {
 		t.Fatalf("note -> %v %v", set, err)
 	}
 	all, err := m.updateColumns([]string{All})
-	if err != nil || len(all) != 4 {
+	if err != nil || len(all) != 3 {
 		t.Fatalf("All -> %v %v", all, err)
 	}
 	for cols, want := range map[string]string{
