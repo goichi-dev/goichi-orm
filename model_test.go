@@ -52,7 +52,7 @@ func TestModel(t *testing.T) {
 	if m.created != m.byName["created_at"] || m.updated != m.byName["updated_at"] {
 		t.Fatal("timestamps not found")
 	}
-	if got := len(m.writable()); got != len(m.cols)-1 {
+	if got := len(m.writes); got != len(m.cols)-1 {
 		t.Fatalf("%d writable columns", got)
 	}
 

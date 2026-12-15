@@ -245,9 +245,9 @@ func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []problem, 
 		}
 		var b strings.Builder
 		b.WriteString("EXPLAIN INSERT INTO ")
-		b.WriteString(quoteIdent(db.dialect, m.table))
+		b.WriteString(m.quoted.in(db.dialect))
 		b.WriteString(" (")
-		b.WriteString(quoteIdent(db.dialect, m.cols[u.parts[0].col].name))
+		b.WriteString(m.cols[u.parts[0].col].quoted.in(db.dialect))
 		b.WriteString(") VALUES (NULL)")
 		b.WriteString(m.conflictSQL(db.dialect, &u, nil))
 		err := db.Tx(ctx, func(tx *DB) error {
