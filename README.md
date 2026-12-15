@@ -8,8 +8,8 @@ results scanned into typed structs, and transactions that cannot be left open.
 Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
 
 > **Early work.** Done so far: placeholders, `Select`, `Get`, `Exec`,
-> transactions, and `Insert` / `Update` / `Delete` / `Upsert` from structs.
-> The check against your real schema and migrations come next (see
+> transactions, `Insert` / `Update` / `Delete` / `Upsert` from structs, and
+> the check of structs against the real schema. Migrations come next (see
 > [Planned](#planned)). The API may change in any `v0.x` release.
 
 ```bash
@@ -210,6 +210,40 @@ silently inserts a duplicate row.
   8.0.19 or later is needed (`AS new` row alias); MariaDB uses `VALUES()`.
 - Rows are split and run in one transaction like `InsertAll`; new keys are
   not read back.
+- The text of `Where(...)` goes into the SQL as written and is read with the
+  placeholder rules, so a literal `?` (a JSONB operator) is written `??`.
+- A unique key declared in the struct but missing in the table is found by
+  [`orm.Check`](#checking-structs-against-the-database), not by `Upsert`.
+
+## Checking structs against the database
+
+```go
+if err := orm.Check(ctx, db, Patient{}, OPDVisit{}, Login{}); err != nil {
+	log.Fatal(err) // one line per problem
+}
+```
+
+Run it at startup or in CI. It reports:
+
+- a missing table or column;
+- a column type the field cannot hold (`int` from `text`, `int16` from
+  `integer`, `time.Time` from a non-date column, `bool` from `integer`);
+- a column that can be NULL read into a field that cannot be (`string`,
+  `int`, `time.Time`): use `*T` or `sql.Null[T]`;
+- a NOT NULL column without a default that the struct has no field for, so
+  every `Insert` fails;
+- a primary key that differs from the struct's, and a database-numbered key
+  (`ID int64`) whose column has no identity, serial or AUTO_INCREMENT;
+- a unique key declared in the struct that the table does not have. On
+  Postgres each one is checked with `EXPLAIN INSERT ... ON CONFLICT`, the
+  index inference a real upsert gets, so `LOWER(...)` and partial indexes
+  are checked exactly; EXPLAIN without ANALYZE runs nothing but needs the
+  INSERT privilege on the table;
+- on MySQL and MariaDB, a unique index of the table that the struct does not
+  declare, since any unique key starts an upsert's update there.
+
+It reads only the catalog otherwise, and inside a transaction it uses
+savepoints, so a failed EXPLAIN does not end the transaction.
 
 ## Transactions
 
@@ -235,12 +269,8 @@ so logs cannot leak personal data through it.
 
 In this order, each with tests against Postgres, MySQL and MariaDB:
 
-1. A check of structs against the real schema, for startup or CI: columns,
-   types, and that every declared primary key and unique index exists, so a
-   unique key declared in the struct but missing in the table is found
-   before an upsert relies on it.
-2. Migrations.
-3. Benchmarks against GORM and sqlx in
+1. Migrations.
+2. Benchmarks against GORM and sqlx in
    [goichi-bench](https://github.com/goichi-dev/goichi-bench).
 
 ## Testing

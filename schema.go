@@ -1,0 +1,367 @@
+package orm
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+var nullableKinds = []reflect.Kind{reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map}
+
+type dbColumn struct {
+	Name     string `db:"name"`
+	Type     string `db:"type"`
+	Nullable bool   `db:"nullable"`
+	Default  bool   `db:"has_default"`
+}
+
+type dbIndexPart struct {
+	Index string         `db:"index_name"`
+	Col   sql.NullString `db:"col"`
+	Expr  sql.NullString `db:"expr"`
+}
+
+type dbIndex struct {
+	name  string
+	parts []string
+	shown []string
+}
+
+// Check compares each model, a struct value or pointer with TableName(),
+// with the table in the database and returns every difference found, joined
+// into one error, or nil. Run it at startup or in CI. It reads the catalog
+// only, except on Postgres, where each declared unique key other than the
+// primary key is checked with EXPLAIN INSERT ... ON CONFLICT, the same index
+// inference an Upsert gets; EXPLAIN without ANALYZE runs nothing but needs
+// the INSERT privilege.
+//
+// It reports a missing table or column, a column type a field cannot hold,
+// a NULL-able column read into a field that cannot be NULL, a NOT NULL
+// column without a default that the struct does not write, a primary key
+// that differs, a database-numbered key without a default, a declared unique
+// key the table does not have, and on MySQL and MariaDB a unique key of the
+// table the struct does not declare, since there any unique key starts an
+// upsert's update.
+func Check(ctx context.Context, db *DB, models ...any) error {
+	var errs []error
+	for _, v := range models {
+		t := reflect.TypeOf(v)
+		for t != nil && t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if t == nil {
+			errs = append(errs, errors.New("orm: Check of a nil model"))
+			continue
+		}
+		m, err := modelOf(t)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		problems, err := m.check(ctx, db)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
+			continue
+		}
+		for _, p := range problems {
+			errs = append(errs, fmt.Errorf("orm: %s (%s): %s", m.table, m.typ, p))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (m *model) check(ctx context.Context, db *DB) ([]string, error) {
+	schema, table := "", m.table
+	if i := strings.LastIndexByte(table, '.'); i >= 0 {
+		schema, table = table[:i], table[i+1:]
+	}
+	var (
+		cols    []dbColumn
+		pk      []string
+		indexes []dbIndex
+		err     error
+	)
+	if db.dialect.kind == kindPostgres {
+		cols, pk, err = pgCatalog(ctx, db, m.table)
+	} else {
+		cols, pk, indexes, err = mysqlCatalog(ctx, db, schema, table)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if cols == nil {
+		return []string{"table does not exist"}, nil
+	}
+	same := func(a, b string) bool {
+		if db.dialect.kind == kindPostgres {
+			return a == b
+		}
+		return strings.EqualFold(a, b)
+	}
+	var problems []string
+	used := make([]bool, len(cols))
+	for ci, c := range m.cols {
+		j := slices.IndexFunc(cols, func(dc dbColumn) bool { return same(dc.Name, c.name) })
+		if j < 0 {
+			problems = append(problems, fmt.Sprintf("column %s does not exist", c.name))
+			continue
+		}
+		used[j] = true
+		dc := cols[j]
+		f := m.typ.FieldByIndex(c.index)
+		if p := fieldFits(f.Type, dc.Type); p != "" {
+			problems = append(problems, fmt.Sprintf("column %s is %s, %s", c.name, dc.Type, p))
+		}
+		if dc.Nullable && !canHoldNull(f.Type) {
+			problems = append(problems, fmt.Sprintf("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s]", c.name, f.Name, f.Type, f.Type, f.Type))
+		}
+		if ci == m.autoPK && !dc.Default {
+			problems = append(problems, fmt.Sprintf("column %s has no default, but a zero %s is inserted as DEFAULT; give it an identity, serial or AUTO_INCREMENT, or tag it db:\"%s,pk\" with a non-integer type", c.name, f.Name, c.name))
+		}
+	}
+	for j, dc := range cols {
+		if !used[j] && !dc.Nullable && !dc.Default {
+			problems = append(problems, fmt.Sprintf("column %s is NOT NULL without a default and %s has no field for it, so every Insert fails", dc.Name, m.typ))
+		}
+	}
+	var want []string
+	for _, ci := range m.pk {
+		want = append(want, m.cols[ci].name)
+	}
+	if !sameSet(want, pk, same) {
+		have := "none"
+		if len(pk) > 0 {
+			have = "(" + strings.Join(pk, ", ") + ")"
+		}
+		problems = append(problems, fmt.Sprintf("primary key is %s, the struct says (%s)", have, strings.Join(want, ", ")))
+	}
+	if db.dialect.kind == kindPostgres {
+		return m.checkPgUniques(ctx, db, problems)
+	}
+	return m.checkMySQLUniques(db.dialect, indexes, problems), nil
+}
+
+func pgCatalog(ctx context.Context, db *DB, table string) ([]dbColumn, []string, error) {
+	oid, err := Get[sql.NullString](ctx, db, "SELECT to_regclass(?)::oid::text", table)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !oid.Valid {
+		return nil, nil, nil
+	}
+	cols, err := Select[dbColumn](ctx, db, `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type,
+		NOT a.attnotnull AS nullable, (a.atthasdef OR a.attidentity <> '' OR a.attgenerated <> '') AS has_default
+		FROM pg_attribute a WHERE a.attrelid = ?::oid AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, oid.String)
+	if err != nil {
+		return nil, nil, err
+	}
+	pk, err := Select[string](ctx, db, `SELECT a.attname FROM pg_index i
+		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+		WHERE i.indrelid = ?::oid AND i.indisprimary ORDER BY a.attnum`, oid.String)
+	return cols, pk, err
+}
+
+func mysqlCatalog(ctx context.Context, db *DB, schema, table string) ([]dbColumn, []string, []dbIndex, error) {
+	cols, err := Select[dbColumn](ctx, db, `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE = 'YES' AS nullable,
+		(COLUMN_DEFAULT IS NOT NULL OR EXTRA LIKE '%auto_increment%' OR EXTRA LIKE '%GENERATED%') AS has_default
+		FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
+		ORDER BY ORDINAL_POSITION`, schema, table)
+	if err != nil || len(cols) == 0 {
+		return nil, nil, nil, err
+	}
+	expr := "EXPRESSION"
+	if db.dialect.maria {
+		expr = "NULL"
+	}
+	parts, err := Select[dbIndexPart](ctx, db, `SELECT INDEX_NAME AS index_name, COLUMN_NAME AS col, `+expr+` AS expr
+		FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
+		AND NON_UNIQUE = 0 ORDER BY INDEX_NAME, SEQ_IN_INDEX`, schema, table)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var pk []string
+	var indexes []dbIndex
+	for _, p := range parts {
+		part, shown := strings.ToLower(p.Col.String), p.Col.String
+		if !p.Col.Valid {
+			part, shown = normalizeExpr(p.Expr.String), p.Expr.String
+		}
+		if p.Index == "PRIMARY" {
+			pk = append(pk, p.Col.String)
+			continue
+		}
+		if n := len(indexes); n == 0 || indexes[n-1].name != p.Index {
+			indexes = append(indexes, dbIndex{name: p.Index})
+		}
+		ix := &indexes[len(indexes)-1]
+		ix.parts = append(ix.parts, part)
+		ix.shown = append(ix.shown, shown)
+	}
+	return cols, pk, indexes, nil
+}
+
+func normalizeExpr(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '`', '"', '(', ')', ' ':
+			return -1
+		}
+		return r
+	}, strings.ToLower(s))
+}
+
+func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []string) ([]string, error) {
+	for _, u := range m.uniques {
+		if u.pk || u.opaque {
+			continue
+		}
+		var b strings.Builder
+		b.WriteString("EXPLAIN INSERT INTO ")
+		b.WriteString(quoteIdent(db.dialect, m.table))
+		b.WriteString(" (")
+		b.WriteString(quoteIdent(db.dialect, m.cols[u.parts[0].col].name))
+		b.WriteString(") VALUES (NULL)")
+		b.WriteString(m.conflictSQL(db.dialect, &u, nil))
+		err := db.Tx(ctx, func(tx *DB) error {
+			rows, err := tx.Rows(ctx, b.String())
+			if err != nil {
+				return err
+			}
+			return rows.Close()
+		})
+		if err == nil {
+			continue
+		}
+		if !strings.Contains(err.Error(), "42P10") && !strings.Contains(err.Error(), "no unique or exclusion constraint") {
+			return nil, fmt.Errorf("checking unique key %s: %w", u.name, err)
+		}
+		have, lerr := Select[string](ctx, db, `SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i
+			WHERE i.indrelid = to_regclass(?) AND i.indisunique AND NOT i.indisprimary ORDER BY 1`, m.table)
+		if lerr != nil {
+			return nil, lerr
+		}
+		list := "none"
+		if len(have) > 0 {
+			list = strings.Join(have, "; ")
+		}
+		problems = append(problems, fmt.Sprintf("no unique index matches %s, so an Upsert on it fails; unique indexes: %s", m.describe(u), list))
+	}
+	return problems, nil
+}
+
+func (m *model) checkMySQLUniques(d Dialect, indexes []dbIndex, problems []string) []string {
+	matched := make([]bool, len(indexes))
+	for _, u := range m.uniques {
+		if u.pk {
+			continue
+		}
+		if u.where != "" {
+			problems = append(problems, fmt.Sprintf("%s has a condition, and %s has no partial indexes", m.describe(u), d))
+			continue
+		}
+		want := make([]string, len(u.parts))
+		for i, p := range u.parts {
+			want[i] = strings.ToLower(m.cols[p.col].name)
+			if p.fn != "" {
+				want[i] = p.fn + want[i]
+			}
+		}
+		found := false
+		for i, ix := range indexes {
+			if sameSet(want, ix.parts, func(a, b string) bool { return a == b }) {
+				matched[i], found = true, true
+			}
+		}
+		if !found && !u.opaque {
+			problems = append(problems, fmt.Sprintf("no unique index matches %s", m.describe(u)))
+		}
+	}
+	for i, ix := range indexes {
+		if !matched[i] {
+			problems = append(problems, fmt.Sprintf("unique index %s (%s) is not declared in the struct; on %s any unique key starts an upsert's update, so declare it", ix.name, strings.Join(ix.shown, ", "), d))
+		}
+	}
+	return problems
+}
+
+func sameSet(a, b []string, eq func(a, b string) bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range a {
+		if !slices.ContainsFunc(b, func(y string) bool { return eq(x, y) }) {
+			return false
+		}
+	}
+	return true
+}
+
+func canHoldNull(t reflect.Type) bool {
+	return slices.Contains(nullableKinds, t.Kind()) || reflect.PointerTo(t).Implements(scannerType)
+}
+
+func fieldFits(t reflect.Type, dbType string) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == timeType {
+		if !hasAny(dbType, "date", "time") {
+			return "which time.Time cannot read"
+		}
+		return ""
+	}
+	if reflect.PointerTo(t).Implements(scannerType) {
+		return ""
+	}
+	ty := strings.ToLower(dbType)
+	isInt := hasAny(ty, "int", "serial") && !hasAny(ty, "interval", "point")
+	isNum := isInt || hasAny(ty, "numeric", "decimal", "real", "double", "float")
+	switch t.Kind() {
+	case reflect.Bool:
+		if !hasAny(ty, "bool", "tinyint(1)", "bit(1)") {
+			return "which a bool cannot read"
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		if !isInt && !(isNum && hasAny(ty, ",0)")) {
+			return fmt.Sprintf("which %s cannot read", t)
+		}
+		if w := intBits(ty); w > t.Bits() {
+			return fmt.Sprintf("wider than %s; large values fail to read", t)
+		}
+	case reflect.Float32, reflect.Float64:
+		if !isNum {
+			return fmt.Sprintf("which %s cannot read", t)
+		}
+	}
+	return ""
+}
+
+func intBits(ty string) int {
+	switch {
+	case strings.HasPrefix(ty, "bigint"), strings.HasPrefix(ty, "bigserial"), ty == "int8":
+		return 64
+	case strings.HasPrefix(ty, "smallint"), strings.HasPrefix(ty, "smallserial"):
+		return 16
+	case strings.HasPrefix(ty, "tinyint"):
+		return 8
+	case strings.HasPrefix(ty, "mediumint"):
+		return 24
+	case strings.HasPrefix(ty, "int"), strings.HasPrefix(ty, "integer"), strings.HasPrefix(ty, "serial"):
+		return 32
+	}
+	return 0
+}
+
+func hasAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
