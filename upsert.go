@@ -1,0 +1,339 @@
+package orm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"time"
+)
+
+// Conflict says what Upsert does when a row already exists: which unique key
+// decides that (OnConflict, OnConflictIndex) and what happens then (DoUpdate,
+// DoUpdateAll, DoNothing). Both halves are required; nothing is guessed.
+type Conflict struct {
+	cols    []string
+	index   string
+	update  []string
+	all     bool
+	nothing bool
+	actions int
+}
+
+// OnConflict names the columns of the unique key that decides whether a row
+// exists: exactly the primary key or a unique index declared in the struct.
+// No columns means the primary key.
+func OnConflict(columns ...string) *Conflict {
+	return &Conflict{cols: columns}
+}
+
+// OnConflictIndex names a unique index declared in the struct, by tag group
+// or in Indexes(), for indexes on LOWER/UPPER or partial ones.
+func OnConflictIndex(name string) *Conflict {
+	return &Conflict{index: name}
+}
+
+// DoUpdate writes these columns of the new row over the existing one.
+// UpdatedAt is written as well.
+func (c *Conflict) DoUpdate(columns ...string) *Conflict {
+	c.update = columns
+	c.actions++
+	return c
+}
+
+// DoUpdateAll writes every column of the new row over the existing one,
+// except the key, the conflict columns, CreatedAt and read-only columns.
+func (c *Conflict) DoUpdateAll() *Conflict {
+	c.all = true
+	c.actions++
+	return c
+}
+
+// DoNothing keeps the existing row.
+func (c *Conflict) DoNothing() *Conflict {
+	c.nothing = true
+	c.actions++
+	return c
+}
+
+// Upsert inserts v, or when its key already exists, does what c says.
+// Columns follow Insert's rules. The conflict key must be exactly the primary
+// key or a unique index declared in the struct (tag db:"col,unique" or
+// db:"col,unique=group", GORM's unique / uniqueIndex, or Indexes()); anything
+// else is an error before SQL is sent, with the keys that exist. On MySQL and
+// MariaDB, where any unique key can trigger the update, a struct with more
+// than one unique key that rows could collide on is an error too. Keys the
+// database gives are not read back.
+func Upsert[T any](ctx context.Context, db *DB, v *T, c *Conflict) error {
+	if v == nil {
+		return errors.New("orm: Upsert of a nil pointer")
+	}
+	return upsert[T](ctx, db, []reflect.Value{reflect.ValueOf(v).Elem()}, c)
+}
+
+// UpsertAll is Upsert for many rows, split and run in one transaction as
+// InsertAll does. Two rows with the same conflict key are an error.
+func UpsertAll[T any](ctx context.Context, db *DB, rows []T, c *Conflict) error {
+	rvs := make([]reflect.Value, len(rows))
+	for i := range rows {
+		rvs[i] = reflect.ValueOf(&rows[i]).Elem()
+	}
+	return upsert[T](ctx, db, rvs, c)
+}
+
+func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflict) error {
+	m, err := modelOf(reflect.TypeFor[T]())
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		return errors.New("orm: Upsert needs orm.OnConflict(...) with DoUpdate, DoUpdateAll or DoNothing")
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	now := time.Now()
+	for i, rv := range rows {
+		stampInsert(m, rv, now)
+		if err := m.checkKey(rv, true); err != nil {
+			return fmt.Errorf("row %d: %w", i, err)
+		}
+	}
+	target, err := m.conflictTarget(db.dialect, c, rows)
+	if err != nil {
+		return err
+	}
+	set, err := m.conflictSet(c, target)
+	if err != nil {
+		return err
+	}
+	suffix := m.conflictSQL(db.dialect, target, set)
+	cols := m.writable()
+	perStatement := max(1, maxParams/max(1, len(cols)))
+	write := func(db *DB) error {
+		for start := 0; start < len(rows); start += perStatement {
+			chunk := rows[start:min(start+perStatement, len(rows))]
+			var b strings.Builder
+			values := make([]any, 0, len(chunk)*len(cols))
+			m.insertHead(db.dialect, &b, cols)
+			for i, rv := range chunk {
+				if i > 0 {
+					b.WriteString(", ")
+				}
+				writeRow(db.dialect, &b, m, cols, rv, &values)
+			}
+			b.WriteString(suffix)
+			if _, err := db.run(ctx, b.String(), values); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(rows) <= perStatement {
+		return write(db)
+	}
+	return db.Tx(ctx, write)
+}
+
+func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*uniqueKey, error) {
+	if c.actions != 1 || (!c.all && !c.nothing && len(c.update) == 0) {
+		return nil, errors.New("orm: say once what happens on conflict: DoUpdate(columns...), DoUpdateAll() or DoNothing()")
+	}
+	var target *uniqueKey
+	switch {
+	case c.index != "":
+		for i := range m.uniques {
+			if strings.EqualFold(m.uniques[i].name, c.index) {
+				target = &m.uniques[i]
+			}
+		}
+		if target == nil {
+			return nil, fmt.Errorf("orm: %s declares no unique index %s; it has: %s", m.typ, c.index, m.uniqueList())
+		}
+	case len(c.cols) == 0:
+		target = &m.uniques[0]
+	default:
+		want := map[int]bool{}
+		for _, name := range c.cols {
+			ci, err := m.column(name)
+			if err != nil {
+				return nil, err
+			}
+			want[ci] = true
+		}
+		for i := range m.uniques {
+			u := &m.uniques[i]
+			if u.where != "" || u.opaque || len(u.parts) != len(want) || len(want) != len(c.cols) {
+				continue
+			}
+			match := true
+			for _, p := range u.parts {
+				if p.fn != "" || !want[p.col] {
+					match = false
+				}
+			}
+			if match {
+				target = u
+				break
+			}
+		}
+		if target == nil {
+			return nil, fmt.Errorf("orm: no primary key or unique index of %s is exactly (%s); it has: %s",
+				m.typ, strings.Join(c.cols, ", "), m.uniqueList())
+		}
+	}
+	if target.opaque {
+		return nil, fmt.Errorf("orm: index %s of %s has an expression or condition in its gorm tag; declare it with Indexes() to use it in Upsert", target.name, m.typ)
+	}
+	if target.where != "" && d.kind == kindMySQL {
+		return nil, fmt.Errorf("orm: %s has a condition, and %s has no partial indexes", target.name, d)
+	}
+	newKeys := m.autoPK >= 0
+	for _, rv := range rows {
+		if m.autoPK >= 0 && !rv.FieldByIndex(m.cols[m.autoPK].index).IsZero() {
+			newKeys = false
+		}
+	}
+	if target.pk && m.autoPK >= 0 && newKeys {
+		return nil, fmt.Errorf("orm: the conflict key is the primary key %s, which the database numbers for these rows, so every row would be inserted", m.cols[m.autoPK].name)
+	}
+	if d.kind == kindMySQL {
+		for i := range m.uniques {
+			u := &m.uniques[i]
+			if u == target || (u.pk && newKeys) {
+				continue
+			}
+			return nil, fmt.Errorf("orm: on %s any unique key starts the update, and %s has %s besides %s; rows could update the wrong row",
+				d, m.typ, m.describe(*u), m.describe(*target))
+		}
+	}
+	seen := make(map[string]int, len(rows))
+	for i, rv := range rows {
+		var key strings.Builder
+		for _, p := range target.parts {
+			v := rv.FieldByIndex(m.cols[p.col].index).Interface()
+			s := fmt.Sprintf("%#v", v)
+			switch p.fn {
+			case "lower":
+				s = strings.ToLower(s)
+			case "upper":
+				s = strings.ToUpper(s)
+			}
+			key.WriteString(s)
+			key.WriteByte(0)
+		}
+		if j, dup := seen[key.String()]; dup {
+			return nil, fmt.Errorf("orm: rows %d and %d have the same %s", j, i, m.describe(*target))
+		}
+		seen[key.String()] = i
+	}
+	return target, nil
+}
+
+func (m *model) uniqueList() string {
+	list := make([]string, 0, len(m.uniques))
+	for _, u := range m.uniques {
+		list = append(list, m.describe(u))
+	}
+	return strings.Join(list, "; ")
+}
+
+func (m *model) conflictSet(c *Conflict, target *uniqueKey) ([]int, error) {
+	if c.nothing {
+		return nil, nil
+	}
+	inTarget := map[int]bool{}
+	for _, p := range target.parts {
+		inTarget[p.col] = true
+	}
+	var set []int
+	seen := map[int]bool{}
+	if c.all {
+		for i, col := range m.cols {
+			if !col.pk && !col.readOnly && !inTarget[i] && i != m.created {
+				seen[i] = true
+				set = append(set, i)
+			}
+		}
+	}
+	for _, name := range c.update {
+		ci, err := m.column(name)
+		if err != nil {
+			return nil, err
+		}
+		switch col := m.cols[ci]; {
+		case col.pk:
+			return nil, fmt.Errorf("orm: Upsert cannot change primary key %s", col.name)
+		case col.readOnly:
+			return nil, fmt.Errorf("orm: column %s is read-only", col.name)
+		case seen[ci]:
+			return nil, fmt.Errorf("orm: column %s listed twice", col.name)
+		}
+		seen[ci] = true
+		set = append(set, ci)
+	}
+	if m.updated >= 0 && !seen[m.updated] {
+		set = append(set, m.updated)
+	}
+	if len(set) == 0 {
+		return nil, fmt.Errorf("orm: %s has no columns to update on conflict; use DoNothing", m.typ)
+	}
+	return set, nil
+}
+
+func (m *model) conflictSQL(d Dialect, target *uniqueKey, set []int) string {
+	var b strings.Builder
+	if d.kind == kindPostgres {
+		b.WriteString(" ON CONFLICT (")
+		for i, p := range target.parts {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			col := quoteIdent(d, m.cols[p.col].name)
+			if p.fn != "" {
+				col = "(" + p.fn + "(" + col + "))"
+			}
+			b.WriteString(col)
+		}
+		b.WriteByte(')')
+		if target.where != "" {
+			b.WriteString(" WHERE ")
+			b.WriteString(target.where)
+		}
+		if len(set) == 0 {
+			b.WriteString(" DO NOTHING")
+			return b.String()
+		}
+		b.WriteString(" DO UPDATE SET ")
+		for i, ci := range set {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			col := quoteIdent(d, m.cols[ci].name)
+			b.WriteString(col + " = EXCLUDED." + col)
+		}
+		return b.String()
+	}
+	if !d.maria && len(set) > 0 {
+		b.WriteString(" AS goichi_new")
+	}
+	b.WriteString(" ON DUPLICATE KEY UPDATE ")
+	if len(set) == 0 {
+		col := quoteIdent(d, m.cols[target.parts[0].col].name)
+		b.WriteString(col + " = " + col)
+		return b.String()
+	}
+	for i, ci := range set {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		col := quoteIdent(d, m.cols[ci].name)
+		if d.maria {
+			b.WriteString(col + " = VALUES(" + col + ")")
+		} else {
+			b.WriteString(col + " = goichi_new." + col)
+		}
+	}
+	return b.String()
+}

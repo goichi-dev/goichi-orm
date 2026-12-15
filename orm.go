@@ -28,19 +28,20 @@ const (
 var (
 	// Postgres writes placeholders as $1, $2 and knows dollar-quoted strings.
 	Postgres = Dialect{kind: kindPostgres, name: "postgres"}
-	// MySQL is MySQL and MariaDB: ? placeholders, backslash escapes, # comments.
+	// MySQL (8.0.19 or later): ? placeholders, backslash escapes, # comments.
 	MySQL = Dialect{kind: kindMySQL, name: "mysql"}
-	// MariaDB is the same dialect as MySQL.
-	MariaDB = MySQL
+	// MariaDB reads SQL as MySQL does; only the upsert syntax differs.
+	MariaDB = Dialect{kind: kindMySQL, name: "mariadb", maria: true}
 )
 
-// Dialect is the SQL flavour of a database: Postgres or MySQL.
+// Dialect is the SQL flavour of a database: Postgres, MySQL or MariaDB.
 type Dialect struct {
-	kind byte
-	name string
+	kind  byte
+	name  string
+	maria bool
 }
 
-// String returns "postgres" or "mysql".
+// String returns "postgres", "mysql" or "mariadb".
 func (d Dialect) String() string { return d.name }
 
 // Querier runs SQL. *sql.DB, *sql.Conn and *sql.Tx satisfy it, and so do
@@ -89,7 +90,7 @@ type DB struct {
 // New returns a DB over q, usually a *sql.DB, for the dialect d.
 func New(q Querier, d Dialect, opts ...Option) *DB {
 	if d.kind == 0 {
-		panic("orm: New needs orm.Postgres or orm.MySQL")
+		panic("orm: New needs orm.Postgres, orm.MySQL or orm.MariaDB")
 	}
 	if q == nil {
 		panic("orm: New needs a database")

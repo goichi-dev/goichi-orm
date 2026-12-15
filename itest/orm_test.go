@@ -69,7 +69,7 @@ func createPeople(t *testing.T, db *orm.DB, table string) {
 	t.Helper()
 	ctx := context.Background()
 	idType, textType, timeType := "BIGINT PRIMARY KEY", "TEXT", "TIMESTAMP(6)"
-	if db.Dialect() == orm.MySQL {
+	if isMySQL(db.Dialect()) {
 		textType = "VARCHAR(200) CHARACTER SET utf8mb4"
 	}
 	mustExec(t, db, "DROP TABLE IF EXISTS "+table)
@@ -235,7 +235,7 @@ func TestSqlxSharesTheTransaction(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
 		ctx := context.Background()
 		driver := "pgx"
-		if d == orm.MySQL {
+		if isMySQL(d) {
 			driver = "mysql"
 		}
 		xdb := sqlx.NewDb(sqlDB, driver)
@@ -337,3 +337,5 @@ func TestPlaceholdersAsTheServerReadsThem(t *testing.T) {
 		}
 	})
 }
+
+func isMySQL(d orm.Dialect) bool { return d != orm.Postgres }

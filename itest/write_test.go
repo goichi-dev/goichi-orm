@@ -38,7 +38,7 @@ func createMembers(t *testing.T, db *orm.DB) {
 	t.Helper()
 	id, text, ts, boolean := "BIGSERIAL PRIMARY KEY", "TEXT", "TIMESTAMP(6)", "BOOLEAN"
 	order := `"order"`
-	if db.Dialect() == orm.MySQL {
+	if isMySQL(db.Dialect()) {
 		id, text, boolean, order = "BIGINT AUTO_INCREMENT PRIMARY KEY", "VARCHAR(200) CHARACTER SET utf8mb4", "BOOL", "`order`"
 	}
 	mustExec(t, db, "DROP TABLE IF EXISTS orm_members")
@@ -261,7 +261,7 @@ func TestUpdateAndDelete(t *testing.T) {
 }
 
 func quote(d orm.Dialect, name string) string {
-	if d == orm.MySQL {
+	if isMySQL(d) {
 		return "`" + name + "`"
 	}
 	return `"` + name + `"`

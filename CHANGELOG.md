@@ -29,3 +29,11 @@ version is bumped for breaking changes.
   columns, a zero key part is an error, `UpdateWhere` / `DeleteWhere` refuse an
   empty condition and check column names, `InsertAll` splits at 65,535 values
   inside one transaction, and `CreatedAt` / `UpdatedAt` are stamped as in GORM.
+- `Upsert` / `UpsertAll` with `OnConflict(columns...)` or `OnConflictIndex(name)`
+  and `DoUpdate`, `DoUpdateAll` or `DoNothing`. The conflict key must be exactly
+  the primary key or a declared unique key (tags `db:"col,unique[=name]"`, GORM
+  `unique` / `uniqueIndex`, or `Indexes()` with `orm.UniqueIndex`, `orm.Lower`,
+  `orm.Upper` and partial `Where`), checked before SQL is sent; duplicate keys
+  within a batch, an auto-numbered key as the target, and on MySQL/MariaDB a
+  second unique key the rows could hit or a partial index are errors.
+- `orm.MariaDB` is its own dialect value (MariaDB upserts with `VALUES()`).
