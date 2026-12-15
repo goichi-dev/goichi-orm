@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.25', '1.26']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+          cache: ${{ github.ref == 'refs/heads/master' }}
+          cache-dependency-path: itest/go.sum
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt'd:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go mod tidy is clean
+        run: |
+          go mod tidy
+          (cd itest && go mod tidy)
+          git diff --exit-code -- go.mod itest/go.mod itest/go.sum
+
+      - name: no dependencies
+        run: |
+          if grep -q '^require' go.mod; then
+            echo "goichi-orm must not depend on other modules; put test dependencies in itest/"
+            exit 1
+          fi
+
+      - name: vet
+        run: |
+          go vet ./...
+          (cd itest && go vet ./...)
+
+      - name: test
+        run: go test -race ./...
+
+  staticcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: ${{ github.ref == 'refs/heads/master' }}
+          cache-dependency-path: itest/go.sum
+      - name: staticcheck
+        run: |
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          (cd itest && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...)
+
+  databases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: orm
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      mysql:
+        image: mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: orm
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ptest"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 60
+      mariadb:
+        image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+        env:
+          MARIADB_ROOT_PASSWORD: test
+          MARIADB_DATABASE: orm
+        ports: ['3307:3306']
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 60
+    env:
+      GOICHI_ORM_POSTGRES: postgres://postgres:test@127.0.0.1:5432/orm?sslmode=disable
+      GOICHI_ORM_MYSQL: root:test@tcp(127.0.0.1:3306)/orm?parseTime=true&loc=UTC
+      GOICHI_ORM_MARIADB: root:test@tcp(127.0.0.1:3307)/orm?parseTime=true&loc=UTC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26'
+          check-latest: true
+          cache: ${{ github.ref == 'refs/heads/master' }}
+          cache-dependency-path: itest/go.sum
+      - name: integration tests
+        working-directory: itest
+        run: go test -race -count=1 -v ./...
+      - name: fuzz the placeholder reader
+        run: go test -run '^$' -fuzz FuzzBind -fuzztime 2m .

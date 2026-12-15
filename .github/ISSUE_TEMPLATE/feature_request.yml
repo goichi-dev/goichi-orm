@@ -1,0 +1,26 @@
+name: Feature request
+description: Something goichi-orm should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you need to do?
+      description: The task, not the API you have in mind. What do you write today, with GORM, sqlx or plain database/sql?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How could goichi-orm help?
+    validations:
+      required: false
+
+  - type: input
+    id: databases
+    attributes:
+      label: Databases it matters for
+      placeholder: PostgreSQL, MySQL, MariaDB
+    validations:
+      required: false

@@ -1,0 +1,50 @@
+name: Bug report
+description: A wrong result, an error that should not happen, or anything not working as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a security problem, use private vulnerability reporting instead (see SECURITY.md).
+        Please leave real data out of the report.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did goichi-orm do, and what did you expect instead?
+    validations:
+      required: true
+
+  - type: input
+    id: database
+    attributes:
+      label: Database and version
+      placeholder: PostgreSQL 17.2 / MySQL 8.4 / MariaDB 11.4
+    validations:
+      required: true
+
+  - type: input
+    id: driver
+    attributes:
+      label: Driver and version
+      placeholder: github.com/jackc/pgx/v5 v5.13.0 (stdlib)
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproducer
+      description: The smallest program that shows the problem, with the CREATE TABLE it needs.
+      render: go
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: goichi-orm version
+      placeholder: v0.1.0 or a commit
+    validations:
+      required: true

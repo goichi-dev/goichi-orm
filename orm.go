@@ -1,0 +1,214 @@
+// Package orm is goichi-orm: SQL for Postgres and MySQL/MariaDB with the
+// placeholders people already know, results scanned into typed structs, and
+// transactions that cannot be left open.
+//
+//	import orm "github.com/goichi-dev/goichi-orm"
+//
+//	db := orm.New(sqlDB, orm.Postgres)
+//	users, err := orm.Select[User](ctx, db, "SELECT * FROM users WHERE id IN (?)", ids)
+//
+// It works on database/sql, so the driver is yours (pgx's stdlib, lib/pq,
+// go-sql-driver/mysql) and so is everything else that speaks database/sql:
+// sqlx shares the same *sql.DB and the same transaction through With.
+package orm
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+const (
+	kindPostgres byte = iota + 1
+	kindMySQL
+)
+
+var (
+	// Postgres writes placeholders as $1, $2 and knows dollar-quoted strings.
+	Postgres = Dialect{kind: kindPostgres, name: "postgres"}
+	// MySQL is MySQL and MariaDB: ? placeholders, backslash escapes, # comments.
+	MySQL = Dialect{kind: kindMySQL, name: "mysql"}
+	// MariaDB is the same dialect as MySQL.
+	MariaDB = MySQL
+)
+
+// Dialect is the SQL flavour of a database: Postgres or MySQL.
+type Dialect struct {
+	kind byte
+	name string
+}
+
+// String returns "postgres" or "mysql".
+func (d Dialect) String() string { return d.name }
+
+// Querier runs SQL. *sql.DB, *sql.Conn and *sql.Tx satisfy it, and so do
+// sqlx's DB and Tx.
+type Querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+type beginner interface {
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+// Query describes one statement for the OnQuery hook. SQL is the statement as
+// sent, with placeholders; the values are never included, only their count.
+type Query struct {
+	SQL      string
+	Args     int
+	Duration time.Duration
+	Err      error
+}
+
+// Option changes a DB made by New.
+type Option func(*config)
+
+type config struct {
+	onQuery func(Query)
+}
+
+// OnQuery calls fn after every statement, for logs and metrics. fn runs on the
+// caller's goroutine, so keep it short.
+func OnQuery(fn func(Query)) Option {
+	return func(c *config) { c.onQuery = fn }
+}
+
+// DB runs statements on a database or inside a transaction. It is safe for
+// concurrent use when its Querier is (a *sql.DB is; a transaction is not).
+type DB struct {
+	q       Querier
+	dialect Dialect
+	cfg     *config
+	inTx    bool
+	depth   int
+}
+
+// New returns a DB over q, usually a *sql.DB, for the dialect d.
+func New(q Querier, d Dialect, opts ...Option) *DB {
+	if d.kind == 0 {
+		panic("orm: New needs orm.Postgres or orm.MySQL")
+	}
+	if q == nil {
+		panic("orm: New needs a database")
+	}
+	cfg := &config{}
+	for _, o := range opts {
+		o(cfg)
+	}
+	_, canBegin := q.(beginner)
+	return &DB{q: q, dialect: d, cfg: cfg, inTx: !canBegin}
+}
+
+// With returns a DB with the same dialect and options that runs on q instead,
+// such as a *sql.Tx or *sqlx.Tx begun elsewhere. A Querier that cannot begin
+// a transaction is taken to be one, so Tx on the result uses savepoints.
+func (db *DB) With(q Querier) *DB {
+	if q == nil {
+		panic("orm: With needs a database")
+	}
+	_, canBegin := q.(beginner)
+	return &DB{q: q, dialect: db.dialect, cfg: db.cfg, inTx: !canBegin}
+}
+
+// Querier returns what db runs statements on, to hand to other code.
+func (db *DB) Querier() Querier { return db.q }
+
+// Dialect returns the dialect given to New.
+func (db *DB) Dialect() Dialect { return db.dialect }
+
+// Exec runs a statement that returns no rows.
+func (db *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	q, values, err := bind(db.dialect, query, args)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	res, err := db.q.ExecContext(ctx, q, values...)
+	db.report(q, len(values), start, err)
+	return res, err
+}
+
+// Rows runs a query and returns the rows to read one by one. Close them.
+func (db *DB) Rows(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	q, values, err := bind(db.dialect, query, args)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	rows, err := db.q.QueryContext(ctx, q, values...)
+	db.report(q, len(values), start, err)
+	return rows, err
+}
+
+func (db *DB) report(q string, n int, start time.Time, err error) {
+	if db.cfg.onQuery != nil {
+		db.cfg.onQuery(Query{SQL: q, Args: n, Duration: time.Since(start), Err: err})
+	}
+}
+
+// Tx runs fn in a transaction: committed when fn returns nil, rolled back when
+// it returns an error or panics (the panic goes on after the rollback). Inside
+// a transaction, Tx uses a savepoint, so an inner failure undoes only its own
+// work.
+func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
+	return db.TxOptions(ctx, nil, fn)
+}
+
+// TxOptions is Tx with isolation level or read-only options. Options cannot be
+// changed inside a transaction.
+func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB) error) (err error) {
+	if db.inTx {
+		if opts != nil {
+			return errors.New("orm: transaction options cannot change inside a transaction")
+		}
+		return db.savepoint(ctx, fn)
+	}
+	b := db.q.(beginner)
+	sqlTx, err := b.BeginTx(ctx, opts)
+	if err != nil {
+		return err
+	}
+	tx := &DB{q: sqlTx, dialect: db.dialect, cfg: db.cfg, inTx: true}
+	done := false
+	defer func() {
+		if !done {
+			_ = sqlTx.Rollback()
+		}
+	}()
+	if err := fn(tx); err != nil {
+		done = true
+		if rbErr := sqlTx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			return errors.Join(err, rbErr)
+		}
+		return err
+	}
+	done = true
+	return sqlTx.Commit()
+}
+
+func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
+	name := fmt.Sprintf("goichi_orm_%d", db.depth+1)
+	if _, err := db.Exec(ctx, "SAVEPOINT "+name); err != nil {
+		return err
+	}
+	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1}
+	done := false
+	defer func() {
+		if !done {
+			_, _ = db.q.ExecContext(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name)
+		}
+	}()
+	if err := fn(inner); err != nil {
+		done = true
+		if _, rbErr := db.Exec(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name); rbErr != nil {
+			return errors.Join(err, rbErr)
+		}
+		return err
+	}
+	done = true
+	_, err := db.Exec(ctx, "RELEASE SAVEPOINT "+name)
+	return err
+}

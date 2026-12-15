@@ -1,0 +1,493 @@
+package orm
+
+import (
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+const (
+	styleNone = iota
+	styleQuestion
+	styleDollar
+	styleNamed
+)
+
+const maxCachedQueries = 4096
+
+var (
+	parsedQueries sync.Map
+	parsedCount   atomic.Int64
+
+	// ErrEmptyList is returned when a slice given for a placeholder is empty:
+	// "IN ()" is not valid SQL, and "IN (NULL)" would make NOT IN match nothing.
+	ErrEmptyList = errors.New("orm: empty list for a placeholder; check the length before querying")
+
+	valuerType = reflect.TypeFor[driver.Valuer]()
+)
+
+// Array passes a slice as one value (a Postgres array, for "= ANY(?)")
+// instead of expanding it into a list of placeholders.
+func Array(v any) any { return array{v} }
+
+type array struct{ v any }
+
+type param struct {
+	at   int
+	end  int
+	name string
+}
+
+type parsed struct {
+	query  string
+	style  int
+	params []param
+	maxNum int
+	quests []int
+}
+
+type parseKey struct {
+	dialect byte
+	named   bool
+	query   string
+}
+
+// bind turns query and args into what the driver gets: "?" placeholders
+// numbered for Postgres, "@name" resolved, slices expanded, "??" made "?".
+func bind(d Dialect, query string, args []any) (string, []any, error) {
+	named, err := namedMode(args)
+	if err != nil {
+		return "", nil, err
+	}
+	if !strings.ContainsAny(query, "?$@") {
+		if len(args) != 0 {
+			return "", nil, fmt.Errorf("orm: %d values given but the query has no placeholders", len(args))
+		}
+		return query, nil, nil
+	}
+	p, err := parseCached(d, query, named)
+	if err != nil {
+		return "", nil, err
+	}
+	switch p.style {
+	case styleNone:
+		if len(args) != 0 {
+			return "", nil, fmt.Errorf("orm: %d values given but the query has no placeholders", len(args))
+		}
+		return p.literal(), nil, nil
+	case styleDollar:
+		if len(args) != p.maxNum {
+			return "", nil, fmt.Errorf("orm: %d values given for placeholders up to $%d", len(args), p.maxNum)
+		}
+		return p.literal(), unwrapArrays(args), nil
+	case styleQuestion:
+		if len(args) != len(p.params) {
+			return "", nil, fmt.Errorf("orm: %d values given for %d placeholders", len(args), len(p.params))
+		}
+		return p.build(d, func(i int, _ string) (any, error) { return args[i], nil })
+	default:
+		values, err := namedValues(args)
+		if err != nil {
+			return "", nil, err
+		}
+		used := make(map[string]bool, len(values))
+		q, out, err := p.build(d, func(_ int, name string) (any, error) {
+			v, ok := values[name]
+			if !ok {
+				return nil, fmt.Errorf("orm: no value for @%s", name)
+			}
+			used[name] = true
+			return v, nil
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		for name := range values {
+			if !used[name] {
+				return "", nil, fmt.Errorf("orm: value @%s is not used in the query", name)
+			}
+		}
+		return q, out, nil
+	}
+}
+
+func namedMode(args []any) (bool, error) {
+	if len(args) == 0 {
+		return false, nil
+	}
+	if len(args) == 1 {
+		if _, ok := args[0].(map[string]any); ok {
+			return true, nil
+		}
+	}
+	n := 0
+	for _, a := range args {
+		if _, ok := a.(sql.NamedArg); ok {
+			n++
+		}
+	}
+	switch {
+	case n == 0:
+		return false, nil
+	case n != len(args):
+		return false, errors.New("orm: sql.Named values cannot be mixed with plain values")
+	default:
+		return true, nil
+	}
+}
+
+func namedValues(args []any) (map[string]any, error) {
+	if m, ok := args[0].(map[string]any); ok && len(args) == 1 {
+		return m, nil
+	}
+	values := make(map[string]any, len(args))
+	for _, a := range args {
+		na := a.(sql.NamedArg)
+		if _, dup := values[na.Name]; dup {
+			return nil, fmt.Errorf("orm: @%s given twice", na.Name)
+		}
+		values[na.Name] = na.Value
+	}
+	return values, nil
+}
+
+func unwrapArrays(args []any) []any {
+	out := args
+	for i, a := range args {
+		if arr, ok := a.(array); ok {
+			if &out[0] == &args[0] {
+				out = append([]any(nil), args...)
+			}
+			out[i] = arr.v
+		}
+	}
+	return out
+}
+
+func parseCached(d Dialect, query string, named bool) (*parsed, error) {
+	key := parseKey{d.kind, named, query}
+	if v, ok := parsedQueries.Load(key); ok {
+		return v.(*parsed), nil
+	}
+	p, err := parse(d, query, named)
+	if err != nil {
+		return nil, err
+	}
+	if parsedCount.Load() < maxCachedQueries {
+		if _, loaded := parsedQueries.LoadOrStore(key, p); !loaded {
+			parsedCount.Add(1)
+		}
+	}
+	return p, nil
+}
+
+func (p *parsed) literal() string {
+	if len(p.quests) == 0 {
+		return p.query
+	}
+	var b strings.Builder
+	b.Grow(len(p.query))
+	last := 0
+	for _, at := range p.quests {
+		b.WriteString(p.query[last:at])
+		b.WriteByte('?')
+		last = at + 2
+	}
+	b.WriteString(p.query[last:])
+	return b.String()
+}
+
+func (p *parsed) build(d Dialect, value func(i int, name string) (any, error)) (string, []any, error) {
+	var b strings.Builder
+	b.Grow(len(p.query) + 2*len(p.params))
+	out := make([]any, 0, len(p.params))
+	numbers := map[string]int(nil)
+	last, qi := 0, 0
+	afterParam := false
+	writeLiteral := func(upTo int) {
+		if d.kind == kindPostgres && afterParam && last < upTo && isIdent(p.query[last]) {
+			b.WriteByte(' ')
+		}
+		afterParam = false
+		for qi < len(p.quests) && p.quests[qi] < upTo {
+			at := p.quests[qi]
+			b.WriteString(p.query[last:at])
+			b.WriteByte('?')
+			last = at + 2
+			qi++
+		}
+		b.WriteString(p.query[last:upTo])
+	}
+	placeholder := func() {
+		if d.kind != kindPostgres {
+			b.WriteByte('?')
+			return
+		}
+		writeNumber(&b, len(out))
+	}
+	for i, prm := range p.params {
+		writeLiteral(prm.at)
+		last = prm.end
+		afterParam = true
+		v, err := value(i, prm.name)
+		if err != nil {
+			return "", nil, err
+		}
+		if d.kind == kindPostgres && prm.name != "" {
+			if n, ok := numbers[prm.name]; ok {
+				writeNumber(&b, n)
+				continue
+			}
+		}
+		items, isList := listItems(v)
+		if !isList {
+			if arr, ok := v.(array); ok {
+				v = arr.v
+			}
+			out = append(out, v)
+			placeholder()
+			if d.kind == kindPostgres && prm.name != "" {
+				if numbers == nil {
+					numbers = make(map[string]int)
+				}
+				numbers[prm.name] = len(out)
+			}
+			continue
+		}
+		if len(items) == 0 {
+			return "", nil, ErrEmptyList
+		}
+		for j, item := range items {
+			if j > 0 {
+				b.WriteString(", ")
+			}
+			out = append(out, item)
+			placeholder()
+		}
+	}
+	writeLiteral(len(p.query))
+	return b.String(), out, nil
+}
+
+// writeNumber writes $n, with a space before it when it would otherwise
+// join the identifier before it (a$1 is a name in Postgres).
+func writeNumber(b *strings.Builder, n int) {
+	if s := b.String(); s != "" && isIdent(s[len(s)-1]) {
+		b.WriteByte(' ')
+	}
+	b.WriteByte('$')
+	b.WriteString(strconv.Itoa(n))
+}
+
+func listItems(v any) ([]any, bool) {
+	switch v.(type) {
+	case nil, []byte, array, driver.Valuer:
+		return nil, false
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return nil, false
+	}
+	if rv.Type().Implements(valuerType) {
+		return nil, false
+	}
+	if rv.Type().Elem().Kind() == reflect.Uint8 {
+		return nil, false
+	}
+	items := make([]any, rv.Len())
+	for i := range items {
+		items[i] = rv.Index(i).Interface()
+	}
+	return items, true
+}
+
+func isIdent(c byte) bool {
+	return c == '_' || c == '$' || c >= 0x80 || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
+}
+
+func isIdentStart(c byte) bool {
+	return c == '_' || c >= 0x80 || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
+
+func parse(d Dialect, q string, named bool) (*parsed, error) {
+	p := &parsed{query: q}
+	pg := d.kind == kindPostgres
+	setStyle := func(s int) error {
+		if p.style != styleNone && p.style != s {
+			return errors.New("orm: a query must use one placeholder style: ?, $1 or @name")
+		}
+		p.style = s
+		return nil
+	}
+	n := len(q)
+	for i := 0; i < n; {
+		c := q[i]
+		switch {
+		case c == '\'':
+			escapes := !pg || (i > 0 && (q[i-1] == 'e' || q[i-1] == 'E') && (i < 2 || !isIdent(q[i-2])))
+			end, ok := skipQuoted(q, i, '\'', escapes)
+			if !ok {
+				return nil, errors.New("orm: unterminated string literal")
+			}
+			i = end
+		case c == '"':
+			end, ok := skipQuoted(q, i, '"', !pg)
+			if !ok {
+				return nil, errors.New("orm: unterminated quoted identifier")
+			}
+			i = end
+		case c == '`' && !pg:
+			end, ok := skipQuoted(q, i, '`', false)
+			if !ok {
+				return nil, errors.New("orm: unterminated quoted identifier")
+			}
+			i = end
+		case c == '-' && i+1 < n && q[i+1] == '-' && (pg || i+2 >= n || q[i+2] <= ' '):
+			i = skipLine(q, i)
+		case c == '#' && !pg:
+			i = skipLine(q, i)
+		case c == '/' && i+1 < n && q[i+1] == '*':
+			end, ok := skipBlock(q, i, pg)
+			if !ok {
+				return nil, errors.New("orm: unterminated comment")
+			}
+			i = end
+		case c == '$' && pg && (i == 0 || !isIdent(q[i-1])):
+			if i+1 < n && isDigit(q[i+1]) {
+				j := i + 1
+				for j < n && isDigit(q[j]) {
+					j++
+				}
+				num, err := strconv.Atoi(q[i+1 : j])
+				if err != nil || num == 0 || num > 65535 {
+					return nil, errors.New("orm: $ placeholder out of range")
+				}
+				if err := setStyle(styleDollar); err != nil {
+					return nil, err
+				}
+				p.maxNum = max(p.maxNum, num)
+				i = j
+				continue
+			}
+			if end, ok := skipDollarQuote(q, i); ok {
+				i = end
+				continue
+			} else if end < 0 {
+				return nil, errors.New("orm: unterminated dollar-quoted string")
+			}
+			i++
+		case c == '?':
+			if i+1 < n && q[i+1] == '?' {
+				p.quests = append(p.quests, i)
+				i += 2
+				continue
+			}
+			if named {
+				return nil, errors.New("orm: ? placeholders cannot be used with named values")
+			}
+			if err := setStyle(styleQuestion); err != nil {
+				return nil, err
+			}
+			p.params = append(p.params, param{at: i, end: i + 1})
+			i++
+		case c == '@' && named:
+			if i+1 < n && q[i+1] == '@' {
+				i += 2
+				continue
+			}
+			if i+1 < n && isIdentStart(q[i+1]) && (i == 0 || (!isIdent(q[i-1]) && q[i-1] != '<' && q[i-1] != '>')) {
+				j := i + 1
+				for j < n && isIdent(q[j]) && q[j] != '$' {
+					j++
+				}
+				if err := setStyle(styleNamed); err != nil {
+					return nil, err
+				}
+				p.params = append(p.params, param{at: i, end: j, name: q[i+1 : j]})
+				i = j
+				continue
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return p, nil
+}
+
+func skipQuoted(q string, i int, quote byte, escapes bool) (int, bool) {
+	for j := i + 1; j < len(q); j++ {
+		switch q[j] {
+		case '\\':
+			if escapes {
+				j++
+			}
+		case quote:
+			if j+1 < len(q) && q[j+1] == quote {
+				j++
+				continue
+			}
+			return j + 1, true
+		}
+	}
+	return len(q), false
+}
+
+func skipLine(q string, i int) int {
+	if j := strings.IndexByte(q[i:], '\n'); j >= 0 {
+		return i + j + 1
+	}
+	return len(q)
+}
+
+func skipBlock(q string, i int, nested bool) (int, bool) {
+	depth := 0
+	for j := i; j+1 < len(q); {
+		switch {
+		case q[j] == '/' && q[j+1] == '*':
+			if depth > 0 && !nested {
+				j += 2
+				continue
+			}
+			depth++
+			j += 2
+		case q[j] == '*' && q[j+1] == '/':
+			depth--
+			j += 2
+			if depth == 0 {
+				return j, true
+			}
+		default:
+			j++
+		}
+	}
+	return len(q), false
+}
+
+// skipDollarQuote skips a Postgres $tag$...$tag$ string starting at i. It
+// returns ok false and end 0 when q[i:] is not a dollar quote, and end -1 when
+// it opens one that never closes.
+func skipDollarQuote(q string, i int) (int, bool) {
+	j := i + 1
+	if j < len(q) && isIdentStart(q[j]) {
+		for j < len(q) && isIdent(q[j]) && q[j] != '$' {
+			j++
+		}
+	}
+	if j >= len(q) || q[j] != '$' {
+		return 0, false
+	}
+	tag := q[i : j+1]
+	if k := strings.Index(q[j+1:], tag); k >= 0 {
+		return j + 1 + k + len(tag), true
+	}
+	return -1, false
+}
