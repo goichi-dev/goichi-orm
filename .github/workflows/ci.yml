@@ -131,3 +131,5 @@ jobs:
         run: go test -race -count=1 -v ./...
       - name: fuzz the placeholder reader
         run: go test -run '^$' -fuzz FuzzBind -fuzztime 2m .
+      - name: fuzz the migration statement splitter
+        run: go test -run '^$' -fuzz FuzzSplitSQL -fuzztime 1m .
