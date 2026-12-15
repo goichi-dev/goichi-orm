@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 )
 
 var (
@@ -65,6 +66,21 @@ type uniqueKey struct {
 type keyPart struct {
 	col int
 	fn  string
+}
+
+// Model is the usual start of a table, to embed in a struct: a key the
+// database numbers, and the times Insert and Update set.
+//
+//	type Patient struct {
+//		orm.Model
+//		Name string
+//	}
+//
+// Unlike gorm.Model it has no DeletedAt: Delete removes the row.
+type Model struct {
+	ID        int64     `db:"id,pk" json:"id"`
+	CreatedAt time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt time.Time `db:"updated_at" json:"updated_at"`
 }
 
 type model struct {

@@ -429,6 +429,12 @@ func (dr *draft) goType(t reflect.Type, size int, auto bool) string {
 		}
 		return "DATETIME(6)"
 	}
+	if t == dateType {
+		return "DATE"
+	}
+	if t == timeOfDayType {
+		return "TIME(6)"
+	}
 	k := t.Kind()
 	if pg && auto {
 		switch k {
