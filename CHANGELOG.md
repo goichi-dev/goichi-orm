@@ -23,3 +23,9 @@ version is bumped for breaking changes.
   rollback on error or panic.
 - `OnQuery` hook with the statement, value count, duration and error, never
   the values.
+- `Insert`, `InsertAll`, `Update`, `UpdateWhere`, `Delete` and `DeleteWhere`
+  for structs with a `TableName` method. Zero values are written (tag
+  `db:",default"` to use the column default), `Update` writes only the listed
+  columns, a zero key part is an error, `UpdateWhere` / `DeleteWhere` refuse an
+  empty condition and check column names, `InsertAll` splits at 65,535 values
+  inside one transaction, and `CreatedAt` / `UpdatedAt` are stamped as in GORM.

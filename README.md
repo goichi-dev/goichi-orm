@@ -7,10 +7,10 @@ SQL for Postgres and MySQL/MariaDB with the placeholders you already know,
 results scanned into typed structs, and transactions that cannot be left open.
 Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
 
-> **Early work.** This first part is the SQL core: placeholders, `Select`,
-> `Get`, `Exec` and transactions. Insert/update/upsert helpers, the checks
-> against your real schema, and migrations come next (see [Planned](#planned)).
-> The API may change in any `v0.x` release.
+> **Early work.** Done so far: placeholders, `Select`, `Get`, `Exec`,
+> transactions, and `Insert` / `Update` / `Delete` from structs. Upsert, the
+> checks against your real schema, and migrations come next (see
+> [Planned](#planned)). The API may change in any `v0.x` release.
 
 ```bash
 go get github.com/goichi-dev/goichi-orm
@@ -103,6 +103,55 @@ is none). `T` is a struct, a pointer to one, or one column's type (`int64`,
 
 `db.Rows` returns `*sql.Rows` to read one by one; `db.Exec` runs anything else.
 
+## Writing rows
+
+```go
+type Visit struct {
+	Hospcode  string `db:"hospcode,pk"`
+	Seq       int64  `db:"seq,pk"`
+	Status    string `db:"status,default"` // zero -> the column's DEFAULT
+	Note      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func (Visit) TableName() string { return "m_visit" }
+
+err := orm.Insert(ctx, db, &v)                       // one row
+err = orm.InsertAll(ctx, db, visits)                 // many, in one transaction
+n, err := orm.Update(ctx, db, &v, "status", "note")  // only these columns, by primary key
+n, err = orm.Update(ctx, db, &v, orm.All)            // every column but the key
+n, err = orm.UpdateWhere[Visit](ctx, db, map[string]any{"status": "closed"}, "hospcode = ? AND seq < ?", "10001", 100)
+n, err = orm.Delete(ctx, db, &v)
+n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
+```
+
+- The table comes from a `TableName() string` method, which is required:
+  nothing is guessed. The primary key is the fields tagged `db:"name,pk"` or
+  `gorm:"primaryKey"`, or else the field `ID`; composite keys work.
+- **Zero values are written.** `0`, `false` and `""` go to the database as
+  they are, where GORM would skip them and leave the column's default. To
+  get the default for a zero value, tag the field `db:"name,default"`.
+  `db:"name,readonly"` (or `gorm:"->"`) is never written.
+- A single integer key that is zero is numbered by the database, and `Insert`
+  sets it in the struct (`RETURNING` on Postgres, `LastInsertId` on MySQL).
+  `InsertAll` does not read the new keys back.
+- A zero `CreatedAt` / `UpdatedAt` (`time.Time`) is set to `time.Now()` on
+  insert, and `UpdatedAt` on every update, as in GORM. On Postgres prefer
+  `timestamptz` columns: a `timestamp` column keeps the wall clock, and pgx
+  reads it back as UTC.
+- `Update` writes only the columns you list (or `orm.All`), so a field the
+  caller did not mean to change cannot be written by accident. An empty key
+  part is an error, never `WHERE id = 0`.
+- `UpdateWhere` and `DeleteWhere` refuse an empty condition (`ErrNoCondition`);
+  to mean every row, write it: `"1 = 1"`. The keys of `UpdateWhere`'s map
+  are checked against the struct's columns before any SQL is built, so they
+  may come from a request.
+- `InsertAll` splits rows so that no statement has more than 65,535 values,
+  and runs the statements in one transaction (a savepoint inside one), so a
+  failure leaves no rows behind.
+- Table and column names are quoted (`"order"`, `` `order` ``).
+
 ## Transactions
 
 `db.Tx(ctx, fn)` commits when `fn` returns nil and rolls back when it returns
@@ -127,15 +176,12 @@ so logs cannot leak personal data through it.
 
 In this order, each with tests against Postgres, MySQL and MariaDB:
 
-1. `Insert`, `Update`, `Delete` and `Upsert` from structs. Update and Delete
-   without a condition refuse to run unless asked explicitly; zero values are
-   written, never skipped silently.
-2. Upsert targets checked against the primary key and unique indexes declared
-   in the struct before any SQL is sent, including unique indexes on
-   expressions such as `LOWER(email)`.
-3. A check of structs against the real schema, for startup or CI.
-4. Migrations.
-5. Benchmarks against GORM and sqlx in
+1. `Upsert`, with the conflict target checked against the primary key and
+   unique indexes declared in the struct before any SQL is sent, including
+   unique indexes on expressions such as `LOWER(email)`.
+2. A check of structs against the real schema, for startup or CI.
+3. Migrations.
+4. Benchmarks against GORM and sqlx in
    [goichi-bench](https://github.com/goichi-dev/goichi-bench).
 
 ## Testing
