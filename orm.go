@@ -125,10 +125,7 @@ func (db *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, 
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now()
-	res, err := db.q.ExecContext(ctx, q, values...)
-	db.report(q, len(values), start, err)
-	return res, err
+	return db.run(ctx, q, values)
 }
 
 // Rows runs a query and returns the rows to read one by one. Close them.
@@ -137,6 +134,17 @@ func (db *DB) Rows(ctx context.Context, query string, args ...any) (*sql.Rows, e
 	if err != nil {
 		return nil, err
 	}
+	return db.query(ctx, q, values)
+}
+
+func (db *DB) run(ctx context.Context, q string, values []any) (sql.Result, error) {
+	start := time.Now()
+	res, err := db.q.ExecContext(ctx, q, values...)
+	db.report(q, len(values), start, err)
+	return res, err
+}
+
+func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, error) {
 	start := time.Now()
 	rows, err := db.q.QueryContext(ctx, q, values...)
 	db.report(q, len(values), start, err)
