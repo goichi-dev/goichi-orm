@@ -61,15 +61,88 @@ type colSpec struct {
 // default. A column added to an existing table gets a DEFAULT of its zero
 // value when it is NOT NULL, so rows already there can take it.
 func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
+	dr, err := buildDraft(ctx, db, models)
+	if err != nil {
+		return "", err
+	}
+	return dr.String(), nil
+}
+
+// AutoMigrate creates the missing tables, columns and unique indexes of the
+// models by running what Draft would write, and only when the draft has no
+// TODO: then it returns an error listing them and runs nothing, so it never
+// drops, renames or changes a column type, NULL-ability or primary key. It
+// holds the lock Migrate uses with the default table, so instances that start
+// together take turns. On Postgres every statement runs in one transaction;
+// on MySQL and MariaDB DDL commits as it goes, and a run that fails midway is
+// completed by the next one, since each run drafts from what the database
+// has. db must be a database (a *sql.DB or *sql.Conn), not a transaction.
+//
+// Prefer migration files (Migrate, with Draft to write them) for databases
+// that matter; AutoMigrate suits development and tests. AutoMigratePlan
+// shows what it would run.
+func AutoMigrate(ctx context.Context, db *DB, models ...any) error {
+	return db.locked(ctx, "AutoMigrate", defaultMigrationsTable, func(cdb *DB) error {
+		dr, err := buildDraft(ctx, cdb, models)
+		if err != nil {
+			return err
+		}
+		if err := dr.unsettled(); err != nil {
+			return err
+		}
+		if len(dr.stmts) == 0 {
+			return nil
+		}
+		run := func(q *DB) error {
+			for _, s := range dr.stmts {
+				if _, err := q.run(ctx, s, nil); err != nil {
+					return fmt.Errorf("orm: AutoMigrate: %w", err)
+				}
+			}
+			return nil
+		}
+		if cdb.dialect.kind == kindPostgres {
+			return cdb.Tx(ctx, run)
+		}
+		return run(cdb)
+	})
+}
+
+// AutoMigratePlan returns the statements AutoMigrate would run now, or the
+// error it would return, without running anything or taking the lock.
+func AutoMigratePlan(ctx context.Context, db *DB, models ...any) ([]string, error) {
+	dr, err := buildDraft(ctx, db, models)
+	if err != nil {
+		return nil, err
+	}
+	if err := dr.unsettled(); err != nil {
+		return nil, err
+	}
+	return dr.stmts, nil
+}
+
+func (dr *draft) unsettled() error {
+	if len(dr.todos) == 0 {
+		return nil
+	}
+	errs := []error{errors.New("orm: AutoMigrate only creates and adds; settle these by hand or in a migration file, then run it again")}
+	for _, t := range dr.todos {
+		errs = append(errs, errors.New("orm: "+t))
+	}
+	return errors.Join(errs...)
+}
+
+func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 	dr := &draft{d: db.dialect}
 	var errs []error
+	seen := map[string]reflect.Type{}
 	for _, v := range models {
 		t := reflect.TypeOf(v)
 		for t != nil && t.Kind() == reflect.Pointer {
 			t = t.Elem()
 		}
 		if t == nil {
-			errs = append(errs, errors.New("orm: Draft of a nil model"))
+			errs = append(errs, errors.New("orm: draft of a nil model"))
 			continue
 		}
 		m, err := modelOf(t)
@@ -77,6 +150,11 @@ func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 			errs = append(errs, err)
 			continue
 		}
+		if other, ok := seen[strings.ToLower(m.table)]; ok {
+			errs = append(errs, fmt.Errorf("orm: %s and %s both use table %s; draft one of them", other, m.typ, m.table))
+			continue
+		}
+		seen[strings.ToLower(m.table)] = m.typ
 		problems, err := m.check(ctx, db)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
@@ -89,9 +167,9 @@ func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 		dr.model(m, problems)
 	}
 	if len(errs) > 0 {
-		return "", errors.Join(errs...)
+		return nil, errors.Join(errs...)
 	}
-	return dr.String(), nil
+	return dr, nil
 }
 
 func (dr *draft) String() string {

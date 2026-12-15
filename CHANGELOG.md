@@ -61,3 +61,8 @@ version is bumped for breaking changes.
   and `default`. It never drops or changes what exists; every other
   difference, an unknown type and an index name already in use become
   `-- TODO` comments.
+- `orm.AutoMigrate(ctx, db, models...)` runs what `Draft` writes, only when
+  it has no TODO (otherwise the TODOs are the error and nothing runs), under
+  the `Migrate` lock, in one transaction on Postgres. `orm.AutoMigratePlan`
+  returns the statements without running them. `Draft` and `AutoMigrate`
+  refuse two models for one table.
