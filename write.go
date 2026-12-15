@@ -11,8 +11,9 @@ import (
 	"time"
 )
 
-// All in Update's column list writes every column except the primary key
-// and read-only ones.
+// All in Update's column list writes every column except the primary key,
+// read-only ones, CreatedAt and CreatedBy; list those two by name to change
+// them.
 const All = "*"
 
 const maxParams = 65535
@@ -25,11 +26,15 @@ var (
 	ErrNoColumns = errors.New("orm: Update needs the columns to write, or orm.All")
 )
 
+type userKey struct{}
+
 // Insert writes v as a new row. Every column is written, zero values
 // included, except: a zero integer primary key, which the database numbers
-// and which is then set in v; a zero column tagged db:",default", which gets
-// the column's default; and read-only columns. A zero CreatedAt or UpdatedAt
-// (time.Time) is set to now first.
+// and which is then set in v; an empty UUID primary key (orm.UUID, or a string
+// tagged type=uuid), which gets NewUUID; a zero column tagged
+// orm:"omitzero", which gets the column's default; and read-only columns. A zero CreatedAt or UpdatedAt
+// (time.Time) is set to now first, and CreatedBy and UpdatedBy to the user
+// given with WithUser.
 func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -39,7 +44,14 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 		return errors.New("orm: Insert of a nil pointer")
 	}
 	rv := reflect.ValueOf(v).Elem()
-	stampInsert(m, rv, time.Now())
+	user, hasUser, err := m.userOf(ctx)
+	if err != nil {
+		return err
+	}
+	if err := stampInsert(m, rv, time.Now(), user, hasUser); err != nil {
+		return err
+	}
+	m.newKey(rv)
 	if err := m.checkKey(rv, true); err != nil {
 		return err
 	}
@@ -96,9 +108,16 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 		return nil
 	}
 	now := time.Now()
+	user, hasUser, err := m.userOf(ctx)
+	if err != nil {
+		return err
+	}
 	for i := range rows {
 		rv := reflect.ValueOf(&rows[i]).Elem()
-		stampInsert(m, rv, now)
+		if err := stampInsert(m, rv, now, user, hasUser); err != nil {
+			return err
+		}
+		m.newKey(rv)
 		if err := m.checkKey(rv, true); err != nil {
 			return fmt.Errorf("row %d: %w", i, err)
 		}
@@ -130,7 +149,8 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 
 // Update writes the listed columns of v to its row, found by primary key, and
 // returns the number of rows changed. List columns by name, or pass orm.All;
-// UpdatedAt (time.Time) is set to now and written as well. A zero key part is
+// UpdatedAt (time.Time) is set to now and written as well, and UpdatedBy
+// with WithUser. A zero key part is
 // an error. On MySQL a row whose values did not change counts as 0.
 func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64, error) {
 	m, err := modelOf(reflect.TypeFor[T]())
@@ -150,6 +170,18 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 	set, err := m.updateColumns(columns)
 	if err != nil {
 		return 0, err
+	}
+	user, hasUser, err := m.userOf(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if hasUser && m.updatedBy >= 0 {
+		if err := setUser(rv.FieldByIndex(m.cols[m.updatedBy].index), user); err != nil {
+			return 0, err
+		}
+		if !slices.Contains(set, m.updatedBy) {
+			set = append(set, m.updatedBy)
+		}
 	}
 	if m.updated >= 0 {
 		*rv.FieldByIndex(m.cols[m.updated].index).Addr().Interface().(*time.Time) = time.Now()
@@ -181,7 +213,7 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 // returns the number changed. Column names are checked against T, so they
 // can come from a request; values are always parameters. where is a constant
 // (see Unsafe), uses ? placeholders and cannot be empty. UpdatedAt is set to
-// now unless set lists it.
+// now unless set lists it, and UpdatedBy as in Update.
 func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where constSQL, args ...any) (int64, error) {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -212,6 +244,20 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 	if _, listed := vals[m.updated]; m.updated >= 0 && !listed {
 		idx = append(idx, m.updated)
 		vals[m.updated] = time.Now()
+	}
+	user, hasUser, err := m.userOf(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if hasUser && m.updatedBy >= 0 {
+		if _, listed := vals[m.updatedBy]; !listed {
+			idx = append(idx, m.updatedBy)
+		}
+		f := reflect.New(m.typ.FieldByIndex(m.cols[m.updatedBy].index).Type).Elem()
+		if err := setUser(f, user); err != nil {
+			return 0, err
+		}
+		vals[m.updatedBy] = f.Interface()
 	}
 	slices.Sort(idx)
 	d := db.dialect
@@ -282,7 +328,85 @@ func DeleteWhere[T any](ctx context.Context, db *DB, where constSQL, args ...any
 	return res.RowsAffected()
 }
 
-func stampInsert(m *model, rv reflect.Value, now time.Time) {
+// WithUser returns a context that says who makes the changes run with it, for
+// structs with fields named CreatedBy and UpdatedBy: Insert, InsertAll and
+// Upsert write user to both, Update and UpdateWhere to UpdatedBy, whatever the
+// struct or map holds, so a name sent in a request cannot pass for another.
+// The fields may hold text, an integer or a UUID; a user they cannot hold is an
+// error, and so is "". Set it once, where the request is authenticated, and
+// give jobs a name of their own: a change made without WithUser leaves the
+// fields to you.
+func WithUser(ctx context.Context, user string) context.Context {
+	return context.WithValue(ctx, userKey{}, user)
+}
+
+func (m *model) userOf(ctx context.Context) (user string, ok bool, err error) {
+	if m.createdBy < 0 && m.updatedBy < 0 {
+		return "", false, nil
+	}
+	user, ok = ctx.Value(userKey{}).(string)
+	if ok && user == "" {
+		return "", false, errors.New("orm: WithUser was given an empty user")
+	}
+	return user, ok, nil
+}
+
+func setUser(f reflect.Value, user string) error {
+	v := f
+	if f.Kind() == reflect.Pointer {
+		v = reflect.New(f.Type().Elem()).Elem()
+	}
+	misfit := func() error {
+		return fmt.Errorf("orm: the user of WithUser does not fit the %s in CreatedBy or UpdatedBy", v.Type())
+	}
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString(user)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		n, err := strconv.ParseInt(user, 10, v.Type().Bits())
+		if err != nil {
+			return misfit()
+		}
+		v.SetInt(n)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		n, err := strconv.ParseUint(user, 10, v.Type().Bits())
+		if err != nil {
+			return misfit()
+		}
+		v.SetUint(n)
+	default:
+		if !isUUID(v.Type()) {
+			return fmt.Errorf("orm: WithUser cannot write the %s in CreatedBy or UpdatedBy; use text, an integer or a UUID", f.Type())
+		}
+		u, err := ParseUUID(user)
+		if err != nil {
+			return misfit()
+		}
+		reflect.Copy(v, reflect.ValueOf(u))
+	}
+	if f.Kind() == reflect.Pointer {
+		f.Set(v.Addr())
+	}
+	return nil
+}
+
+// newKey gives an unset UUID primary key a value.
+func (m *model) newKey(rv reflect.Value) {
+	if m.uuidPK >= 0 {
+		if f := rv.FieldByIndex(m.cols[m.uuidPK].index); f.IsZero() {
+			setNewUUID(f)
+		}
+	}
+}
+
+func stampInsert(m *model, rv reflect.Value, now time.Time, user string, hasUser bool) error {
+	for _, ci := range []int{m.createdBy, m.updatedBy} {
+		if ci >= 0 && hasUser {
+			if err := setUser(rv.FieldByIndex(m.cols[ci].index), user); err != nil {
+				return err
+			}
+		}
+	}
 	for _, ci := range []int{m.created, m.updated} {
 		if ci < 0 {
 			continue
@@ -291,6 +415,7 @@ func stampInsert(m *model, rv reflect.Value, now time.Time) {
 			*f.Addr().Interface().(*time.Time) = now
 		}
 	}
+	return nil
 }
 
 func (m *model) checkKey(rv reflect.Value, inserting bool) error {
@@ -310,7 +435,7 @@ func (m *model) updateColumns(columns []string) ([]int, error) {
 	for _, name := range columns {
 		if name == All {
 			for i, c := range m.cols {
-				if !c.pk && !c.readOnly && !slices.Contains(set, i) {
+				if !c.pk && !c.readOnly && i != m.created && i != m.createdBy && !slices.Contains(set, i) {
 					set = append(set, i)
 				}
 			}

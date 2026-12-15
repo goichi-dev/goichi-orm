@@ -57,8 +57,8 @@ type colSpec struct {
 // nothing to write. Review the draft before you save it as a migration.
 //
 // Column types come from the Go types (*T and sql.Null types are NULL-able,
-// everything else NOT NULL), or from the GORM tags type, size, not null and
-// default. A column added to an existing table gets a DEFAULT of its zero
+// everything else NOT NULL), or from the tag options type, size, notnull and
+// default, as in `orm:"price,type=numeric(10,2),default=0"`, or GORM's. A column added to an existing table gets a DEFAULT of its zero
 // value when it is NOT NULL, so rows already there can take it.
 func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 	dr, err := buildDraft(ctx, db, models)
@@ -261,7 +261,9 @@ func (dr *draft) addColumn(m *model, ci int) {
 		return
 	}
 	if !spec.nullable && spec.def == "" {
-		spec.def = dr.zeroDefault(spec.typ)
+		if !isUUID(m.typ.FieldByIndex(m.cols[ci].index).Type) {
+			spec.def = dr.zeroDefault(spec.typ)
+		}
 		if spec.def == "" {
 			dr.todo(m, "column %s is NOT NULL and has no zero default; on a table with rows add it NULL-able, fill it, then set NOT NULL", m.cols[ci].name)
 		}
@@ -370,29 +372,19 @@ func (dr *draft) column(m *model, ci int) colSpec {
 	c := m.cols[ci]
 	f := m.typ.FieldByIndex(c.index)
 	var spec colSpec
-	size, notNull := 0, false
-	for part := range strings.SplitSeq(f.Tag.Get("gorm"), ";") {
-		k, v, _ := strings.Cut(strings.TrimSpace(part), ":")
-		v = strings.TrimSpace(v)
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "type":
-			spec.typ = v
-		case "size":
-			n, err := strconv.Atoi(v)
-			if err != nil || n <= 0 {
-				spec.todo = fmt.Sprintf("column %s: GORM size %q is not a positive number", c.name, v)
-				return spec
-			}
-			size = n
-		case "not null":
-			notNull = true
-		case "default":
-			spec.def = v
+	spec.typ, spec.def = c.tag.typ, c.tag.def
+	size := 0
+	if c.tag.size != "" {
+		n, err := strconv.Atoi(c.tag.size)
+		if err != nil || n <= 0 {
+			spec.todo = fmt.Sprintf("column %s: size %q is not a positive number", c.name, c.tag.size)
+			return spec
 		}
+		size = n
 	}
 	for _, s := range []string{spec.typ, spec.def} {
 		if strings.ContainsAny(s, ";") || strings.Contains(s, "--") || strings.Contains(s, "/*") {
-			spec.todo = fmt.Sprintf("column %s: GORM type or default %q holds ; or a comment", c.name, s)
+			spec.todo = fmt.Sprintf("column %s: type or default %q holds ; or a comment", c.name, s)
 			return spec
 		}
 	}
@@ -405,17 +397,17 @@ func (dr *draft) column(m *model, ci int) colSpec {
 	} else if t.PkgPath() == "database/sql" && strings.HasPrefix(t.Name(), "Null[") {
 		spec.nullable, t = true, t.Field(0).Type
 	}
-	if notNull || c.pk {
+	if c.tag.notNull || c.pk {
 		spec.nullable = false
 	}
 	if c.omitZero && spec.def == "" && ci != m.autoPK {
-		spec.todo = fmt.Sprintf("column %s is tagged default but has no GORM default:...; add its DEFAULT by hand", c.name)
+		spec.todo = fmt.Sprintf("column %s is tagged omitzero but has no default=...; add its DEFAULT by hand", c.name)
 		return spec
 	}
 	if spec.typ == "" {
 		spec.typ = dr.goType(t, size, ci == m.autoPK)
 		if spec.typ == "" {
-			spec.todo = fmt.Sprintf("column %s: no SQL type for %s; tag the field gorm:\"type:...\"", c.name, f.Type)
+			spec.todo = fmt.Sprintf("column %s: no SQL type for %s; tag the field orm:\"type=...\"", c.name, f.Type)
 		}
 	}
 	return spec
@@ -434,6 +426,12 @@ func (dr *draft) goType(t reflect.Type, size int, auto bool) string {
 	}
 	if t == timeOfDayType {
 		return "TIME(6)"
+	}
+	if isUUID(t) {
+		if pg {
+			return "UUID"
+		}
+		return "CHAR(36)"
 	}
 	k := t.Kind()
 	if pg && auto {

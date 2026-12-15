@@ -18,7 +18,7 @@ type member struct {
 	Active    bool
 	Score     int
 	Note      string
-	Level     string `db:"level,default"`
+	Level     string `orm:"omitzero"`
 	Order     int    `db:"order"`
 	CreatedAt time.Time
 	UpdatedAt time.Time

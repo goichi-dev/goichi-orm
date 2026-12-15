@@ -69,7 +69,9 @@ type keyPart struct {
 }
 
 // Model is the usual start of a table, to embed in a struct: a key the
-// database numbers, and the times Insert and Update set.
+// database numbers, and when and by whom the row was made and last changed,
+// which Insert, Update and Upsert set. The user comes from WithUser; without
+// it CreatedBy and UpdatedBy are ordinary fields.
 //
 //	type Patient struct {
 //		orm.Model
@@ -78,26 +80,31 @@ type keyPart struct {
 //
 // Unlike gorm.Model it has no DeletedAt: Delete removes the row.
 type Model struct {
-	ID        int64     `db:"id,pk" json:"id"`
+	ID        int64     `db:"id" orm:"pk" json:"id"`
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
 	UpdatedAt time.Time `db:"updated_at" json:"updated_at"`
+	CreatedBy *string   `db:"created_by" json:"created_by"`
+	UpdatedBy *string   `db:"updated_by" json:"updated_by"`
 }
 
 type model struct {
-	typ     reflect.Type
-	table   string
-	cols    []column
-	byName  map[string]int
-	pk      []int
-	autoPK  int
-	created int
-	updated int
-	uniques []uniqueKey
-	groups  map[string]int
-	writes  []int
-	quoted  ident
-	head    ident
-	err     error
+	typ       reflect.Type
+	table     string
+	cols      []column
+	byName    map[string]int
+	pk        []int
+	autoPK    int
+	uuidPK    int
+	created   int
+	updated   int
+	createdBy int
+	updatedBy int
+	uniques   []uniqueKey
+	groups    map[string]int
+	writes    []int
+	quoted    ident
+	head      ident
+	err       error
 }
 
 type column struct {
@@ -107,6 +114,7 @@ type column struct {
 	auto     bool
 	readOnly bool
 	omitZero bool
+	tag      fieldTag
 	quoted   ident
 }
 
@@ -122,7 +130,7 @@ func modelOf(t reflect.Type) (*model, error) {
 }
 
 func buildModel(t reflect.Type) *model {
-	m := &model{typ: t, byName: map[string]int{}, autoPK: -1, created: -1, updated: -1, groups: map[string]int{}}
+	m := &model{typ: t, byName: map[string]int{}, autoPK: -1, uuidPK: -1, created: -1, updated: -1, createdBy: -1, updatedBy: -1, groups: map[string]int{}}
 	if t.Kind() != reflect.Struct {
 		m.err = fmt.Errorf("orm: %s is not a struct", t)
 		return m
@@ -151,7 +159,7 @@ func buildModel(t reflect.Type) *model {
 		}
 	}
 	if len(m.pk) == 0 {
-		m.err = fmt.Errorf("orm: %s has no primary key; tag it db:\"name,pk\" or gorm:\"primaryKey\", or name it ID", t)
+		m.err = fmt.Errorf("orm: %s has no primary key; tag it orm:\"pk\" or gorm:\"primaryKey\", or name it ID", t)
 		return m
 	}
 	if len(m.pk) == 1 {
@@ -161,6 +169,9 @@ func buildModel(t reflect.Type) *model {
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 			c.auto = true
 			m.autoPK = m.pk[0]
+		}
+		if isUUIDKey(t.FieldByIndex(c.index).Type, c.tag.typ) {
+			m.uuidPK = m.pk[0]
 		}
 	}
 	pkKey := uniqueKey{name: "primary key", pk: true}
@@ -174,14 +185,16 @@ func buildModel(t reflect.Type) *model {
 	}
 	for i, c := range m.cols {
 		f := t.FieldByIndex(c.index)
-		if f.Type != timeType {
-			continue
-		}
-		switch f.Name {
-		case "CreatedAt":
+		switch {
+		case c.readOnly || c.pk:
+		case f.Name == "CreatedAt" && f.Type == timeType:
 			m.created = i
-		case "UpdatedAt":
+		case f.Name == "UpdatedAt" && f.Type == timeType:
 			m.updated = i
+		case f.Name == "CreatedBy":
+			m.createdBy = i
+		case f.Name == "UpdatedBy":
+			m.updatedBy = i
 		}
 	}
 	m.prepareSQL()
@@ -224,64 +237,32 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 	for i := range t.NumField() {
 		f := t.Field(i)
 		index := append(append([]int(nil), prefix...), i)
-		tag, hasTag := f.Tag.Lookup("db")
-		if tag == "-" {
+		tag, err := readTag(f)
+		if tag.skip {
 			continue
 		}
-		if f.Anonymous && !hasTag && f.Type.Kind() == reflect.Struct && f.Type != timeType && !reflect.PointerTo(f.Type).Implements(scannerType) {
+		if f.Anonymous && !tag.tagged && f.Type.Kind() == reflect.Struct && f.Type != timeType && !reflect.PointerTo(f.Type).Implements(scannerType) {
 			m.collect(f.Type, index)
 			continue
 		}
 		if !f.IsExported() {
 			continue
 		}
-		name := columnName(f, tag)
-		if name == "" {
-			continue
+		if err != nil {
+			m.err = fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
+			return
 		}
-		c := column{name: name, index: index}
-		ci := len(m.cols)
-		_, opts, _ := strings.Cut(tag, ",")
-		for opt := range strings.SplitSeq(opts, ",") {
-			opt = strings.TrimSpace(opt)
-			switch {
-			case opt == "":
-			case opt == "pk":
-				c.pk = true
-			case opt == "default":
-				c.omitZero = true
-			case opt == "readonly":
-				c.readOnly = true
-			case opt == "unique":
-				m.addUnique("", ci, false)
-			case strings.HasPrefix(opt, "unique="):
-				m.addUnique(strings.TrimPrefix(opt, "unique="), ci, false)
-			default:
-				m.err = fmt.Errorf("orm: %s.%s: unknown db tag option %q", t, f.Name, opt)
-				return
-			}
-		}
-		for part := range strings.SplitSeq(f.Tag.Get("gorm"), ";") {
-			k, v, _ := strings.Cut(strings.TrimSpace(part), ":")
-			switch strings.ToLower(strings.TrimSpace(k)) {
-			case "primarykey", "primary_key":
-				c.pk = true
-			case "->":
-				c.readOnly = true
-			case "unique":
-				m.addUnique("", ci, false)
-			case "uniqueindex":
-				group, rest, _ := strings.Cut(v, ",")
-				lower := strings.ToLower(rest)
-				m.addUnique(strings.TrimSpace(group), ci, strings.Contains(lower, "where:") || strings.Contains(lower, "expression:"))
-			}
+		name := tag.name
+		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero, tag: tag}
+		for _, u := range tag.uniques {
+			m.addUnique(u.group, len(m.cols), u.opaque)
 		}
 		key := strings.ToLower(name)
 		if _, dup := m.byName[key]; dup {
 			m.err = fmt.Errorf("orm: %s has two fields for column %s", t, name)
 			return
 		}
-		m.byName[key] = ci
+		m.byName[key] = len(m.cols)
 		if c.pk {
 			m.pk = append(m.pk, len(m.cols))
 		}

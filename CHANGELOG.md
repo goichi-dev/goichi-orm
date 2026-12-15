@@ -27,8 +27,7 @@ version is bumped for breaking changes.
   a statement that changes rows is `ErrNoCondition`; a `Filter` or `Sort` in
   the wrong place, and a plain value after `ORDER BY ?` or `GROUP BY ?`, are
   errors.
-- `Select[T]` and `Get[T]` into structs (by `db` tag, GORM `column` tag or
-  snake_case name), struct pointers or single columns. Unmatched columns are
+- `Select[T]` and `Get[T]` into structs (by tag or snake_case name), struct pointers or single columns. Unmatched columns are
   errors.
 - `Exec`, `Rows`, `Tx` and `TxOptions` with savepoints for nested calls and
   rollback on error or panic.
@@ -37,17 +36,25 @@ version is bumped for breaking changes.
 - `orm.Date` and `orm.TimeOfDay` for `DATE` and `TIME` columns: no zone that
   could move a birth date to the day before, `"2026-12-16"` and `"08:30"` in
   JSON, and an error for a day or time that does not exist or was never set.
-- `orm.Model` to embed: `ID`, `CreatedAt` and `UpdatedAt`, without a
-  `DeletedAt`.
+- `orm.UUID` with `orm.NewUUID` (version 7) and `orm.ParseUUID`: `UUID` on
+  Postgres, `CHAR(36)` on MySQL and MariaDB. `Insert` and `InsertAll` give an
+  empty UUID primary key a value.
+- `orm.Model` to embed: `ID`, `CreatedAt`, `UpdatedAt`, `CreatedBy` and
+  `UpdatedBy`, without a `DeletedAt`.
+- `orm.WithUser(ctx, user)` says who makes the changes: it is written to
+  `CreatedBy` and `UpdatedBy` over what the struct holds.
+- The `orm` tag: `orm:"name,pk,unique,omitzero,readonly,type=...,size=...,
+  notnull,default=..."`, with the name optional and unknown options refused.
+  The `db` tag takes the same form and GORM's tag is read as well.
 - `Insert`, `InsertAll`, `Update`, `UpdateWhere`, `Delete` and `DeleteWhere`
   for structs with a `TableName` method. Zero values are written (tag
-  `db:",default"` to use the column default), `Update` writes only the listed
+  `orm:"omitzero"` to use the column default), `Update` writes only the listed
   columns, a zero key part is an error, `UpdateWhere` / `DeleteWhere` refuse an
   empty condition and check column names, `InsertAll` splits at 65,535 values
   inside one transaction, and `CreatedAt` / `UpdatedAt` are stamped as in GORM.
 - `Upsert` / `UpsertAll` with `OnConflict(columns...)` or `OnConflictIndex(name)`
   and `DoUpdate`, `DoUpdateAll` or `DoNothing`. The conflict key must be exactly
-  the primary key or a declared unique key (tags `db:"col,unique[=name]"`, GORM
+  the primary key or a declared unique key (tags `orm:"unique[=name]"`, GORM
   `unique` / `uniqueIndex`, or `Indexes()` with `orm.UniqueIndex`, `orm.Lower`,
   `orm.Upper` and partial `Where`), checked before SQL is sent; duplicate keys
   within a batch, an auto-numbered key as the target, and on MySQL/MariaDB a

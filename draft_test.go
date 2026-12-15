@@ -33,7 +33,7 @@ type draftOdd struct {
 	Key  string `db:"key,pk"`
 	Meta map[string]any
 	Tiny int8
-	Seq  int `db:"seq,default"`
+	Seq  int `orm:"omitzero"`
 }
 
 func (draftOdd) TableName() string { return "app.draft_odd" }
@@ -88,7 +88,7 @@ CREATE UNIQUE INDEX "draft_users_lower_name_idx" ON "draft_users" (lower("name")
 	if strings.Contains(got, "CREATE TABLE") {
 		t.Fatalf("a table with an unknown column type must not be drafted:\n%s", got)
 	}
-	for _, w := range []string{"column meta: no SQL type for map[string]interface {}", "column tiny: no SQL type for int8", "column seq is tagged default"} {
+	for _, w := range []string{"column meta: no SQL type for map[string]interface {}", "column tiny: no SQL type for int8", "column seq is tagged omitzero"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("TODO lacks %q:\n%s", w, got)
 		}
@@ -137,7 +137,7 @@ func (draftBad) TableName() string { return "draft_bad" }
 
 func TestDraftRefusesTags(t *testing.T) {
 	got := draftOf(t, Postgres, draftBad{}, problem{fix: fixTable})
-	if strings.Contains(got, "CREATE") || !strings.Contains(got, "column size: GORM size") {
+	if strings.Contains(got, "CREATE") || !strings.Contains(got, "column size: size") {
 		t.Fatalf("got %s", got)
 	}
 }

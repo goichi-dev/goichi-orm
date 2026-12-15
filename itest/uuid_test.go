@@ -1,0 +1,150 @@
+package itest
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"testing"
+
+	orm "github.com/goichi-dev/goichi-orm"
+)
+
+type uuidOrder struct {
+	ID        orm.UUID `orm:"pk"`
+	Customer  orm.UUID
+	Coupon    *orm.UUID
+	Code      string  `orm:"order_code,size=20,unique"`
+	Price     float64 `orm:"type=numeric(10,2),default=7.5"`
+	Status    string  `orm:"size=10,omitzero,default='new, open'"`
+	CreatedBy orm.UUID
+	UpdatedBy *orm.UUID
+}
+
+func (uuidOrder) TableName() string { return "orm_uuid_orders" }
+
+type uuidOrderText struct {
+	ID       string  `orm:"pk,type=uuid"`
+	Customer string  `gorm:"type:uuid"`
+	Coupon   *string `gorm:"type:uuid"`
+	Code     string  `db:"order_code,unique"`
+	Price    float64
+	Status   string
+	By       string  `orm:"created_by"`
+	Last     *string `orm:"updated_by"`
+}
+
+func (uuidOrderText) TableName() string { return "orm_uuid_orders" }
+
+type uuidWrong struct {
+	ID    orm.UUID `orm:"pk"`
+	Price orm.UUID
+}
+
+func (uuidWrong) TableName() string { return "orm_uuid_orders" }
+
+type auditRow struct {
+	orm.Model
+	Name string
+}
+
+func (auditRow) TableName() string { return "orm_audit" }
+
+func TestUUID(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_uuid_orders")
+		if err := orm.AutoMigrate(ctx, db, uuidOrder{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range []any{uuidOrder{}, uuidOrderText{}} {
+			if err := orm.Check(ctx, db, m); err != nil {
+				t.Error(err)
+			}
+		}
+		if err := orm.Check(ctx, db, uuidWrong{}); err == nil || !strings.Contains(err.Error(), "orm.UUID cannot read") {
+			t.Errorf("Check says %v", err)
+		}
+
+		somchai, malee, coupon := orm.NewUUID(), orm.NewUUID(), orm.NewUUID()
+		as := func(u orm.UUID) context.Context { return orm.WithUser(ctx, u.String()) }
+		one := uuidOrder{Customer: malee, Coupon: &coupon, Code: "A", CreatedBy: malee}
+		if err := orm.Insert(as(somchai), db, &one); err != nil {
+			t.Fatal(err)
+		}
+		text := uuidOrderText{Customer: malee.String(), Code: "B", Status: "x", By: somchai.String()}
+		if err := orm.Insert(ctx, db, &text); err != nil {
+			t.Fatal(err)
+		}
+		many := []uuidOrder{{Customer: malee, Code: "C"}, {Customer: malee, Code: "D"}}
+		if err := orm.InsertAll(as(malee), db, many); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := orm.Update(as(malee), db, &one, "price"); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		got, err := orm.Get[uuidOrder](ctx, db, "SELECT * FROM orm_uuid_orders WHERE id = ?", one.ID)
+		if err != nil || got.ID != one.ID || got.Customer != malee || got.Coupon == nil || *got.Coupon != coupon ||
+			got.CreatedBy != somchai || got.UpdatedBy == nil || *got.UpdatedBy != malee || got.Price != 0 || got.Status != "new, open" {
+			t.Errorf("got %+v %v", got, err)
+		}
+		list, err := orm.Select[uuidOrderText](ctx, db, "SELECT * FROM orm_uuid_orders WHERE id IN (?) ORDER BY id",
+			[]orm.UUID{one.ID, many[0].ID, many[1].ID})
+		if err != nil || len(list) != 3 || list[0].ID != one.ID.String() || list[2].ID != many[1].ID.String() || list[0].Coupon == nil || list[1].Coupon != nil {
+			t.Errorf("got %+v %v", list, err)
+		}
+		if id, err := orm.Get[orm.UUID](ctx, db, "SELECT id FROM orm_uuid_orders WHERE order_code = ?", "B"); err != nil || id.String() != text.ID {
+			t.Error(id, text.ID, err)
+		}
+		if err := orm.Insert(as(somchai), db, &uuidOrder{Code: "E"}); err == nil {
+			t.Error("an unset UUID was written")
+		}
+		if n := count(t, db, "orm_uuid_orders"); n != 4 {
+			t.Errorf("%d rows", n)
+		}
+	})
+}
+
+func TestModelAndUser(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_audit")
+		if err := orm.AutoMigrate(ctx, db, auditRow{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Check(ctx, db, auditRow{}); err != nil {
+			t.Error(err)
+		}
+		forged := "admin"
+		row := auditRow{Model: orm.Model{CreatedBy: &forged}, Name: "a"}
+		if err := orm.Insert(orm.WithUser(ctx, "somchai"), db, &row); err != nil {
+			t.Fatal(err)
+		}
+		check := func(step, created, updated string) {
+			t.Helper()
+			got, err := orm.Get[auditRow](ctx, db, "SELECT * FROM orm_audit WHERE id = ?", row.ID)
+			if err != nil || got.CreatedBy == nil || got.UpdatedBy == nil || *got.CreatedBy != created || *got.UpdatedBy != updated || got.CreatedAt.IsZero() {
+				t.Errorf("%s: %+v %v", step, got, err)
+			}
+		}
+		check("insert", "somchai", "somchai")
+		malee := orm.WithUser(ctx, "malee")
+		if _, err := orm.Update(malee, db, &auditRow{Model: orm.Model{ID: row.ID}, Name: "b"}, orm.All); err != nil {
+			t.Fatal(err)
+		}
+		check("update all", "somchai", "malee")
+		if _, err := orm.UpdateWhere[auditRow](orm.WithUser(ctx, "job"), db, map[string]any{"name": "c", "updated_by": "admin"}, "id = ?", row.ID); err != nil {
+			t.Fatal(err)
+		}
+		check("update where", "somchai", "job")
+		if err := orm.Upsert(malee, db, &auditRow{Model: orm.Model{ID: row.ID}, Name: "d"}, orm.OnConflict().DoUpdate("name")); err != nil {
+			t.Fatal(err)
+		}
+		check("upsert", "somchai", "malee")
+		if _, err := orm.Update(ctx, db, &auditRow{Model: orm.Model{ID: row.ID}, Name: "e"}, "name"); err != nil {
+			t.Fatal(err)
+		}
+		check("update without a user", "somchai", "malee")
+	})
+}

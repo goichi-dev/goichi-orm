@@ -22,6 +22,7 @@ type typePlan struct {
 	scalar bool
 	ptr    bool
 	fields map[string]fieldRef
+	err    error
 }
 
 type fieldRef struct {
@@ -31,8 +32,8 @@ type fieldRef struct {
 }
 
 // Select runs a query and returns every row as a T: a struct (columns go to
-// fields by `db` tag, then `gorm:"column:..."`, then the field name in
-// snake_case), a pointer to one, or a single-column value such as int64,
+// fields by the name in their `orm` or `db` tag, then `gorm:"column:..."`, then
+// the field name in snake_case), a pointer to one, or a single-column value such as int64,
 // string or time.Time. A column that has no field is an error, not dropped.
 // No rows is an empty slice, not an error. The query must be a constant, so
 // text from a request does not compile; see Unsafe for queries made at run
@@ -93,6 +94,9 @@ type scanner struct {
 
 func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 	plan := planFor(reflect.TypeFor[T]())
+	if plan.err != nil {
+		return nil, plan.err
+	}
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
@@ -149,35 +153,36 @@ func planFor(t reflect.Type) *typePlan {
 		p.scalar = true
 	} else {
 		p.fields = make(map[string]fieldRef)
-		collectFields(base, nil, p.fields)
+		p.err = collectFields(base, nil, p.fields)
 	}
 	actual, _ := plans.LoadOrStore(t, p)
 	return actual.(*typePlan)
 }
 
-func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) {
+func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) error {
 	for i := range t.NumField() {
 		f := t.Field(i)
 		index := append(append([]int(nil), prefix...), i)
-		tag, hasTag := f.Tag.Lookup("db")
-		if tag == "-" {
+		tag, err := readTag(f)
+		if tag.skip {
 			continue
 		}
-		if f.Anonymous && !hasTag {
+		if f.Anonymous && !tag.tagged {
 			ft := f.Type
 			if ft.Kind() == reflect.Struct && ft != timeType && !reflect.PointerTo(ft).Implements(scannerType) {
-				collectFields(ft, index, fields)
+				if err := collectFields(ft, index, fields); err != nil {
+					return err
+				}
 				continue
 			}
 		}
 		if !f.IsExported() {
 			continue
 		}
-		name := columnName(f, tag)
-		if name == "" {
-			continue
+		if err != nil {
+			return fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
 		}
-		key := strings.ToLower(name)
+		key := strings.ToLower(tag.name)
 		ref := fieldRef{index: index, depth: len(index)}
 		if old, ok := fields[key]; ok {
 			switch {
@@ -191,23 +196,7 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) {
 		}
 		fields[key] = ref
 	}
-}
-
-func columnName(f reflect.StructField, dbTag string) string {
-	if name, _, _ := strings.Cut(dbTag, ","); name != "" {
-		return name
-	}
-	name := snakeCase(f.Name)
-	for part := range strings.SplitSeq(f.Tag.Get("gorm"), ";") {
-		part = strings.TrimSpace(part)
-		if part == "-" || part == "-:all" {
-			return ""
-		}
-		if k, v, ok := strings.Cut(part, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "column") {
-			name = strings.TrimSpace(v)
-		}
-	}
-	return name
+	return nil
 }
 
 // snakeCase names a field as GORM does by default: UserID -> user_id,
