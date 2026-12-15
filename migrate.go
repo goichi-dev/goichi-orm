@@ -260,57 +260,67 @@ func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]
 	if err != nil {
 		return nil, err
 	}
+	var done []Migration
+	err = db.locked(ctx, "Migrate", cfg.table, func(cdb *DB) error {
+		if err := cdb.createMigrationsTable(ctx, cfg.table); err != nil {
+			return err
+		}
+		rows, err := Select[appliedRow](ctx, cdb, cdb.appliedQuery(cfg.table))
+		if err != nil {
+			return err
+		}
+		pending, err := pendingMigrations(db.dialect, files, rows, cfg)
+		if err != nil {
+			return err
+		}
+		for _, p := range pending {
+			if err := cdb.applyMigration(ctx, cfg.table, p); err != nil {
+				return err
+			}
+			done = append(done, p.Migration)
+		}
+		return nil
+	})
+	return done, err
+}
+
+// locked runs fn on one connection of db while holding the migration lock
+// named after table.
+func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) error) error {
 	if db.inTx {
-		return nil, errors.New("orm: Migrate needs a database, not a transaction")
+		return fmt.Errorf("orm: %s needs a database, not a transaction", what)
 	}
 	var (
 		conn  *sql.Conn
 		owned bool
+		err   error
 	)
 	switch q := db.q.(type) {
 	case *sql.Conn:
 		conn = q
 	case conner:
 		if conn, err = q.Conn(ctx); err != nil {
-			return nil, err
+			return err
 		}
 		owned = true
 		defer conn.Close()
 	default:
-		return nil, fmt.Errorf("orm: Migrate needs a *sql.DB or *sql.Conn, not %T", db.q)
+		return fmt.Errorf("orm: %s needs a *sql.DB or *sql.Conn, not %T", what, db.q)
 	}
 	cdb := &DB{q: conn, dialect: db.dialect, cfg: db.cfg}
-	unlock, err := cdb.migrationLock(ctx, cfg.table)
+	unlock, err := cdb.migrationLock(ctx, table)
 	if err != nil {
 		if owned {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
-		return nil, err
+		return err
 	}
 	defer func() {
 		if !unlock() {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
-	if err := cdb.createMigrationsTable(ctx, cfg.table); err != nil {
-		return nil, err
-	}
-	rows, err := Select[appliedRow](ctx, cdb, cdb.appliedQuery(cfg.table))
-	if err != nil {
-		return nil, err
-	}
-	pending, err := pendingMigrations(db.dialect, files, rows, cfg)
-	if err != nil {
-		return nil, err
-	}
-	var done []Migration
-	for _, p := range pending {
-		if err := cdb.applyMigration(ctx, cfg.table, p); err != nil {
-			return done, err
-		}
-		done = append(done, p.Migration)
-	}
-	return done, nil
+	return fn(cdb)
 }
 
 // MigrationStatus lists every migration in fsys and every one the database

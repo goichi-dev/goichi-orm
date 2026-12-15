@@ -9,9 +9,9 @@ Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
 
 > **Early work.** Done so far: placeholders, `Select`, `Get`, `Exec`,
 > transactions, `Insert` / `Update` / `Delete` / `Upsert` from structs, the
-> check of structs against the real schema, versioned SQL migrations and
-> drafts of them from structs. An opt-in `AutoMigrate` comes next (see
-> [Planned](#planned)). The API may change in any `v0.x` release.
+> check of structs against the real schema, versioned SQL migrations,
+> drafts of them from structs and an `AutoMigrate` that only creates and adds.
+> Benchmarks come next (see [Planned](#planned)). The API may change in any `v0.x` release.
 
 ```bash
 go get github.com/goichi-dev/goichi-orm
@@ -342,6 +342,27 @@ type is `gorm:"type:jsonb"`. A NOT NULL column added to an existing table gets
 a `DEFAULT` of its zero value (`0`, `''`, `FALSE`) so the rows already there
 can take it; a `time.Time` or `[]byte` one gets a TODO instead.
 
+### AutoMigrate
+
+```go
+if err := orm.AutoMigrate(ctx, db, Patient{}, OPDVisit{}); err != nil {
+	log.Fatal(err)
+}
+plan, err := orm.AutoMigratePlan(ctx, db, Patient{}, OPDVisit{}) // what it would run
+```
+
+`AutoMigrate` runs what `Draft` writes, and only when the draft has no
+`-- TODO`: otherwise it returns them as the error and runs nothing. So it
+creates tables, adds columns and unique indexes, and never drops, renames or
+changes a type, NULL-ability or a primary key. It takes the lock that
+`Migrate` takes with the default table. On Postgres the whole run is one
+transaction; on MySQL and MariaDB a run that fails midway is completed by the
+next, because each run drafts from what the database has. Two models for one
+table are refused.
+
+Use it for development and tests; for databases that matter, keep migration
+files (`Draft` writes them for you) so every change is reviewed and recorded.
+
 ## Transactions
 
 `db.Tx(ctx, fn)` commits when `fn` returns nil and rolls back when it returns
@@ -364,11 +385,8 @@ so logs cannot leak personal data through it.
 
 ## Planned
 
-In this order, each with tests against Postgres, MySQL and MariaDB:
-
-1. An opt-in `AutoMigrate` that runs what `Draft` writes, and only that.
-2. Benchmarks against GORM and sqlx in
-   [goichi-bench](https://github.com/goichi-dev/goichi-bench).
+Benchmarks against GORM and sqlx in
+[goichi-bench](https://github.com/goichi-dev/goichi-bench).
 
 ## Testing
 
