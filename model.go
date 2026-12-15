@@ -48,9 +48,9 @@ func UniqueIndex(name string, parts ...Part) Index {
 }
 
 // Where makes the index partial: it covers only rows matching predicate, as
-// written in the CREATE INDEX. Partial indexes exist on Postgres only.
-func (ix Index) Where(predicate string) Index {
-	ix.where = predicate
+// written in the CREATE INDEX, a constant. Partial indexes exist on Postgres only.
+func (ix Index) Where(predicate constSQL) Index {
+	ix.where = string(predicate)
 	return ix
 }
 

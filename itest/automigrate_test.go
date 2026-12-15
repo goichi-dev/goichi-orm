@@ -43,7 +43,7 @@ func hasColumn(t *testing.T, db *orm.DB, table, col string) bool {
 	if db.Dialect() != orm.Postgres {
 		q += " AND table_schema = DATABASE()"
 	}
-	ok, err := orm.Get[bool](context.Background(), db, q, table, col)
+	ok, err := orm.Get[bool](context.Background(), db, orm.Unsafe(q), table, col)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestAutoMigrate(t *testing.T) {
 		if err != nil || len(plan) != 1 || !strings.HasPrefix(plan[0], "CREATE TABLE") {
 			t.Fatalf("plan %q %v", plan, err)
 		}
-		if ok, _ := orm.Get[bool](ctx, db, existsSQL(d), "auto_items"); ok {
+		if ok, _ := orm.Get[bool](ctx, db, orm.Unsafe(existsSQL(d)), "auto_items"); ok {
 			t.Fatal("the plan ran something")
 		}
 

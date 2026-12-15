@@ -197,9 +197,9 @@ func mysqlCatalog(ctx context.Context, db *DB, schema, table string) ([]dbColumn
 	if db.dialect.maria {
 		expr = "NULL"
 	}
-	parts, err := Select[dbIndexPart](ctx, db, `SELECT INDEX_NAME AS index_name, COLUMN_NAME AS col, `+expr+` AS expr
+	parts, err := Select[dbIndexPart](ctx, db, constSQL(`SELECT INDEX_NAME AS index_name, COLUMN_NAME AS col, `+expr+` AS expr
 		FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
-		AND NON_UNIQUE = 0 ORDER BY INDEX_NAME, SEQ_IN_INDEX`, schema, table)
+		AND NON_UNIQUE = 0 ORDER BY INDEX_NAME, SEQ_IN_INDEX`), schema, table)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -251,7 +251,7 @@ func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []problem, 
 		b.WriteString(") VALUES (NULL)")
 		b.WriteString(m.conflictSQL(db.dialect, &u, nil))
 		err := db.Tx(ctx, func(tx *DB) error {
-			rows, err := tx.Rows(ctx, b.String())
+			rows, err := tx.Rows(ctx, constSQL(b.String()))
 			if err != nil {
 				return err
 			}

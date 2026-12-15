@@ -265,7 +265,7 @@ func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]
 		if err := cdb.createMigrationsTable(ctx, cfg.table); err != nil {
 			return err
 		}
-		rows, err := Select[appliedRow](ctx, cdb, cdb.appliedQuery(cfg.table))
+		rows, err := Select[appliedRow](ctx, cdb, constSQL(cdb.appliedQuery(cfg.table)))
 		if err != nil {
 			return err
 		}
@@ -341,7 +341,7 @@ func MigrationStatus(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOpt
 		return nil, err
 	}
 	if exists {
-		if rows, err = Select[appliedRow](ctx, db, db.appliedQuery(cfg.table)); err != nil {
+		if rows, err = Select[appliedRow](ctx, db, constSQL(db.appliedQuery(cfg.table))); err != nil {
 			return nil, err
 		}
 	}
@@ -470,7 +470,7 @@ func (db *DB) applyMigration(ctx context.Context, table string, m pendingMigrati
 			if _, err := tx.run(ctx, m.SQL, nil); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, "INSERT INTO "+t+" (version, name, checksum, dirty, applied_at, duration_ms) VALUES (?, ?, ?, FALSE, now(), ?)",
+			_, err := tx.Exec(ctx, constSQL("INSERT INTO "+t+" (version, name, checksum, dirty, applied_at, duration_ms) VALUES (?, ?, ?, FALSE, now(), ?)"),
 				m.Version, m.Name, m.checksum, ms())
 			return err
 		})
@@ -483,7 +483,7 @@ func (db *DB) applyMigration(ctx context.Context, table string, m pendingMigrati
 		}
 		return nil
 	}
-	if _, err := db.Exec(ctx, "INSERT INTO "+t+" (version, name, checksum, dirty, applied_at, duration_ms) VALUES (?, ?, ?, TRUE, "+db.nowUTC()+", 0)",
+	if _, err := db.Exec(ctx, constSQL("INSERT INTO "+t+" (version, name, checksum, dirty, applied_at, duration_ms) VALUES (?, ?, ?, TRUE, "+db.nowUTC()+", 0)"),
 		m.Version, m.Name, m.checksum); err != nil {
 		return fmt.Errorf("orm: migration %s: record it: %w", m.File, err)
 	}
@@ -493,7 +493,7 @@ func (db *DB) applyMigration(ctx context.Context, table string, m pendingMigrati
 				m.File, i+1, len(m.stmts), table, err)
 		}
 	}
-	if _, err := db.Exec(context.WithoutCancel(ctx), "UPDATE "+t+" SET dirty = FALSE, applied_at = "+db.nowUTC()+", duration_ms = ? WHERE version = ?", ms(), m.Version); err != nil {
+	if _, err := db.Exec(context.WithoutCancel(ctx), constSQL("UPDATE "+t+" SET dirty = FALSE, applied_at = "+db.nowUTC()+", duration_ms = ? WHERE version = ?"), ms(), m.Version); err != nil {
 		return fmt.Errorf("orm: migration %s ran but is still marked dirty in %s: %w", m.File, table, err)
 	}
 	return nil

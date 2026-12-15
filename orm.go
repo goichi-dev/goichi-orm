@@ -120,24 +120,26 @@ func (db *DB) Querier() Querier { return db.q }
 // Dialect returns the dialect given to New.
 func (db *DB) Dialect() Dialect { return db.dialect }
 
-// Exec runs a statement that returns no rows.
-func (db *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	if err := checkFilters(query, args, true); err != nil {
+// Exec runs a statement that returns no rows. The statement must be a
+// constant; see Unsafe for the rest.
+func (db *DB) Exec(ctx context.Context, query constSQL, args ...any) (sql.Result, error) {
+	if err := checkFilters(string(query), args, true); err != nil {
 		return nil, err
 	}
-	q, values, err := bind(db.dialect, query, args)
+	q, values, err := bind(db.dialect, string(query), args)
 	if err != nil {
 		return nil, err
 	}
 	return db.run(ctx, q, values)
 }
 
-// Rows runs a query and returns the rows to read one by one. Close them.
-func (db *DB) Rows(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if err := checkFilters(query, args, false); err != nil {
+// Rows runs a query, a constant or Unsafe, and returns the rows to read one by
+// one. Close them.
+func (db *DB) Rows(ctx context.Context, query constSQL, args ...any) (*sql.Rows, error) {
+	if err := checkFilters(string(query), args, false); err != nil {
 		return nil, err
 	}
-	q, values, err := bind(db.dialect, query, args)
+	q, values, err := bind(db.dialect, string(query), args)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +208,7 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 
 func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	name := fmt.Sprintf("goichi_orm_%d", db.depth+1)
-	if _, err := db.Exec(ctx, "SAVEPOINT "+name); err != nil {
+	if _, err := db.Exec(ctx, constSQL("SAVEPOINT "+name)); err != nil {
 		return err
 	}
 	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1}
@@ -218,12 +220,12 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	}()
 	if err := fn(inner); err != nil {
 		done = true
-		if _, rbErr := db.Exec(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name); rbErr != nil {
+		if _, rbErr := db.Exec(context.WithoutCancel(ctx), constSQL("ROLLBACK TO SAVEPOINT "+name)); rbErr != nil {
 			return errors.Join(err, rbErr)
 		}
 		return err
 	}
 	done = true
-	_, err := db.Exec(ctx, "RELEASE SAVEPOINT "+name)
+	_, err := db.Exec(ctx, constSQL("RELEASE SAVEPOINT "+name))
 	return err
 }

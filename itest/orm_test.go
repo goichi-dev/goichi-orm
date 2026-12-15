@@ -75,19 +75,19 @@ func createPeople(t *testing.T, db *orm.DB, table string) {
 	mustExec(t, db, "DROP TABLE IF EXISTS "+table)
 	mustExec(t, db, fmt.Sprintf("CREATE TABLE %s (id %s, name %s NOT NULL, hosp %s NOT NULL, email %s NULL, created_at %s NOT NULL)",
 		table, idType, textType, textType, textType, timeType))
-	t.Cleanup(func() { _, _ = db.Exec(ctx, "DROP TABLE IF EXISTS "+table) })
+	t.Cleanup(func() { _, _ = db.Exec(ctx, orm.Unsafe("DROP TABLE IF EXISTS "+table)) })
 }
 
 func mustExec(t *testing.T, db *orm.DB, query string, args ...any) {
 	t.Helper()
-	if _, err := db.Exec(context.Background(), query, args...); err != nil {
+	if _, err := db.Exec(context.Background(), orm.Unsafe(query), args...); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 }
 
 func count(t *testing.T, db *orm.DB, table string) int64 {
 	t.Helper()
-	n, err := orm.Get[int64](context.Background(), db, "SELECT COUNT(*) FROM "+table)
+	n, err := orm.Get[int64](context.Background(), db, orm.Unsafe("SELECT COUNT(*) FROM "+table))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestPlaceholdersAsTheServerReadsThem(t *testing.T) {
 				want = append(want, it.want)
 			}
 			query := "SELECT " + strings.Join(parts, ", ")
-			rows, err := db.Rows(ctx, query, args...)
+			rows, err := db.Rows(ctx, orm.Unsafe(query), args...)
 			if err != nil {
 				t.Fatalf("round %d: %v\n%s", round, err, query)
 			}

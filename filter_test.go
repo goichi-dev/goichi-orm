@@ -194,22 +194,70 @@ func TestRequestTextDoesNotCompile(t *testing.T) {
 		}
 	}
 	write("go.mod", "module x\n\ngo 1.25.0\n\nrequire github.com/goichi-dev/goichi-orm v0.0.0\n\nreplace github.com/goichi-dev/goichi-orm => "+filepath.ToSlash(root)+"\n")
-	for body, compiles := range map[string]bool{
-		`f.Add("name = ?", input)`:                 true,
-		`const c = "name = ?"; f.Add(c, input)`:    true,
-		`_ = orm.Sort(input, "name")`:              true,
-		`f.Add("name = '" + input + "'")`:          false,
-		`f.Add(fmt.Sprintf("name = '%s'", input))`: false,
-		`f.Add(input)`:                             false,
-		`_ = orm.Sort("", input)`:                  false,
-	} {
-		write("main.go", "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\torm \"github.com/goichi-dev/goichi-orm\"\n)\n\nfunc main() {\n\tinput := fmt.Sprint(os.Args)\n\tvar f orm.Filter\n\t"+body+"\n\t_ = f\n}\n")
-		cmd := exec.Command("go", "vet", ".")
+	taking := []string{
+		`f.Add(%s)`,
+		`_ = orm.Sort("", %s)`,
+		`_, _ = orm.Select[row](ctx, db, %s)`,
+		`_, _ = orm.Get[row](ctx, db, %s)`,
+		`_, _ = db.Exec(ctx, %s)`,
+		`_, _ = db.Rows(ctx, %s)`,
+		`_, _ = orm.UpdateWhere[row](ctx, db, nil, %s)`,
+		`_, _ = orm.DeleteWhere[row](ctx, db, %s)`,
+		`_ = orm.UniqueIndex("i").Where(%s)`,
+	}
+	bodies := map[string]bool{`_ = orm.Sort(input, "name")`: true}
+	for _, call := range taking {
+		bodies[fmt.Sprintf(call, `"a = 1"`)] = true
+		bodies[fmt.Sprintf(call, `text`)] = true
+		bodies[fmt.Sprintf(call, `text + " AND b = 2"`)] = true
+		bodies[fmt.Sprintf(call, `orm.Unsafe(input)`)] = true
+		bodies[fmt.Sprintf(call, `input`)] = false
+		bodies[fmt.Sprintf(call, `"a = '" + input + "'"`)] = false
+		bodies[fmt.Sprintf(call, `fmt.Sprintf("a = '%s'", input)`)] = false
+	}
+	var good strings.Builder
+	bad := []string{}
+	for body, compiles := range bodies {
+		if compiles {
+			good.WriteString("\t" + body + "\n")
+		} else {
+			bad = append(bad, body)
+		}
+	}
+	build := func(body string) string {
+		t.Helper()
+		write("main.go", `package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	orm "github.com/goichi-dev/goichi-orm"
+)
+
+const text = "a = 1"
+
+type row struct{ ID int64 }
+
+func main() {
+	ctx, db, input := context.Background(), (*orm.DB)(nil), fmt.Sprint(os.Args)
+	var f orm.Filter
+	_, _, _, _ = ctx, db, f, input
+`+body+"\n}\n")
+		cmd := exec.Command("go", "build", "-gcflags=-e", "-o", os.DevNull, ".")
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off")
 		out, err := cmd.CombinedOutput()
-		if (err == nil) != compiles || (err != nil && !strings.Contains(string(out), "constSQL")) {
-			t.Errorf("%s: compiles %v, want %v\n%s", body, err == nil, compiles, out)
+		if err == nil {
+			return ""
 		}
+		return string(out)
+	}
+	if out := build(good.String()); out != "" {
+		t.Errorf("constants and Unsafe must compile:\n%s", out)
+	}
+	if out := build(strings.Join(bad, "\n")); strings.Count(out, "as orm.constSQL value") != len(bad) {
+		t.Errorf("want each of %d lines refused:\n%s\n%s", len(bad), strings.Join(bad, "\n"), out)
 	}
 }

@@ -238,7 +238,7 @@ func TestUpdateAndDelete(t *testing.T) {
 		if _, err := orm.UpdateWhere[member](ctx, db, map[string]any{"note = 'x', name": "y"}, "1 = 1"); err == nil || !strings.Contains(err.Error(), "has no column") {
 			t.Fatal("a key that is not a column reached the SQL")
 		}
-		if c, _ := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_members WHERE note = 'bulk' AND "+quote(d, "order")+" = 9"); c != 1 {
+		if c, _ := orm.Get[int64](ctx, db, orm.Unsafe("SELECT COUNT(*) FROM orm_members WHERE note = 'bulk' AND "+quote(d, "order")+" = 9")); c != 1 {
 			t.Fatalf("%d rows changed by UpdateWhere", c)
 		}
 

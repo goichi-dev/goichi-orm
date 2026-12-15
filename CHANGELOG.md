@@ -16,6 +16,10 @@ version is bumped for breaking changes.
   literal `?`. Strings, quoted names, comments and dollar quotes are skipped
   by each dialect's rules; count and style mistakes are errors before
   anything is sent.
+- SQL text must be a constant everywhere it is taken (`Select`, `Get`, `Exec`,
+  `Rows`, `UpdateWhere`, `DeleteWhere`, `Filter.Add`, `Sort`, `Index.Where`),
+  so a query built from a request does not compile. `orm.Unsafe(text)` is the
+  way through for text made at run time.
 - `orm.Filter` for a `WHERE` whose conditions depend on the request and
   `orm.Sort(input, columns...)` for an `ORDER BY` the client picks, both
   passed as the value of a placeholder. Their SQL text must be constant, or
