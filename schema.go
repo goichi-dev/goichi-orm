@@ -333,7 +333,7 @@ func fieldFits(t reflect.Type, dbType string) string {
 		t = t.Elem()
 	}
 	if t == timeType {
-		if !hasAny(dbType, "date", "time") {
+		if ty := strings.ToLower(dbType); !strings.HasPrefix(ty, "date") && !strings.HasPrefix(ty, "timestamp") {
 			return "which time.Time cannot read"
 		}
 		return ""
