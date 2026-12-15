@@ -8,11 +8,64 @@ import (
 )
 
 var (
-	models     sync.Map
-	tablerType = reflect.TypeFor[tabler]()
+	models      sync.Map
+	tablerType  = reflect.TypeFor[tabler]()
+	indexerType = reflect.TypeFor[indexer]()
 )
 
 type tabler interface{ TableName() string }
+
+type indexer interface{ Indexes() []Index }
+
+// Index declares a unique index of a struct's table, for indexes that tags
+// cannot describe: on LOWER or UPPER of a column, or partial (Postgres). The
+// struct returns them from an Indexes() []orm.Index method, and Upsert can
+// target one by name with OnConflictIndex.
+type Index struct {
+	name  string
+	parts []Part
+	where string
+}
+
+// Part is one key part of an Index: a column, or LOWER / UPPER of one.
+type Part struct {
+	col string
+	fn  string
+}
+
+// Col is a plain column of an Index.
+func Col(name string) Part { return Part{col: name} }
+
+// Lower is LOWER(column) in an Index.
+func Lower(name string) Part { return Part{col: name, fn: "lower"} }
+
+// Upper is UPPER(column) in an Index.
+func Upper(name string) Part { return Part{col: name, fn: "upper"} }
+
+// UniqueIndex declares a unique index named name over parts.
+func UniqueIndex(name string, parts ...Part) Index {
+	return Index{name: name, parts: parts}
+}
+
+// Where makes the index partial: it covers only rows matching predicate, as
+// written in the CREATE INDEX. Partial indexes exist on Postgres only.
+func (ix Index) Where(predicate string) Index {
+	ix.where = predicate
+	return ix
+}
+
+type uniqueKey struct {
+	name   string
+	parts  []keyPart
+	where  string
+	pk     bool
+	opaque bool
+}
+
+type keyPart struct {
+	col int
+	fn  string
+}
 
 type model struct {
 	typ     reflect.Type
@@ -23,6 +76,8 @@ type model struct {
 	autoPK  int
 	created int
 	updated int
+	uniques []uniqueKey
+	groups  map[string]int
 	err     error
 }
 
@@ -45,7 +100,7 @@ func modelOf(t reflect.Type) (*model, error) {
 }
 
 func buildModel(t reflect.Type) *model {
-	m := &model{typ: t, byName: map[string]int{}, autoPK: -1, created: -1, updated: -1}
+	m := &model{typ: t, byName: map[string]int{}, autoPK: -1, created: -1, updated: -1, groups: map[string]int{}}
 	if t.Kind() != reflect.Struct {
 		m.err = fmt.Errorf("orm: %s is not a struct", t)
 		return m
@@ -86,6 +141,15 @@ func buildModel(t reflect.Type) *model {
 			m.autoPK = m.pk[0]
 		}
 	}
+	pkKey := uniqueKey{name: "primary key", pk: true}
+	for _, ci := range m.pk {
+		pkKey.parts = append(pkKey.parts, keyPart{col: ci})
+	}
+	m.uniques = append([]uniqueKey{pkKey}, m.uniques...)
+	if err := m.declaredIndexes(t); err != nil {
+		m.err = err
+		return m
+	}
 	for i, c := range m.cols {
 		f := t.FieldByIndex(c.index)
 		if f.Type != timeType {
@@ -121,28 +185,40 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			continue
 		}
 		c := column{name: name, index: index}
+		ci := len(m.cols)
 		_, opts, _ := strings.Cut(tag, ",")
 		for opt := range strings.SplitSeq(opts, ",") {
-			switch strings.TrimSpace(opt) {
-			case "":
-			case "pk":
+			opt = strings.TrimSpace(opt)
+			switch {
+			case opt == "":
+			case opt == "pk":
 				c.pk = true
-			case "default":
+			case opt == "default":
 				c.omitZero = true
-			case "readonly":
+			case opt == "readonly":
 				c.readOnly = true
+			case opt == "unique":
+				m.addUnique("", ci, false)
+			case strings.HasPrefix(opt, "unique="):
+				m.addUnique(strings.TrimPrefix(opt, "unique="), ci, false)
 			default:
 				m.err = fmt.Errorf("orm: %s.%s: unknown db tag option %q", t, f.Name, opt)
 				return
 			}
 		}
 		for part := range strings.SplitSeq(f.Tag.Get("gorm"), ";") {
-			k, _, _ := strings.Cut(strings.TrimSpace(part), ":")
+			k, v, _ := strings.Cut(strings.TrimSpace(part), ":")
 			switch strings.ToLower(strings.TrimSpace(k)) {
 			case "primarykey", "primary_key":
 				c.pk = true
 			case "->":
 				c.readOnly = true
+			case "unique":
+				m.addUnique("", ci, false)
+			case "uniqueindex":
+				group, rest, _ := strings.Cut(v, ",")
+				lower := strings.ToLower(rest)
+				m.addUnique(strings.TrimSpace(group), ci, strings.Contains(lower, "where:") || strings.Contains(lower, "expression:"))
 			}
 		}
 		key := strings.ToLower(name)
@@ -150,12 +226,84 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			m.err = fmt.Errorf("orm: %s has two fields for column %s", t, name)
 			return
 		}
-		m.byName[key] = len(m.cols)
+		m.byName[key] = ci
 		if c.pk {
 			m.pk = append(m.pk, len(m.cols))
 		}
 		m.cols = append(m.cols, c)
 	}
+}
+
+func (m *model) addUnique(group string, ci int, opaque bool) {
+	if group == "" {
+		m.uniques = append(m.uniques, uniqueKey{parts: []keyPart{{col: ci}}, opaque: opaque})
+		return
+	}
+	key := strings.ToLower(group)
+	if i, ok := m.groups[key]; ok {
+		m.uniques[i].parts = append(m.uniques[i].parts, keyPart{col: ci})
+		m.uniques[i].opaque = m.uniques[i].opaque || opaque
+		return
+	}
+	m.groups[key] = len(m.uniques)
+	m.uniques = append(m.uniques, uniqueKey{name: group, parts: []keyPart{{col: ci}}, opaque: opaque})
+}
+
+func (m *model) declaredIndexes(t reflect.Type) error {
+	var list []Index
+	switch {
+	case t.Implements(indexerType):
+		list = reflect.Zero(t).Interface().(indexer).Indexes()
+	case reflect.PointerTo(t).Implements(indexerType):
+		list = reflect.New(t).Interface().(indexer).Indexes()
+	}
+	table := m.table[strings.LastIndexByte(m.table, '.')+1:]
+	for i := range m.uniques {
+		u := &m.uniques[i]
+		if u.name != "" || u.pk {
+			continue
+		}
+		names := make([]string, len(u.parts))
+		for j, p := range u.parts {
+			names[j] = m.cols[p.col].name
+		}
+		u.name = table + "_" + strings.Join(names, "_") + "_idx"
+	}
+	for _, ix := range list {
+		if ix.name == "" || len(ix.parts) == 0 {
+			return fmt.Errorf("orm: %s.Indexes(): an index needs a name and columns", t)
+		}
+		for _, u := range m.uniques {
+			if strings.EqualFold(u.name, ix.name) {
+				return fmt.Errorf("orm: %s: index %s declared twice", t, ix.name)
+			}
+		}
+		u := uniqueKey{name: ix.name, where: ix.where}
+		for _, p := range ix.parts {
+			ci, err := m.column(p.col)
+			if err != nil {
+				return fmt.Errorf("orm: %s.Indexes() %s: %w", t, ix.name, err)
+			}
+			u.parts = append(u.parts, keyPart{col: ci, fn: p.fn})
+		}
+		m.uniques = append(m.uniques, u)
+	}
+	return nil
+}
+
+func (m *model) describe(u uniqueKey) string {
+	parts := make([]string, len(u.parts))
+	for i, p := range u.parts {
+		parts[i] = m.cols[p.col].name
+		if p.fn != "" {
+			parts[i] = strings.ToUpper(p.fn) + "(" + parts[i] + ")"
+		}
+	}
+	s := u.name + " (" + strings.Join(parts, ", ") + ")"
+	if u.where != "" {
+		s += " WHERE " + u.where
+	}
+	return s
 }
 
 func (m *model) column(name string) (int, error) {

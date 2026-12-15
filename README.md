@@ -8,8 +8,8 @@ results scanned into typed structs, and transactions that cannot be left open.
 Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
 
 > **Early work.** Done so far: placeholders, `Select`, `Get`, `Exec`,
-> transactions, and `Insert` / `Update` / `Delete` from structs. Upsert, the
-> checks against your real schema, and migrations come next (see
+> transactions, and `Insert` / `Update` / `Delete` / `Upsert` from structs.
+> The check against your real schema and migrations come next (see
 > [Planned](#planned)). The API may change in any `v0.x` release.
 
 ```bash
@@ -62,6 +62,9 @@ in 10001: 1
 sql: SELECT id, name FROM patients WHERE id = $1 (1 values)
 missing: true
 ```
+
+`orm.Postgres`, `orm.MySQL` and `orm.MariaDB` read SQL the same way except
+for the upsert syntax.
 
 ## Placeholders
 
@@ -152,6 +155,62 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   failure leaves no rows behind.
 - Table and column names are quoted (`"order"`, `` `order` ``).
 
+## Upsert
+
+```go
+type OPDVisit struct {
+	ID       int64
+	Hospcode string `db:"hospcode,unique=opd_hospcode_vn_idx"`
+	VN       string `db:"vn,unique=opd_hospcode_vn_idx"`
+	Note     string
+}
+
+func (OPDVisit) TableName() string { return "opd" }
+
+err := orm.Upsert(ctx, db, &v, orm.OnConflict("hospcode", "vn").DoUpdate("note"))
+err = orm.UpsertAll(ctx, db, visits, orm.OnConflict("hospcode", "vn").DoNothing())
+err = orm.UpsertAll(ctx, db, rows, orm.OnConflict().DoUpdateAll()) // primary key
+```
+
+The conflict key and what to do are both required, and the key is checked
+before any SQL is sent. In GORM a conflict column that is not unique only
+shows up when the statement runs: Postgres fails with 42P10, and MySQL
+silently inserts a duplicate row.
+
+- `OnConflict(columns...)` must be **exactly** the primary key or a unique
+  key declared in the struct, in any order; otherwise the error lists the
+  keys that exist. No columns means the primary key, which is an error when
+  the database numbers it (every row would be inserted).
+- Declare unique keys with `db:"col,unique"`, `db:"col,unique=name"` for a
+  multi-column one, GORM's `unique` / `uniqueIndex[:name]`, or an
+  `Indexes() []orm.Index` method for what tags cannot say:
+
+  ```go
+  func (Login) Indexes() []orm.Index {
+  	return []orm.Index{
+  		orm.UniqueIndex("logins_email_idx", orm.Lower("email")),               // LOWER(email)
+  		orm.UniqueIndex("tickets_code_idx", orm.Col("code")).Where("active"), // partial (Postgres)
+  	}
+  }
+  ```
+
+  and target those with `OnConflictIndex("logins_email_idx")`. Search with
+  the same expression (`WHERE lower(email) = lower(?)`) so the index is used.
+  A GORM `uniqueIndex` with `where:` or `expression:` must be redeclared in
+  `Indexes()` to be a target.
+- `DoUpdate(columns...)` writes only those columns; `DoUpdateAll()` all but
+  the key, the conflict columns, `CreatedAt` and read-only ones; `UpdatedAt`
+  is written in both. `DoNothing()` keeps the existing row.
+- Two rows of one `UpsertAll` with the same conflict key are an error on
+  every database (Postgres would fail, MySQL would keep the last).
+- MySQL and MariaDB cannot name the conflict key: any unique key starts the
+  update. So a struct that has another unique key the rows could hit (the
+  primary key counts unless the database numbers it for these rows) is an
+  error there, and partial indexes, which they do not have, too. MySQL
+  8.0.19 or later is needed (`AS new` row alias); MariaDB uses `VALUES()`.
+- Rows are split and run in one transaction like `InsertAll`; new keys are
+  not read back.
+
 ## Transactions
 
 `db.Tx(ctx, fn)` commits when `fn` returns nil and rolls back when it returns
@@ -176,12 +235,12 @@ so logs cannot leak personal data through it.
 
 In this order, each with tests against Postgres, MySQL and MariaDB:
 
-1. `Upsert`, with the conflict target checked against the primary key and
-   unique indexes declared in the struct before any SQL is sent, including
-   unique indexes on expressions such as `LOWER(email)`.
-2. A check of structs against the real schema, for startup or CI.
-3. Migrations.
-4. Benchmarks against GORM and sqlx in
+1. A check of structs against the real schema, for startup or CI: columns,
+   types, and that every declared primary key and unique index exists, so a
+   unique key declared in the struct but missing in the table is found
+   before an upsert relies on it.
+2. Migrations.
+3. Benchmarks against GORM and sqlx in
    [goichi-bench](https://github.com/goichi-dev/goichi-bench).
 
 ## Testing
