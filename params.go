@@ -42,6 +42,7 @@ type param struct {
 	at   int
 	end  int
 	name string
+	pos  byte
 }
 
 type parsed struct {
@@ -85,7 +86,13 @@ func bind(d Dialect, query string, args []any) (string, []any, error) {
 		if len(args) != p.maxNum {
 			return "", nil, fmt.Errorf("orm: %d values given for placeholders up to $%d", len(args), p.maxNum)
 		}
-		return p.literal(), unwrapArrays(args), nil
+		out := unwrapArrays(args)
+		for _, v := range out {
+			if _, ok := asFragment(v); ok {
+				return "", nil, errFragment
+			}
+		}
+		return p.literal(), out, nil
 	case styleQuestion:
 		if len(args) != len(p.params) {
 			return "", nil, fmt.Errorf("orm: %d values given for %d placeholders", len(args), len(p.params))
@@ -207,6 +214,13 @@ func (p *parsed) build(d Dialect, value func(i int, name string) (any, error)) (
 	var b strings.Builder
 	b.Grow(len(p.query) + 2*len(p.params))
 	out := make([]any, 0, len(p.params))
+	if err := p.write(d, &b, &out, value); err != nil {
+		return "", nil, err
+	}
+	return b.String(), out, nil
+}
+
+func (p *parsed) write(d Dialect, b *strings.Builder, out *[]any, value func(i int, name string) (any, error)) error {
 	numbers := map[string]int(nil)
 	last, qi := 0, 0
 	afterParam := false
@@ -229,7 +243,7 @@ func (p *parsed) build(d Dialect, value func(i int, name string) (any, error)) (
 			b.WriteByte('?')
 			return
 		}
-		writeNumber(&b, len(out))
+		writeNumber(b, len(*out))
 	}
 	for i, prm := range p.params {
 		writeLiteral(prm.at)
@@ -237,42 +251,58 @@ func (p *parsed) build(d Dialect, value func(i int, name string) (any, error)) (
 		afterParam = true
 		v, err := value(i, prm.name)
 		if err != nil {
-			return "", nil, err
+			return err
 		}
 		if d.kind == kindPostgres && prm.name != "" {
 			if n, ok := numbers[prm.name]; ok {
-				writeNumber(&b, n)
+				writeNumber(b, n)
 				continue
 			}
+		}
+		f, isFragment := asFragment(v)
+		if err := checkPosition(prm.pos, f.sort, isFragment); err != nil {
+			return err
+		}
+		if isFragment {
+			if err := f.writeSQL(d, b, out); err != nil {
+				return err
+			}
+			continue
 		}
 		items, isList := listItems(v)
 		if !isList {
 			if arr, ok := v.(array); ok {
 				v = arr.v
+				if _, ok := asFragment(v); ok {
+					return errFragment
+				}
 			}
-			out = append(out, v)
+			*out = append(*out, v)
 			placeholder()
 			if d.kind == kindPostgres && prm.name != "" {
 				if numbers == nil {
 					numbers = make(map[string]int)
 				}
-				numbers[prm.name] = len(out)
+				numbers[prm.name] = len(*out)
 			}
 			continue
 		}
 		if len(items) == 0 {
-			return "", nil, ErrEmptyList
+			return ErrEmptyList
 		}
 		for j, item := range items {
 			if j > 0 {
 				b.WriteString(", ")
 			}
-			out = append(out, item)
+			if _, ok := asFragment(item); ok {
+				return errFragment
+			}
+			*out = append(*out, item)
 			placeholder()
 		}
 	}
 	writeLiteral(len(p.query))
-	return b.String(), out, nil
+	return nil
 }
 
 // writeNumber writes $n, with a space before it when it would otherwise
@@ -396,7 +426,7 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 			if err := setStyle(styleQuestion); err != nil {
 				return nil, err
 			}
-			p.params = append(p.params, param{at: i, end: i + 1})
+			p.params = append(p.params, param{at: i, end: i + 1, pos: position(q[:i])})
 			i++
 		case c == '@' && named:
 			if i+1 < n && q[i+1] == '@' {
@@ -411,7 +441,7 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 				if err := setStyle(styleNamed); err != nil {
 					return nil, err
 				}
-				p.params = append(p.params, param{at: i, end: j, name: q[i+1 : j]})
+				p.params = append(p.params, param{at: i, end: j, name: q[i+1 : j], pos: position(q[:i])})
 				i = j
 				continue
 			}

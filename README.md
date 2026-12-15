@@ -8,6 +8,7 @@ results scanned into typed structs, and transactions that cannot be left open.
 Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
 
 > **Early work.** Done so far: placeholders, `Select`, `Get`, `Exec`,
+> filters and sort orders from a request,
 > transactions, `Insert` / `Update` / `Delete` / `Upsert` from structs, the
 > check of structs against the real schema, versioned SQL migrations,
 > drafts of them from structs and an `AutoMigrate` that only creates and adds.
@@ -90,6 +91,39 @@ for the upsert syntax.
 - `@name` is read only when named values are given, and never in `<@`, `@>`
   or `@@`.
 - Error messages never contain the values.
+
+## Search and sort from a request
+
+A search form where every field may be empty, and a sort order the client
+picks, without joining strings:
+
+```go
+var f orm.Filter
+f.Add("hosp = ?", hosp)
+if name != "" {
+	f.Add("name LIKE ?", name+"%")
+}
+patients, err := orm.Select[Patient](ctx, db,
+	"SELECT id, name, hosp, phone FROM patients WHERE ? ORDER BY ? LIMIT ?",
+	f, orm.Sort(r.URL.Query().Get("sort"), "name", "created_at"), 20)
+if errors.Is(err, orm.ErrSort) {
+	// 400: the client asked for a column that is not listed
+}
+```
+
+- The text given to `Add` and the columns given to `Sort` must be constants.
+  Text built from a request, by `+` or `fmt.Sprintf`, does not compile.
+- `Sort` reads `name`, `-created_at` (descending) or both with a comma. Only
+  the listed columns are allowed, each once. Empty input sorts by the first
+  one; `cmp.Or(input, "-created_at")` sets another default.
+- Conditions are joined with `AND`, each in its own parentheses, so one may
+  hold an `OR`.
+- A `Filter` with nothing added matches every row in a `SELECT`. In
+  `UpdateWhere`, `DeleteWhere`, `Exec` and any query with the word `UPDATE` or
+  `DELETE` (`SELECT ... FOR UPDATE` included) it is `ErrNoCondition`, so an
+  empty form cannot change the whole table.
+- A `Filter` or `Sort` in the wrong place is an error, and so is a plain
+  value after `ORDER BY`, which databases accept without sorting.
 
 ## Reading rows
 
