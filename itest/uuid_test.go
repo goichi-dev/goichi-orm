@@ -3,6 +3,7 @@ package itest
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"strings"
 	"testing"
 
@@ -48,6 +49,41 @@ type auditRow struct {
 }
 
 func (auditRow) TableName() string { return "orm_audit" }
+
+type UUID [16]byte
+
+func (u UUID) Value() (driver.Value, error) { return orm.UUID(u).String(), nil }
+
+func (u *UUID) Scan(src any) error { return (*orm.UUID)(u).Scan(src) }
+
+type otherUUID struct {
+	ID   UUID `orm:"pk"`
+	Next *UUID
+}
+
+func (otherUUID) TableName() string { return "orm_uuid_other" }
+
+func TestUUIDOfAnotherPackage(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_uuid_other")
+		if err := orm.AutoMigrate(ctx, db, otherUUID{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Check(ctx, db, otherUUID{}); err != nil {
+			t.Error(err)
+		}
+		var row otherUUID
+		if err := orm.Insert(ctx, db, &row); err != nil || row.ID == (UUID{}) {
+			t.Fatal(row, err)
+		}
+		got, err := orm.Get[otherUUID](ctx, db, "SELECT * FROM orm_uuid_other WHERE id IN (?)", []UUID{row.ID})
+		if err != nil || got != row {
+			t.Error(got, err)
+		}
+	})
+}
 
 func TestUUID(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {

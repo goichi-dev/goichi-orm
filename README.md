@@ -285,8 +285,8 @@ id, err := orm.ParseUUID("0198c5a2-7b1e-7c3d-9f10-2a4b6c8d0e1f")
 - `Draft` makes it `UUID` on Postgres and `CHAR(36)` on MySQL and MariaDB.
 - A UUID never set is an error to write, not `00000000-...`.
 - A `string` field tagged `orm:"pk,type=uuid"` (or `gorm:"type:uuid"`) gets a
-  key from `Insert` too, and `uuid.UUID` of Go 1.27 or `google/uuid` work as
-  fields.
+  key from `Insert` too. So does a `UUID` type of another package that reads
+  and writes itself (`sql.Scanner`, `driver.Valuer`), as `google/uuid` does.
 
 ## Dates and times
 
