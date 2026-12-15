@@ -122,6 +122,32 @@ func TestTimeColumns(t *testing.T) {
 			same(t, "datetime read with another loc", off, at.Add(-7*time.Hour))
 		}
 
+		midnight := time.Date(2026, 12, 16, 0, 30, 0, 0, bangkok)
+		mustExec(t, db, "UPDATE orm_times SET day = ?", midnight)
+		wrote, err := orm.Get[time.Time](ctx, db, "SELECT day FROM orm_times")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("PROBE date written from %s: %s", midnight, wrote)
+		mustExec(t, db, "UPDATE orm_times SET day = ?", "2026-12-16")
+		if wrote, err = orm.Get[time.Time](ctx, db, "SELECT day FROM orm_times"); err != nil || !wrote.Equal(day) {
+			t.Errorf("date written as a string: %s %v", wrote, err)
+		}
+		if text, err := orm.Get[string](ctx, db, "SELECT day FROM orm_times"); true {
+			t.Logf("PROBE date in a string: %q %v", text, err)
+		}
+		if d == orm.Postgres {
+			for _, q := range []string{"SELECT TIME '08:30:15.5'", "SELECT TIMETZ '08:30:15+07'", "SELECT INTERVAL '1 day 02:03:04'"} {
+				text, err := orm.Get[string](ctx, db, orm.Unsafe(q))
+				_, terr := orm.Get[time.Time](ctx, db, orm.Unsafe(q))
+				t.Logf("PROBE %s: string %q %v; time.Time %v", q, text, err, terr)
+			}
+			_, derr := orm.Get[time.Duration](ctx, db, "SELECT INTERVAL '02:03:04'")
+			t.Logf("PROBE interval in a Duration: %v", derr)
+			_, werr := orm.Get[string](ctx, db, "SELECT CAST(? AS TIME)::text", at)
+			t.Logf("PROBE time.Time written to TIME: %v", werr)
+		}
+
 		mustExec(t, db, "CREATE TABLE orm_clock (id BIGINT PRIMARY KEY, at TIME NOT NULL)")
 		mustExec(t, db, "INSERT INTO orm_clock (id, at) VALUES (1, '08:30:00')")
 		if row, err := orm.Get[clockRow](ctx, db, "SELECT id, at FROM orm_clock"); err == nil {
@@ -132,6 +158,12 @@ func TestTimeColumns(t *testing.T) {
 		}
 		if row, err := orm.Get[clockText](ctx, db, "SELECT id, at FROM orm_clock"); err != nil || !strings.HasPrefix(row.At, "08:30:00") {
 			t.Errorf("a TIME column in a string: %+v %v", row, err)
+		}
+		if err := orm.Insert(ctx, db, &clockText{ID: 2, At: "17:45"}); err != nil {
+			t.Errorf("insert a string into TIME: %v", err)
+		}
+		if n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_clock WHERE at > ?", "09:00"); err != nil || n != 1 {
+			t.Errorf("compare TIME with a string: %d %v", n, err)
 		}
 		if err := orm.Check(ctx, db, clockText{}); err != nil {
 			t.Errorf("Check on a string: %v", err)
