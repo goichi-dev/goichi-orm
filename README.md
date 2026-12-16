@@ -186,6 +186,35 @@ for p, err := range orm.Each[Patient](ctx, db, "SELECT * FROM patients") { // on
 
 `db.Rows` returns `*sql.Rows` to read one by one; `db.Exec` runs anything else.
 
+### Rows that belong to a list
+
+A page of visits with the orders and the patient of each is three queries, not
+one for every row:
+
+```go
+visits, err := orm.Select[Visit](ctx, db, "SELECT * FROM visits WHERE day = ?", day)
+
+orders, err := orm.Related(ctx, db, visits,
+	func(v Visit) int64 { return v.ID },      // key in the list
+	func(o Order) int64 { return o.VisitID }, // the same key in the rows read now
+	"SELECT * FROM orders WHERE visit_id IN (?) ORDER BY id")
+
+patients, err := orm.RelatedOne(ctx, db, visits,
+	func(v Visit) int64 { return v.PatientID },
+	func(p Patient) int64 { return p.ID },
+	"SELECT * FROM patients WHERE id IN (?)")
+
+for _, v := range visits {
+	show(v, orders[v.ID], patients[v.PatientID])
+}
+```
+
+The query is yours, so it can join, filter and sort; values for other
+placeholders come after it, and the keys take the last `?`. An empty list runs
+no query. `RelatedOne` refuses two rows for one key. A row whose key is not in
+the list is an error too: it means the key functions do not match, or MySQL
+found `ABC` for `abc`.
+
 ## Tags
 
 ```go
@@ -692,7 +721,8 @@ ctx = orm.WatchRepeats(ctx) // once per request, in a middleware
 
 One query for a list and then one more for each of its rows is the usual reason
 for a slow page (N+1). `OnRepeat` reports a statement when it runs for the
-tenth time in one request, once. `IN (?)` or `InsertAll` does it in one.
+tenth time in one request, once. [`Related`](#rows-that-belong-to-a-list) or
+`InsertAll` does it in one.
 
 ## Testing
 
