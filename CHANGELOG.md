@@ -40,6 +40,8 @@ version is bumped for breaking changes.
   `orm.JSON[T]` columns. `orm.Get` finding more than one row is `ErrManyRows`.
 - `orm:"version"`: `Update` and `Delete` of a row that changed since it was read
   are `ErrStale` instead of a lost update.
+- `orm.Related` and `orm.RelatedOne` read the rows that belong to a list with one
+  query and group them by key.
 - `orm.ErrDuplicate`, `orm.ErrForeignKey` and `orm.ErrRetry` on every database
   without importing its driver, `orm.Constraint` for the index that refused a
   row, and `DB.TxRetry` to run a transaction again after a deadlock.
