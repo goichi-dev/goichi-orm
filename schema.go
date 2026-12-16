@@ -325,7 +325,7 @@ func sameSet(a, b []string, eq func(a, b string) bool) bool {
 }
 
 func canHoldNull(t reflect.Type) bool {
-	if t == dateType || t == timeOfDayType || t == uuidType {
+	if t == dateType || t == timeOfDayType || t == uuidType || isJSON(t) {
 		return false
 	}
 	return slices.Contains(nullableKinds, t.Kind()) || reflect.PointerTo(t).Implements(scannerType)
@@ -349,6 +349,8 @@ func fieldFits(t reflect.Type, dbType string) string {
 		return "which an orm.TimeOfDay cannot read"
 	case t == uuidType && ty != "uuid" && !hasAny(ty, "char", "text"):
 		return "which an orm.UUID cannot read"
+	case isJSON(t) && !hasAny(ty, "json", "char", "text"):
+		return "which an orm.JSON cannot read"
 	case reflect.PointerTo(t).Implements(scannerType):
 		return ""
 	}

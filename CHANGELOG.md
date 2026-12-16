@@ -36,6 +36,8 @@ version is bumped for breaking changes.
 - `orm.Date` and `orm.TimeOfDay` for `DATE` and `TIME` columns: no zone that
   could move a birth date to the day before, `"2026-12-16"` and `"08:30"` in
   JSON, and an error for a day or time that does not exist or was never set.
+- `orm.Find` by primary key, `orm.Each` to range over a large result, and
+  `orm.JSON[T]` columns. `orm.Get` finding more than one row is `ErrManyRows`.
 - `orm.UUID` with `orm.NewUUID` (version 7) and `orm.ParseUUID`: `UUID` on
   Postgres, `CHAR(36)` on MySQL and MariaDB. `Insert` and `InsertAll` give an
   empty UUID primary key a value.

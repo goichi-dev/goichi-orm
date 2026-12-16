@@ -62,29 +62,14 @@ func Select[T any](ctx context.Context, db *DB, query constSQL, args ...any) ([]
 	return out, nil
 }
 
-// Get runs a query and returns its first row as a T (see Select). No rows is
-// sql.ErrNoRows.
+// Get runs a query that finds one row and returns it as a T (see Select). No
+// rows is sql.ErrNoRows, and more than one is ErrManyRows.
 func Get[T any](ctx context.Context, db *DB, query constSQL, args ...any) (T, error) {
-	var out T
 	rows, err := db.Rows(ctx, query, args...)
 	if err != nil {
-		return out, err
+		return *new(T), err
 	}
-	defer rows.Close()
-	s, err := newScanner[T](rows)
-	if err != nil {
-		return out, err
-	}
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return out, err
-		}
-		return out, sql.ErrNoRows
-	}
-	if err := s.scan(rows, &out); err != nil {
-		return out, err
-	}
-	return out, rows.Close()
+	return one[T](rows)
 }
 
 type scanner struct {

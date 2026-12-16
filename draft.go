@@ -437,6 +437,12 @@ func (dr *draft) goType(t reflect.Type, size int, auto bool) string {
 		}
 		return "CHAR(36)"
 	}
+	if isJSON(t) {
+		if pg {
+			return "JSONB"
+		}
+		return "JSON"
+	}
 	k := t.Kind()
 	if pg && auto {
 		switch k {
