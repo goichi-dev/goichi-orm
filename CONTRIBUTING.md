@@ -10,7 +10,7 @@ cd goichi-orm
 go test ./...
 ```
 
-goichi-orm requires Go 1.25 or later and has no dependencies. Please keep it
+goichi-orm requires Go 1.27 or later and has no dependencies. Please keep it
 that way: drivers, sqlx and anything else the tests need belong in the `itest`
 module.
 

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"uuid"
 )
 
 // All in Update's column list writes every column except the primary key,
@@ -30,8 +31,8 @@ type userKey struct{}
 
 // Insert writes v as a new row. Every column is written, zero values
 // included, except: a zero integer primary key, which the database numbers
-// and which is then set in v; an empty UUID primary key (orm.UUID, or a string
-// tagged type=uuid), which gets NewUUID; a zero column tagged
+// and which is then set in v; an empty UUID primary key (uuid.UUID, or a string
+// tagged type=uuid), which gets a new one of version 7; a zero column tagged
 // orm:"omitzero", which gets the column's default; and read-only columns. A zero CreatedAt or UpdatedAt
 // (time.Time) is set to now first, and CreatedBy and UpdatedBy to the user
 // given with WithUser.
@@ -383,7 +384,7 @@ func setUser(f reflect.Value, user string) error {
 		if !isUUID(v.Type()) {
 			return fmt.Errorf("orm: WithUser cannot write the %s in CreatedBy or UpdatedBy; use text, an integer or a UUID", f.Type())
 		}
-		u, err := ParseUUID(user)
+		u, err := uuid.Parse(user)
 		if err != nil {
 			return misfit()
 		}

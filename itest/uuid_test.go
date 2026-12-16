@@ -6,19 +6,20 @@ import (
 	"database/sql/driver"
 	"strings"
 	"testing"
+	"uuid"
 
 	orm "github.com/goichi-dev/goichi-orm"
 )
 
 type uuidOrder struct {
-	ID        orm.UUID `orm:"pk"`
-	Customer  orm.UUID
-	Coupon    *orm.UUID
+	ID        uuid.UUID `orm:"pk"`
+	Customer  uuid.UUID
+	Coupon    *uuid.UUID
 	Code      string  `orm:"order_code,size=20,unique"`
 	Price     float64 `orm:"type=numeric(10,2),default=7.5"`
 	Status    string  `orm:"size=10,omitzero,default='new, open'"`
-	CreatedBy orm.UUID
-	UpdatedBy *orm.UUID
+	CreatedBy uuid.UUID
+	UpdatedBy *uuid.UUID
 }
 
 func (uuidOrder) TableName() string { return "orm_uuid_orders" }
@@ -37,8 +38,8 @@ type uuidOrderText struct {
 func (uuidOrderText) TableName() string { return "orm_uuid_orders" }
 
 type uuidWrong struct {
-	ID    orm.UUID `orm:"pk"`
-	Price orm.UUID
+	ID    uuid.UUID `orm:"pk"`
+	Price uuid.UUID
 }
 
 func (uuidWrong) TableName() string { return "orm_uuid_orders" }
@@ -52,9 +53,15 @@ func (auditRow) TableName() string { return "orm_audit" }
 
 type UUID [16]byte
 
-func (u UUID) Value() (driver.Value, error) { return orm.UUID(u).String(), nil }
+func (u UUID) Value() (driver.Value, error) { return uuid.UUID(u).String(), nil }
 
-func (u *UUID) Scan(src any) error { return (*orm.UUID)(u).Scan(src) }
+func (u *UUID) Scan(src any) (err error) {
+	var text sql.NullString
+	if err = text.Scan(src); err == nil {
+		*(*uuid.UUID)(u), err = uuid.Parse(text.String)
+	}
+	return err
+}
 
 type otherUUID struct {
 	ID   UUID `orm:"pk"`
@@ -98,12 +105,12 @@ func TestUUID(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		if err := orm.Check(ctx, db, uuidWrong{}); err == nil || !strings.Contains(err.Error(), "orm.UUID cannot read") {
+		if err := orm.Check(ctx, db, uuidWrong{}); err == nil || !strings.Contains(err.Error(), "uuid.UUID cannot read") {
 			t.Errorf("Check says %v", err)
 		}
 
-		somchai, malee, coupon := orm.NewUUID(), orm.NewUUID(), orm.NewUUID()
-		as := func(u orm.UUID) context.Context { return orm.WithUser(ctx, u.String()) }
+		somchai, malee, coupon := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+		as := func(u uuid.UUID) context.Context { return orm.WithUser(ctx, u.String()) }
 		one := uuidOrder{Customer: malee, Coupon: &coupon, Code: "A", CreatedBy: malee}
 		if err := orm.Insert(as(somchai), db, &one); err != nil {
 			t.Fatal(err)
@@ -125,11 +132,11 @@ func TestUUID(t *testing.T) {
 			t.Errorf("got %+v %v", got, err)
 		}
 		list, err := orm.Select[uuidOrderText](ctx, db, "SELECT * FROM orm_uuid_orders WHERE id IN (?) ORDER BY id",
-			[]orm.UUID{one.ID, many[0].ID, many[1].ID})
+			[]uuid.UUID{one.ID, many[0].ID, many[1].ID})
 		if err != nil || len(list) != 3 || list[0].ID != one.ID.String() || list[2].ID != many[1].ID.String() || list[0].Coupon == nil || list[1].Coupon != nil {
 			t.Errorf("got %+v %v", list, err)
 		}
-		if id, err := orm.Get[orm.UUID](ctx, db, "SELECT id FROM orm_uuid_orders WHERE order_code = ?", "B"); err != nil || id.String() != text.ID {
+		if id, err := orm.Get[uuid.UUID](ctx, db, "SELECT id FROM orm_uuid_orders WHERE order_code = ?", "B"); err != nil || id.String() != text.ID {
 			t.Error(id, text.ID, err)
 		}
 		if err := orm.Insert(as(somchai), db, &uuidOrder{Code: "E"}); err == nil {
@@ -182,5 +189,53 @@ func TestModelAndUser(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("update without a user", "somchai", "malee")
+	})
+}
+
+func TestStandardUUIDInRawSQL(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_uuid_raw")
+		typ := "CHAR(36)"
+		if d == orm.Postgres {
+			typ = "UUID"
+		}
+		mustExec(t, db, "CREATE TABLE orm_uuid_raw (id "+typ+" PRIMARY KEY, next "+typ+" NULL)")
+		a, b := uuid.NewV7(), uuid.NewV4()
+		var none *uuid.UUID
+		if _, err := db.Exec(ctx, "INSERT INTO orm_uuid_raw (id, next) VALUES (?, ?), (?, ?)", a, &b, b, none); err != nil {
+			t.Fatal(err)
+		}
+		type row struct {
+			ID   uuid.UUID
+			Next *uuid.UUID
+		}
+		got, err := orm.Get[row](ctx, db, "SELECT id, next FROM orm_uuid_raw WHERE id = @id", sql.Named("id", a))
+		if err != nil || got.ID != a || got.Next == nil || *got.Next != b {
+			t.Error(got, err)
+		}
+		if got, err := orm.Get[row](ctx, db, "SELECT id, next FROM orm_uuid_raw WHERE next IS NULL"); err != nil || got.ID != b || got.Next != nil {
+			t.Error(got, err)
+		}
+		if _, err := orm.Get[uuid.UUID](ctx, db, "SELECT next FROM orm_uuid_raw WHERE id = ?", b); err == nil {
+			t.Error("NULL was read into a UUID")
+		}
+		ids, err := orm.Select[uuid.UUID](ctx, db, "SELECT id FROM orm_uuid_raw WHERE id IN (?)", []uuid.UUID{a, b})
+		if err != nil || len(ids) != 2 {
+			t.Error(ids, err)
+		}
+		if d == orm.Postgres {
+			n, err := orm.Get[int](ctx, db, "SELECT COUNT(*) FROM orm_uuid_raw WHERE id = ANY(?)", orm.Array([]uuid.UUID{a, b}))
+			if err != nil || n != 2 {
+				t.Error(n, err)
+			}
+			if _, err := orm.Get[row](ctx, db, "SELECT id, next FROM orm_uuid_raw WHERE id = $1", a); err != nil {
+				t.Error(err)
+			}
+		}
+		if _, err := db.Exec(ctx, "INSERT INTO orm_uuid_raw (id) VALUES (?)", uuid.UUID{}); err == nil || !strings.Contains(err.Error(), "not set") {
+			t.Error(err)
+		}
 	})
 }

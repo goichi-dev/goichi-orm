@@ -1,6 +1,6 @@
 module github.com/goichi-dev/goichi-orm/itest
 
-go 1.25.0
+go 1.27.0
 
 replace github.com/goichi-dev/goichi-orm => ../
 
