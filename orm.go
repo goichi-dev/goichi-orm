@@ -166,7 +166,7 @@ func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, err
 	start := time.Now()
 	res, err := db.q.ExecContext(ctx, q, values...)
 	db.report(q, len(values), start, err)
-	return res, err
+	return res, dbErr(err)
 }
 
 func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, error) {
@@ -178,7 +178,7 @@ func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, err
 	start := time.Now()
 	rows, err := db.q.QueryContext(ctx, q, values...)
 	db.report(q, len(values), start, err)
-	return rows, err
+	return rows, dbErr(err)
 }
 
 func (db *DB) report(q string, n int, start time.Time, err error) {
@@ -224,7 +224,7 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 		return err
 	}
 	done = true
-	return sqlTx.Commit()
+	return dbErr(sqlTx.Commit())
 }
 
 func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {

@@ -40,6 +40,9 @@ version is bumped for breaking changes.
   `orm.JSON[T]` columns. `orm.Get` finding more than one row is `ErrManyRows`.
 - `orm:"version"`: `Update` and `Delete` of a row that changed since it was read
   are `ErrStale` instead of a lost update.
+- `orm.ErrDuplicate`, `orm.ErrForeignKey` and `orm.ErrRetry` on every database
+  without importing its driver, `orm.Constraint` for the index that refused a
+  row, and `DB.TxRetry` to run a transaction again after a deadlock.
 - `orm.OnRepeat` and `orm.WatchRepeats` report a statement run in a loop (N+1).
 - Go's own `uuid.UUID` (Go 1.27) on every driver: `UUID` on Postgres, `CHAR(36)`
   on MySQL and MariaDB. Insert gives an empty UUID primary key a version 7

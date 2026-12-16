@@ -81,7 +81,7 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 		defer rows.Close()
 		if !rows.Next() {
 			if err := rows.Err(); err != nil {
-				return err
+				return dbErr(err)
 			}
 			return errors.New("orm: insert returned no key")
 		}

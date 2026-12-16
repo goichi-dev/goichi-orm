@@ -1,0 +1,167 @@
+package orm
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	firstRetryWait = 5 * time.Millisecond
+	maxRetryWait   = time.Second
+)
+
+var (
+	// ErrDuplicate is a row refused because a primary key or unique index already
+	// has its value: a 409 in an API. Constraint says which one.
+	ErrDuplicate = errors.New("orm: duplicate key")
+	// ErrForeignKey is a row that points at one that does not exist, or a delete
+	// of one that others point at.
+	ErrForeignKey = errors.New("orm: foreign key")
+	// ErrRetry is a transaction the database ended to let another go on: a
+	// deadlock, a lock wait that took too long or a serialization failure. It can
+	// succeed when run again from its start; TxRetry does that.
+	ErrRetry = errors.New("orm: transaction must be run again")
+
+	stateErrors = map[string]error{
+		"23505": ErrDuplicate, "23503": ErrForeignKey, "23001": ErrForeignKey, "40001": ErrRetry, "40P01": ErrRetry, "55P03": ErrRetry,
+	}
+	numberErrors = map[uint64]error{
+		1062: ErrDuplicate, 1586: ErrDuplicate, 1216: ErrForeignKey, 1217: ErrForeignKey, 1451: ErrForeignKey, 1452: ErrForeignKey,
+		1205: ErrRetry, 1213: ErrRetry,
+	}
+)
+
+type dbError struct {
+	err  error
+	kind error
+}
+
+// Error is the driver's text, unchanged.
+func (e *dbError) Error() string { return e.err.Error() }
+
+// Unwrap gives both the driver's error and its kind to errors.Is and errors.As.
+func (e *dbError) Unwrap() []error { return []error{e.err, e.kind} }
+
+// dbErr marks an error from a driver with the kind it is. Drivers are known by
+// what their errors have, so none is imported: pgx and lib/pq an SQLState
+// method, go-sql-driver/mysql a Number field.
+func dbErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var known *dbError
+	if errors.As(err, &known) {
+		return err
+	}
+	if kind := errorKind(err); kind != nil {
+		return &dbError{err: err, kind: kind}
+	}
+	return err
+}
+
+func errorKind(err error) error {
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) {
+		return stateErrors[state.SQLState()]
+	}
+	if v, ok := driverError(err); ok {
+		if n, ok := ownField(v, "Number"); ok && n.CanUint() {
+			return numberErrors[n.Uint()]
+		}
+	}
+	return nil
+}
+
+// driverError finds the struct a driver's error is, in what err wraps.
+func driverError(err error) (reflect.Value, bool) {
+	for ; err != nil; err = errors.Unwrap(err) {
+		v := reflect.Indirect(reflect.ValueOf(err))
+		if v.Kind() == reflect.Struct && slices.Contains([]string{"MySQLError", "PgError", "Error"}, v.Type().Name()) {
+			return v, true
+		}
+		if many, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, e := range many.Unwrap() {
+				if v, ok := driverError(e); ok {
+					return v, true
+				}
+			}
+			return reflect.Value{}, false
+		}
+	}
+	return reflect.Value{}, false
+}
+
+// ownField leaves out fields of embedded structs, which may be nil.
+func ownField(v reflect.Value, name string) (reflect.Value, bool) {
+	f, ok := v.Type().FieldByName(name)
+	if !ok || len(f.Index) != 1 {
+		return reflect.Value{}, false
+	}
+	return v.Field(f.Index[0]), true
+}
+
+// Constraint returns the name of the index or constraint that refused a row
+// (ErrDuplicate, ErrForeignKey), or "" when the database did not say. On MySQL
+// and MariaDB the primary key is "PRIMARY".
+func Constraint(err error) string {
+	if !errors.Is(err, ErrDuplicate) && !errors.Is(err, ErrForeignKey) {
+		return ""
+	}
+	v, ok := driverError(err)
+	if !ok {
+		return ""
+	}
+	for _, field := range []string{"ConstraintName", "Constraint"} {
+		if f, ok := ownField(v, field); ok && f.Kind() == reflect.String {
+			return f.String()
+		}
+	}
+	text, ok := ownField(v, "Message")
+	if !ok || text.Kind() != reflect.String {
+		return ""
+	}
+	msg := text.String()
+	if i := strings.LastIndex(msg, " for key '"); i >= 0 {
+		name := strings.TrimSuffix(msg[i+len(" for key '"):], "'")
+		return name[strings.LastIndexByte(name, '.')+1:]
+	}
+	if _, after, ok := strings.Cut(msg, " CONSTRAINT `"); ok {
+		name, _, _ := strings.Cut(after, "`")
+		return name
+	}
+	return ""
+}
+
+// TxRetry is Tx run again, up to attempts times in all, when the database ended
+// it with ErrRetry, after a short wait that grows. fn starts over each time, so
+// it must not change anything outside the transaction, and it must return the
+// errors it gets. It is an error inside a transaction: the outermost one is what
+// has to start over.
+func (db *DB) TxRetry(ctx context.Context, attempts int, fn func(tx *DB) error) error {
+	if db.inTx {
+		return errors.New("orm: TxRetry inside a transaction; the whole transaction has to run again")
+	}
+	if attempts < 1 {
+		return errors.New("orm: TxRetry needs at least one attempt")
+	}
+	wait := firstRetryWait
+	for n := 1; ; n++ {
+		err := db.Tx(ctx, fn)
+		if n == attempts || !errors.Is(err, ErrRetry) {
+			return err
+		}
+		timer := time.NewTimer(wait/2 + rand.N(wait/2+1))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(ctx.Err(), err)
+		case <-timer.C:
+		}
+		wait = min(wait*2, maxRetryWait)
+	}
+}
