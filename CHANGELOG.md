@@ -39,7 +39,9 @@ version is bumped for breaking changes.
 - `orm.Find` by primary key, `orm.Each` to range over a large result, and
   `orm.JSON[T]` columns. `orm.Get` finding more than one row is `ErrManyRows`.
 - `orm:"version"`: `Update` and `Delete` of a row that changed since it was read
-  are `ErrStale` instead of a lost update.
+  are `ErrStale` instead of a lost update. Versions start at 1, so one the client
+  did not send is `ErrStale` as well.
+- `orm.EscapeLike` for text from a request in a `LIKE`.
 - `orm.Related` and `orm.RelatedOne` read the rows that belong to a list with one
   query and group them by key.
 - `orm.ErrDuplicate`, `orm.ErrForeignKey` and `orm.ErrRetry` on every database

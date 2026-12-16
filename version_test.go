@@ -116,6 +116,35 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+func TestVersionStartsAtOne(t *testing.T) {
+	ctx := context.Background()
+	q := &done{rows: 1}
+	db := New(q, MySQL)
+	unread := versioned{ID: 7, Name: "a"}
+	if n, err := Update(ctx, db, &unread, "name"); n != 0 || !errors.Is(err, ErrStale) || unread.V != 0 || q.query != "" {
+		t.Error(n, err, unread, q.query)
+	}
+	if n, err := Delete(ctx, db, &unread); n != 0 || !errors.Is(err, ErrStale) || q.query != "" {
+		t.Error(n, err, q.query)
+	}
+	one := versioned{ID: 7}
+	if err := Insert(ctx, db, &one); err != nil || one.V != 1 {
+		t.Error(err, one)
+	}
+	restored := versioned{ID: 7, V: 5}
+	if err := Insert(ctx, db, &restored); err != nil || restored.V != 5 {
+		t.Error(err, restored)
+	}
+	many := []versioned{{ID: 1}, {ID: 2}}
+	if err := InsertAll(ctx, db.With(noBegin{q}), many); err != nil || many[1].V != 1 {
+		t.Error(err, many)
+	}
+	up := versioned{ID: 7}
+	if err := Upsert(ctx, db, &up, OnConflict().DoUpdateAll()); err != nil || up.V != 1 {
+		t.Error(err, up)
+	}
+}
+
 func TestRepeats(t *testing.T) {
 	var got []Repeat
 	q := &done{rows: 1}

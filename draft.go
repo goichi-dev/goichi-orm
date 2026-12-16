@@ -265,7 +265,9 @@ func (dr *draft) addColumn(m *model, ci int) {
 		return
 	}
 	if !spec.nullable && spec.def == "" {
-		if !isUUID(m.typ.FieldByIndex(m.cols[ci].index).Type) {
+		if ci == m.version {
+			spec.def = "1"
+		} else if !isUUID(m.typ.FieldByIndex(m.cols[ci].index).Type) {
 			spec.def = dr.zeroDefault(spec.typ)
 		}
 		if spec.def == "" {

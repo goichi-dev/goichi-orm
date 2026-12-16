@@ -26,6 +26,8 @@ var (
 	conditionWords = []string{"WHERE", "AND", "OR", "NOT", "ON", "HAVING", "WHEN"}
 	clauseWords    = []string{"SELECT", "FROM", "WHERE", "SET", "VALUES", "LIMIT", "OFFSET", "RETURNING"}
 
+	likeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+
 	errFragment = errors.New("orm: a Filter or Sort stands for a ? or @name, not for $1 or an Array")
 )
 
@@ -48,7 +50,7 @@ func (f *fragment) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 //	var f orm.Filter
 //	f.Add("hosp = ?", hosp)
 //	if name != "" {
-//		f.Add("name LIKE ?", name+"%")
+//		f.Add("name LIKE ?", orm.EscapeLike(name)+"%")
 //	}
 //	orm.Select[Patient](ctx, db, "SELECT * FROM patients WHERE ?", f)
 //
@@ -69,6 +71,16 @@ type cond struct {
 func (f *Filter) Add(condition constSQL, args ...any) {
 	f.conds = append(slices.Clip(f.conds), cond{condition, slices.Clone(args)})
 }
+
+// EscapeLike makes text from a request match only itself in a LIKE: without it a
+// search for "%" finds every row, and "_" any character. Add the wildcards you
+// mean around it:
+//
+//	f.Add("name LIKE ?", "%"+orm.EscapeLike(name)+"%")
+//
+// It escapes with a backslash, the default on every database; MySQL in
+// NO_BACKSLASH_ESCAPES mode needs LIKE ? ESCAPE '\'.
+func EscapeLike(text string) string { return likeEscaper.Replace(text) }
 
 // Empty reports whether nothing was added.
 func (f Filter) Empty() bool { return len(f.conds) == 0 }

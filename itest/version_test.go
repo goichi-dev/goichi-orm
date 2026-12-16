@@ -11,6 +11,13 @@ import (
 	orm "github.com/goichi-dev/goichi-orm"
 )
 
+type stockBefore struct {
+	Code string `orm:"pk,size=20"`
+	Left int64
+}
+
+func (stockBefore) TableName() string { return "orm_stock" }
+
 type stock struct {
 	Code string `orm:"pk,size=20"`
 	Left int64
@@ -33,7 +40,7 @@ func TestVersionStopsLostUpdates(t *testing.T) {
 		a, _ := orm.Find[stock](ctx, db, "para")
 		b, _ := orm.Find[stock](ctx, db, "para")
 		a.Left--
-		if n, err := orm.Update(ctx, db, &a, "left"); err != nil || n != 1 || a.V != 1 {
+		if n, err := orm.Update(ctx, db, &a, "left"); err != nil || n != 1 || a.V != 2 {
 			t.Fatal(n, err, a)
 		}
 		b.Left--
@@ -74,7 +81,7 @@ func TestVersionStopsLostUpdates(t *testing.T) {
 		}
 		wg.Wait()
 		got, err := orm.Find[stock](ctx, db, "para")
-		if err != nil || got.Left != 59 || got.V != 42 {
+		if err != nil || got.Left != 59 || got.V != 43 {
 			t.Errorf("%+v %v (%d stale)", got, err, stale.Load())
 		}
 
@@ -88,8 +95,32 @@ func TestVersionStopsLostUpdates(t *testing.T) {
 		if _, err := orm.Update(ctx, db, &got, "left"); !errors.Is(err, orm.ErrStale) {
 			t.Error("Upsert and UpdateWhere did not change the version:", err)
 		}
-		if got, err := orm.Find[stock](ctx, db, "para"); err != nil || got.Left != 11 || got.V != 44 {
+		if got, err := orm.Find[stock](ctx, db, "para"); err != nil || got.Left != 11 || got.V != 45 {
 			t.Error(got, err)
+		}
+	})
+}
+
+func TestVersionAddedToRows(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_stock")
+		if err := orm.AutoMigrate(ctx, db, stockBefore{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Insert(ctx, db, &stockBefore{Code: "para", Left: 100}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.AutoMigrate(ctx, db, stock{}); err != nil {
+			t.Fatal(err)
+		}
+		s, err := orm.Find[stock](ctx, db, "para")
+		if err != nil || s.V != 1 {
+			t.Fatal(s, err)
+		}
+		if n, err := orm.Update(ctx, db, &s, "left"); n != 1 || err != nil {
+			t.Error(n, err)
 		}
 	})
 }

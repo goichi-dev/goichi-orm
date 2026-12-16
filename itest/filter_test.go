@@ -90,3 +90,26 @@ func TestFilterAndSort(t *testing.T) {
 		}
 	})
 }
+
+func TestEscapeLike(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		createPeople(t, db, "orm_like_people")
+		names := []string{`Anan`, `50% off`, `a_b`, `C:\temp`, `100`}
+		for i, name := range names {
+			mustExec(t, db, "INSERT INTO orm_like_people (id, name, hosp, created_at) VALUES (?, ?, ?, ?)", i+1, name, "10001", time.Now())
+		}
+		for _, tt := range []struct {
+			text string
+			want []int64
+		}{
+			{"%", []int64{2}}, {"_", []int64{3}}, {`\`, []int64{4}}, {"0% ", []int64{2}}, {"nan", []int64{1}}, {`\%`, []int64{}}, {"", []int64{1, 2, 3, 4, 5}},
+		} {
+			got, err := orm.Select[int64](ctx, db, "SELECT id FROM orm_like_people WHERE name LIKE ? ORDER BY id", "%"+orm.EscapeLike(tt.text)+"%")
+			if err != nil || !slices.Equal(got, tt.want) {
+				t.Errorf("%q: %v %v, want %v", tt.text, got, err, tt.want)
+			}
+		}
+	})
+}
