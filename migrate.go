@@ -614,7 +614,7 @@ func splitSQL(d Dialect, s string) ([]string, error) {
 	for i := 0; i < n; {
 		c := s[i]
 		if !pg && !content && hasWordPrefix(s[i:], "DELIMITER") {
-			end := skipLine(s, i)
+			end := skipLine(s, i, pg)
 			nd := strings.TrimSpace(s[i+len("DELIMITER") : end])
 			if nd == "" || strings.ContainsAny(nd, " \t'\"`") {
 				return nil, fmt.Errorf("DELIMITER needs one terminator without spaces or quotes, got %q", nd)
@@ -630,8 +630,7 @@ func splitSQL(d Dialect, s string) ([]string, error) {
 		}
 		switch {
 		case c == '\'':
-			escapes := !pg || (i > 0 && (s[i-1] == 'e' || s[i-1] == 'E') && (i < 2 || !isIdent(s[i-2])))
-			end, ok := skipQuoted(s, i, '\'', escapes)
+			end, ok := skipString(s, i, pg)
 			if !ok {
 				return nil, errors.New("unterminated string literal")
 			}
@@ -643,9 +642,9 @@ func splitSQL(d Dialect, s string) ([]string, error) {
 			}
 			i, content = end, true
 		case c == '-' && i+1 < n && s[i+1] == '-' && (pg || i+2 >= n || s[i+2] <= ' '):
-			i = skipLine(s, i)
+			i = skipLine(s, i, pg)
 		case c == '#' && !pg:
-			i = skipLine(s, i)
+			i = skipLine(s, i, pg)
 		case c == '/' && i+1 < n && s[i+1] == '*':
 			if !pg && i+2 < n && (s[i+2] == '!' || (s[i+2] == 'M' && i+3 < n && s[i+3] == '!')) {
 				content = true
@@ -689,9 +688,9 @@ func firstWord(d Dialect, s string) string {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
 			i++
 		case c == '-' && i+1 < len(s) && s[i+1] == '-':
-			i = skipLine(s, i)
+			i = skipLine(s, i, pg)
 		case c == '#' && !pg:
-			i = skipLine(s, i)
+			i = skipLine(s, i, pg)
 		case c == '/' && i+1 < len(s) && s[i+1] == '*':
 			i, _ = skipBlock(s, i, pg)
 		default:

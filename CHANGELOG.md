@@ -14,8 +14,8 @@ version is bumped for breaking changes.
 - Placeholders: `?` (numbered for Postgres), `$1` on Postgres, `@name` with
   `map[string]any` or `sql.Named`, `IN (?)` lists, `orm.Array`, `??` for a
   literal `?`. Strings, quoted names, comments and dollar quotes are skipped
-  by each dialect's rules; count and style mistakes are errors before
-  anything is sent.
+  by each dialect's rules; count and style mistakes, and a list where one
+  value belongs, are errors before anything is sent.
 - SQL text must be a constant everywhere it is taken (`Select`, `Get`, `Exec`,
   `Rows`, `UpdateWhere`, `DeleteWhere`, `Filter.Add`, `Sort`, `Index.Where`),
   so a query built from a request does not compile. `orm.Unsafe(text)` is the
