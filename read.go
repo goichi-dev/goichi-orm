@@ -120,7 +120,7 @@ func keyFits(f reflect.Type, v any) bool {
 	case f.Kind() == reflect.String:
 		return t.Kind() == reflect.String || isUUID(t)
 	}
-	return f != timeType && reflect.PointerTo(f).Implements(scannerType) && (t.Kind() == reflect.String || t.Implements(valuerType))
+	return reflect.PointerTo(f).Implements(scannerType) && (t.Kind() == reflect.String || t.Implements(valuerType))
 }
 
 func isInteger(k reflect.Kind) bool { return k >= reflect.Int && k <= reflect.Uint64 }

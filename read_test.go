@@ -76,6 +76,9 @@ func TestJSON(t *testing.T) {
 			t.Errorf("%v: %v %v", src, j, err)
 		}
 	}
+	if err := j.Scan(`{"pulse":300}`); !strings.Contains(err.Error(), "pulse") {
+		t.Error(err)
+	}
 	b, err := json.Marshal(struct{ V JSON[vitals] }{j})
 	if err != nil || string(b) != `{"V":{"pulse":60}}` {
 		t.Error(string(b), err)
