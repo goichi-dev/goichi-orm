@@ -5,11 +5,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
+	"uuid"
 )
 
 type uuidRow struct {
-	ID   UUID
+	ID   uuid.UUID
 	Name string
 }
 
@@ -23,59 +23,44 @@ type uuidText struct {
 func (uuidText) TableName() string { return "uuid_rows" }
 
 type uuidPart struct {
-	Hosp string `orm:"pk"`
-	ID   UUID   `orm:"pk"`
+	Hosp string    `orm:"pk"`
+	ID   uuid.UUID `orm:"pk"`
 }
 
 func (uuidPart) TableName() string { return "uuid_parts" }
 
-func TestUUID(t *testing.T) {
-	seen := map[UUID]bool{}
-	fractions := map[string]bool{}
-	var last UUID
-	for range 20000 {
-		before := time.Now().UnixMilli()
-		u := NewUUID()
-		after := time.Now().UnixMilli()
-		s := u.String()
-		ms := int64(u[0])<<40 | int64(u[1])<<32 | int64(u[2])<<24 | int64(u[3])<<16 | int64(u[4])<<8 | int64(u[5])
-		if len(s) != 36 || s[14] != '7' || !strings.ContainsRune("89ab", rune(s[19])) || ms < before || ms > after || seen[u] {
-			t.Fatalf("%s at %d..%d", s, before, after)
-		}
-		seen[u] = true
-		fractions[string(u[6:8])] = true
-		if back, err := ParseUUID(strings.ToUpper(s)); err != nil || back != u {
-			t.Fatal(back, err)
-		}
-		if string(last[:8]) > string(u[:8]) {
-			t.Fatalf("%s came before %s", last, u)
-		}
-		last = u
+func TestUUIDValues(t *testing.T) {
+	ctx := context.Background()
+	q := &captured{}
+	db := New(q, Postgres)
+	id := uuid.NewV7()
+	var none *uuid.UUID
+	args := []any{id, "x", &id, none, Array([]uuid.UUID{id})}
+	_, _ = db.Exec(ctx, "SELECT $1, $2, $3, $4, $5", args...)
+	want := []any{id.String(), "x", id.String(), nil, []string{id.String()}}
+	if !reflect.DeepEqual(q.args, want) {
+		t.Errorf("%#v", q.args)
 	}
-	if len(fractions) < 2 {
-		t.Error("UUIDs of one millisecond are not in order")
+	args = []any{id, &id}
+	_, _ = db.Exec(ctx, "SELECT $1, $2", args...)
+	if args[0] != id || args[1] != &id {
+		t.Error("the caller's values changed")
 	}
-	for _, in := range []string{"", "x", "0198c5a27b1e7c3d9f102a4b6c8d0e1f", "{0198c5a2-7b1e-7c3d-9f10-2a4b6c8d0e1f}", "0198c5a2-7b1e-7c3d-9f10-2a4b6c8d0e1g",
-		"0198c5a2-7b1e-7c3d-9f10-2a4b6c8d0e1", "0198c5a2_7b1e-7c3d-9f10-2a4b6c8d0e1f", "0198c5a2-7b1e-7c3d-9f1--2a4b6c8d0e1f"} {
-		if u, err := ParseUUID(in); err == nil {
-			t.Errorf("%q read as %s", in, u)
-		}
+	q.query = ""
+	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (?)", uuid.Nil()); err == nil || !strings.Contains(err.Error(), "value 1") || q.query != "" {
+		t.Error(q.query, err)
 	}
-	var u UUID
-	if b, err := u.MarshalText(); err != nil || string(b) != "" {
-		t.Error(string(b), err)
+	if _, err := Get[int](ctx, db, "SELECT 1 FROM t WHERE a = ? AND b = ?", 1, uuid.Nil()); err == nil || !strings.Contains(err.Error(), "value 2") || q.query != "" {
+		t.Error(q.query, err)
 	}
-	if _, err := u.Value(); err == nil {
-		t.Error("the zero UUID was written")
+	if _, err := Find[uuidRow](ctx, db, id.String()); err == nil || q.query != "" {
+		t.Error("a string was taken for a UUID key")
 	}
-	if err := u.UnmarshalText([]byte("nope")); err == nil || !u.IsZero() {
-		t.Error(u, err)
+	if _, _ = Find[uuidRow](ctx, db, id); q.query == "" || q.args[0] != id.String() {
+		t.Error(q.query, q.args)
 	}
-	if err := u.Scan(nil); err == nil {
-		t.Error("NULL was read")
-	}
-	if err := u.Scan([]byte(last.String())); err != nil || u != last || u.Compare(UUID{}) != 1 {
-		t.Error(u, err)
+	if _, _ = Find[uuidText](ctx, db, id); q.args[0] != id.String() {
+		t.Error(q.args)
 	}
 }
 
@@ -84,7 +69,7 @@ func TestInsertUUIDKey(t *testing.T) {
 	db := New(&captured{}, Postgres)
 	r := uuidRow{Name: "a"}
 	_ = Insert(ctx, db, &r)
-	if r.ID.IsZero() {
+	if r.ID == uuid.Nil() || r.ID.String()[14] != '7' {
 		t.Error("no key")
 	}
 	own := r.ID
@@ -93,7 +78,7 @@ func TestInsertUUIDKey(t *testing.T) {
 	}
 	rows := make([]uuidText, 3)
 	_ = InsertAll(ctx, db, rows)
-	if _, err := ParseUUID(rows[0].ID); err != nil || rows[0].ID == rows[1].ID {
+	if _, err := uuid.Parse(rows[0].ID); err != nil || rows[0].ID == rows[1].ID {
 		t.Error(rows, err)
 	}
 	if err := Insert(ctx, db, &uuidPart{Hosp: "10001"}); err == nil || !strings.Contains(err.Error(), "primary key id") {
@@ -103,7 +88,7 @@ func TestInsertUUIDKey(t *testing.T) {
 		t.Errorf("upsert without a key: %v", err)
 	}
 	for _, tt := range []struct{ typ, want string }{{"uuid", ""}, {"char(36)", ""}, {"text", ""}, {"bigint", "UUID"}, {"binary(16)", "UUID"}, {"bytea", "UUID"}} {
-		if got := fieldFits(reflect.TypeFor[*UUID](), tt.typ); (got == "") != (tt.want == "") {
+		if got := fieldFits(reflect.TypeFor[*uuid.UUID](), tt.typ); (got == "") != (tt.want == "") {
 			t.Errorf("%s: %q", tt.typ, got)
 		}
 	}

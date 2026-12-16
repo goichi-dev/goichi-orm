@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 )
 
 type captured struct {
@@ -145,15 +146,15 @@ func TestWithUser(t *testing.T) {
 
 func TestWithUserTypes(t *testing.T) {
 	type codeName string
-	id := NewUUID()
+	id := uuid.NewV7()
 	var (
 		text  string
 		named codeName
 		ptr   *codeName
 		num   int64
 		small *uint8
-		key   UUID
-		keyp  *UUID
+		key   uuid.UUID
+		keyp  *uuid.UUID
 		at    time.Time
 	)
 	set := func(dest any, user string) error { return setUser(reflect.ValueOf(dest).Elem(), user) }

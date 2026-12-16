@@ -150,6 +150,10 @@ func (db *DB) Rows(ctx context.Context, query constSQL, args ...any) (*sql.Rows,
 }
 
 func (db *DB) run(ctx context.Context, q string, values []any) (sql.Result, error) {
+	values, err := uuidValues(values)
+	if err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	res, err := db.q.ExecContext(ctx, q, values...)
 	db.report(q, len(values), start, err)
@@ -157,6 +161,10 @@ func (db *DB) run(ctx context.Context, q string, values []any) (sql.Result, erro
 }
 
 func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, error) {
+	values, err := uuidValues(values)
+	if err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	rows, err := db.q.QueryContext(ctx, q, values...)
 	db.report(q, len(values), start, err)
