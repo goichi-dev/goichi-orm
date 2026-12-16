@@ -40,7 +40,7 @@ type userKey struct{}
 // tagged type=uuid), which gets a new one of version 7; a zero column tagged
 // orm:"omitzero", which gets the column's default; and read-only columns. A zero CreatedAt or UpdatedAt
 // (time.Time) is set to now first, and CreatedBy and UpdatedBy to the user
-// given with WithUser.
+// given with WithUser. A zero version (orm:"version") is set to 1.
 func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -163,7 +163,7 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 // with WithUser. A zero key part is
 // an error. On MySQL a row whose values did not change counts as 0. With a
 // field tagged orm:"version" the row must still have v's version, or it is
-// ErrStale; the version goes up by one in the row and in v.
+// ErrStale, and so is a version of 0; it goes up by one in the row and in v.
 func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64, error) {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -218,7 +218,9 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 		m.nextVersion(d, &b, "")
 	}
 	m.whereKey(d, &b, rv, &values)
-	m.whereVersion(d, &b, rv, &values)
+	if err := m.whereVersion(d, &b, rv, &values); err != nil {
+		return 0, err
+	}
 	n, err := m.changed(db.run(ctx, b.String(), values))
 	if err == nil && m.version >= 0 {
 		bump(rv.FieldByIndex(m.cols[m.version].index))
@@ -333,7 +335,9 @@ func Delete[T any](ctx context.Context, db *DB, v *T) (int64, error) {
 	b.WriteString("DELETE FROM ")
 	b.WriteString(m.quoted.in(db.dialect))
 	m.whereKey(db.dialect, &b, rv, &values)
-	m.whereVersion(db.dialect, &b, rv, &values)
+	if err := m.whereVersion(db.dialect, &b, rv, &values); err != nil {
+		return 0, err
+	}
 	return m.changed(db.run(ctx, b.String(), values))
 }
 
@@ -442,6 +446,11 @@ func stampInsert(m *model, rv reflect.Value, at time.Time, user string, hasUser 
 			*f.Addr().Interface().(*time.Time) = at
 		}
 	}
+	if m.version >= 0 {
+		if f := rv.FieldByIndex(m.cols[m.version].index); f.IsZero() {
+			bump(f)
+		}
+	}
 	return nil
 }
 
@@ -548,16 +557,23 @@ func (m *model) nextVersion(d Dialect, b *strings.Builder, table string) {
 	b.WriteString(" + 1")
 }
 
-func (m *model) whereVersion(d Dialect, b *strings.Builder, rv reflect.Value, values *[]any) {
+// whereVersion refuses a zero version: versions start at 1, so zero is one the
+// client did not send, and must not match a row.
+func (m *model) whereVersion(d Dialect, b *strings.Builder, rv reflect.Value, values *[]any) error {
 	if m.version < 0 {
-		return
+		return nil
 	}
 	c := &m.cols[m.version]
-	*values = append(*values, rv.FieldByIndex(c.index).Interface())
+	f := rv.FieldByIndex(c.index)
+	if f.IsZero() {
+		return fmt.Errorf("%w: %s of %s is 0, which is not a version read from a row; they start at 1", ErrStale, c.name, m.typ)
+	}
+	*values = append(*values, f.Interface())
 	b.WriteString(" AND ")
 	b.WriteString(c.quoted.in(d))
 	b.WriteString(" = ")
 	writePlaceholder(d, b, len(*values))
+	return nil
 }
 
 func (m *model) changed(res sql.Result, err error) (int64, error) {

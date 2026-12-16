@@ -125,7 +125,7 @@ picks, without joining strings:
 var f orm.Filter
 f.Add("hosp = ?", hosp)
 if name != "" {
-	f.Add("name LIKE ?", name+"%")
+	f.Add("name LIKE ?", orm.EscapeLike(name)+"%")
 }
 patients, err := orm.Select[Patient](ctx, db,
 	"SELECT id, name, hosp, phone FROM patients WHERE ? ORDER BY ? LIMIT ?",
@@ -135,6 +135,8 @@ if errors.Is(err, orm.ErrSort) {
 }
 ```
 
+- `EscapeLike` makes the `%` and `_` a client types match only themselves.
+  Without it a search for `%` finds every row.
 - `Sort` reads `name`, `-created_at` (descending) or both with a comma. Only
   the listed columns are allowed, each once. Empty input sorts by the first
   one; `cmp.Or(input, "-created_at")` sets another default.
@@ -346,6 +348,9 @@ if errors.Is(err, orm.ErrStale) {
 
 - `Update` and `Delete` check the version. `Update` raises it in the row and in
   the struct; when its transaction is then rolled back, read the row again.
+- Versions start at 1. A client that forgot to send one leaves 0 in the struct,
+  which is `ErrStale` too. Adding the column by hand to a table with rows, give
+  it `DEFAULT 1`, as `Draft` does.
 - `UpdateWhere` and `Upsert` raise it without checking, so whoever read the row
   before them gets `ErrStale`. None of them can be told to write it.
 - Send the version to the client with the record and back with the change. One
