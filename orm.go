@@ -90,6 +90,8 @@ type DB struct {
 	cfg     *config
 	inTx    bool
 	depth   int
+	// ended is shared by a transaction and the savepoints in it.
+	ended *endedTx
 }
 
 // New returns a DB over q, usually a *sql.DB, for the dialect d.
@@ -105,7 +107,19 @@ func New(q Querier, d Dialect, opts ...Option) *DB {
 		o(cfg)
 	}
 	_, canBegin := q.(beginner)
-	return &DB{q: q, dialect: d, cfg: cfg, inTx: !canBegin}
+	return newDB(q, d, cfg, !canBegin)
+}
+
+func newDB(q Querier, d Dialect, cfg *config, inTx bool) *DB {
+	if !inTx {
+		return &DB{q: q, dialect: d, cfg: cfg}
+	}
+	t := &struct {
+		db    DB
+		ended endedTx
+	}{}
+	t.db = DB{q: q, dialect: d, cfg: cfg, inTx: true, ended: &t.ended}
+	return &t.db
 }
 
 // With returns a DB with the same dialect and options that runs on q instead,
@@ -116,7 +130,7 @@ func (db *DB) With(q Querier) *DB {
 		panic("orm: With needs a database")
 	}
 	_, canBegin := q.(beginner)
-	return &DB{q: q, dialect: db.dialect, cfg: db.cfg, inTx: !canBegin}
+	return newDB(q, db.dialect, db.cfg, !canBegin)
 }
 
 // Querier returns what db runs statements on, to hand to other code.
@@ -159,6 +173,9 @@ func (db *DB) run(ctx context.Context, q string, values []any) (sql.Result, erro
 // send runs a statement that OnRepeat does not count: one of a set that was
 // split, or a savepoint.
 func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, error) {
+	if err := db.endedErr(); err != nil {
+		return nil, err
+	}
 	values, err := uuidValues(values)
 	if err != nil {
 		return nil, err
@@ -166,10 +183,13 @@ func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, err
 	start := time.Now()
 	res, err := db.q.ExecContext(ctx, q, values...)
 	db.report(q, len(values), start, err)
-	return res, dbErr(err)
+	return res, db.failed(err)
 }
 
 func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, error) {
+	if err := db.endedErr(); err != nil {
+		return nil, err
+	}
 	db.countRepeat(ctx, q)
 	values, err := uuidValues(values)
 	if err != nil {
@@ -178,7 +198,7 @@ func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, err
 	start := time.Now()
 	rows, err := db.q.QueryContext(ctx, q, values...)
 	db.report(q, len(values), start, err)
-	return rows, dbErr(err)
+	return rows, db.failed(err)
 }
 
 func (db *DB) report(q string, n int, start time.Time, err error) {
@@ -190,7 +210,9 @@ func (db *DB) report(q string, n int, start time.Time, err error) {
 // Tx runs fn in a transaction: committed when fn returns nil, rolled back when
 // it returns an error or panics (the panic goes on after the rollback). Inside
 // a transaction, Tx uses a savepoint, so an inner failure undoes only its own
-// work.
+// work. After a deadlock on MySQL or MariaDB, which ends the whole transaction,
+// nothing more runs in it and Tx returns ErrRetry whatever fn returns, unless fn
+// returns an error itself.
 func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
 	return db.TxOptions(ctx, nil, fn)
 }
@@ -209,7 +231,7 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 	if err != nil {
 		return err
 	}
-	tx := &DB{q: sqlTx, dialect: db.dialect, cfg: db.cfg, inTx: true}
+	tx := newDB(sqlTx, db.dialect, db.cfg, true)
 	done := false
 	defer func() {
 		if !done {
@@ -223,6 +245,9 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 		}
 		return err
 	}
+	if err := tx.endedErr(); err != nil {
+		return err
+	}
 	done = true
 	return dbErr(sqlTx.Commit())
 }
@@ -232,7 +257,7 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	if _, err := db.send(ctx, "SAVEPOINT "+name, nil); err != nil {
 		return err
 	}
-	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1}
+	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1, ended: db.ended}
 	done := false
 	defer func() {
 		if !done {
@@ -241,12 +266,18 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	}()
 	if err := fn(inner); err != nil {
 		done = true
+		if db.endedErr() != nil {
+			return err
+		}
 		if _, rbErr := db.send(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name, nil); rbErr != nil {
 			return errors.Join(err, rbErr)
 		}
 		return err
 	}
 	done = true
+	if err := db.endedErr(); err != nil {
+		return err
+	}
 	if _, err := db.send(ctx, "RELEASE SAVEPOINT "+name, nil); err != nil {
 		_, rbErr := db.send(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name, nil)
 		return errors.Join(err, rbErr)

@@ -2,8 +2,10 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -80,5 +82,79 @@ func TestTxRetryRefuses(t *testing.T) {
 	never := func(*DB) error { t.Error("ran"); return nil }
 	if err := New(noBegin{&done{}}, MySQL).TxRetry(context.Background(), 3, never); err == nil {
 		t.Error("retried inside a transaction")
+	}
+}
+
+// failing answers the statements in order with errs, then without one.
+type failing struct {
+	Querier
+	errs []error
+	sent []string
+}
+
+func (f *failing) ExecContext(_ context.Context, q string, _ ...any) (sql.Result, error) {
+	f.sent = append(f.sent, q)
+	if n := len(f.sent); n <= len(f.errs) && f.errs[n-1] != nil {
+		return nil, f.errs[n-1]
+	}
+	return result(1), nil
+}
+
+func TestEndedTransaction(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		d    Dialect
+		err  error
+		ends bool
+	}{
+		{MySQL, &MySQLError{Number: 1213, Message: "Deadlock"}, true},
+		{MariaDB, &MySQLError{Number: 1020, Message: "changed"}, true},
+		{MySQL, &MySQLError{Number: 1205, Message: "Lock wait"}, false},
+		{MySQL, &MySQLError{Number: 3572, Message: "NOWAIT"}, false},
+		{MySQL, &MySQLError{Number: 1062, Message: "Duplicate"}, false},
+		{Postgres, &PgError{"40P01", "deadlock", ""}, false},
+	} {
+		q := &failing{errs: []error{nil, tt.err}}
+		tx := New(q, tt.d)
+		err := tx.Tx(ctx, func(tx *DB) error {
+			if _, err := tx.Exec(ctx, "UPDATE a"); !errors.Is(err, tt.err) {
+				t.Error(err)
+			}
+			_, err := tx.Exec(ctx, "UPDATE b")
+			if (err != nil) != tt.ends || tt.ends && !errors.Is(err, ErrRetry) {
+				t.Errorf("%v: the next statement: %v", tt.err, err)
+			}
+			if tt.ends {
+				if _, err := tx.Rows(ctx, "SELECT 1"); !errors.Is(err, ErrRetry) {
+					t.Error("a query ran:", err)
+				}
+			}
+			return nil
+		})
+		if (err != nil) != tt.ends || tt.ends && !errors.Is(err, ErrRetry) {
+			t.Errorf("%v: Tx: %v", tt.err, err)
+		}
+		if tt.ends && strings.Count(err.Error(), "rolled this transaction back") != 1 {
+			t.Error(err)
+		}
+		if want := map[bool]int{true: 2, false: 4}[tt.ends]; len(q.sent) != want {
+			t.Errorf("%v: sent %q", tt.err, q.sent)
+		}
+		if _, err := tx.Exec(ctx, "UPDATE c"); (err != nil) != tt.ends {
+			t.Errorf("%v: after the savepoint: %v", tt.err, err)
+		}
+
+		q = &failing{errs: []error{nil, tt.err}}
+		mine := errors.New("mine")
+		err = New(q, tt.d).Tx(ctx, func(tx *DB) error {
+			_, _ = tx.Exec(ctx, "UPDATE a")
+			return mine
+		})
+		if err != mine {
+			t.Errorf("%v: an error of fn became %v", tt.err, err)
+		}
+		if want := map[bool]int{true: 2, false: 3}[tt.ends]; len(q.sent) != want {
+			t.Errorf("%v: sent %q", tt.err, q.sent)
+		}
 	}
 }
