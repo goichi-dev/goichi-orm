@@ -140,9 +140,14 @@ func (db *DB) Querier() Querier { return db.q }
 func (db *DB) Dialect() Dialect { return db.dialect }
 
 // Exec runs a statement that returns no rows. The statement must be a
-// constant; see Unsafe for the rest.
+// constant; see Unsafe for the rest. BEGIN, COMMIT and ROLLBACK are errors, as
+// Tx does that, and so is a statement that commits by itself in a transaction on
+// MySQL or MariaDB, such as CREATE TABLE.
 func (db *DB) Exec(ctx context.Context, query constSQL, args ...any) (sql.Result, error) {
 	if err := checkFilters(string(query), args, true); err != nil {
+		return nil, err
+	}
+	if err := db.checkStatement(string(query)); err != nil {
 		return nil, err
 	}
 	q, values, err := bind(db.dialect, string(query), args)
