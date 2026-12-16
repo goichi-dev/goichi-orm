@@ -140,12 +140,17 @@ func (db *DB) Querier() Querier { return db.q }
 func (db *DB) Dialect() Dialect { return db.dialect }
 
 // Exec runs a statement that returns no rows. The statement must be a
-// constant; see Unsafe for the rest.
+// constant; see Unsafe for the rest. BEGIN, COMMIT and ROLLBACK are errors, as
+// Tx does that, and so is a statement that commits by itself in a transaction on
+// MySQL or MariaDB, such as CREATE TABLE.
 func (db *DB) Exec(ctx context.Context, query constSQL, args ...any) (sql.Result, error) {
 	if err := checkFilters(string(query), args, true); err != nil {
 		return nil, err
 	}
-	q, values, err := bind(db.dialect, string(query), args)
+	if err := db.checkStatement(string(query)); err != nil {
+		return nil, err
+	}
+	q, values, err := bindIn(db.dialect, string(query), args, db.inTx)
 	if err != nil {
 		return nil, err
 	}
@@ -153,12 +158,13 @@ func (db *DB) Exec(ctx context.Context, query constSQL, args ...any) (sql.Result
 }
 
 // Rows runs a query, a constant or Unsafe, and returns the rows to read one by
-// one. Close them.
+// one. Close them. A SELECT that locks rows, as FOR UPDATE does, is an error
+// outside a transaction.
 func (db *DB) Rows(ctx context.Context, query constSQL, args ...any) (*sql.Rows, error) {
 	if err := checkFilters(string(query), args, false); err != nil {
 		return nil, err
 	}
-	q, values, err := bind(db.dialect, string(query), args)
+	q, values, err := bindIn(db.dialect, string(query), args, db.inTx)
 	if err != nil {
 		return nil, err
 	}

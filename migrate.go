@@ -681,6 +681,13 @@ func hasWordPrefix(s, word string) bool {
 // firstWord returns the first keyword of a statement in upper case, after any
 // leading comments.
 func firstWord(d Dialect, s string) string {
+	word, _ := nextWord(d, s)
+	return strings.ToUpper(word)
+}
+
+// nextWord returns the word s starts with, after spaces and comments, and what
+// follows it.
+func nextWord(d Dialect, s string) (word, rest string) {
 	pg := d.kind == kindPostgres
 	i := 0
 	for i < len(s) {
@@ -698,8 +705,8 @@ func firstWord(d Dialect, s string) string {
 			for j < len(s) && (('a' <= s[j] && s[j] <= 'z') || ('A' <= s[j] && s[j] <= 'Z')) {
 				j++
 			}
-			return strings.ToUpper(s[i:j])
+			return s[i:j], s[j:]
 		}
 	}
-	return ""
+	return "", ""
 }

@@ -60,9 +60,18 @@ type dbIndex struct {
 // that differs, a database-numbered key without a default, a declared unique
 // key the table does not have, and on MySQL and MariaDB a unique key of the
 // table the struct does not declare, since there any unique key starts an
-// upsert's update.
+// upsert's update, and an sql_mode that is not strict.
 func Check(ctx context.Context, db *DB, models ...any) error {
 	var errs []error
+	if db.dialect.kind == kindMySQL && len(models) > 0 {
+		mode, err := Get[string](ctx, db, "SELECT @@SESSION.sql_mode")
+		if err != nil {
+			return fmt.Errorf("orm: sql_mode: %w", err)
+		}
+		if !strings.Contains(mode, "STRICT_TRANS_TABLES") && !strings.Contains(mode, "STRICT_ALL_TABLES") {
+			errs = append(errs, fmt.Errorf("orm: sql_mode of the connection is not strict, so %s cuts text that is too long and changes numbers that do not fit instead of refusing them; add STRICT_TRANS_TABLES to it, on the server or as sql_mode in the DSN", db.dialect))
+		}
+	}
 	for _, v := range models {
 		t := reflect.TypeOf(v)
 		for t != nil && t.Kind() == reflect.Pointer {
