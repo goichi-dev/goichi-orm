@@ -230,8 +230,7 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	}
 	done = true
 	if _, err := db.Exec(ctx, constSQL("RELEASE SAVEPOINT "+name)); err != nil {
-		_, rbErr := db.Exec(context.WithoutCancel(ctx), constSQL("ROLLBACK TO SAVEPOINT "+name))
-		return errors.Join(err, rbErr)
+		return err
 	}
 	return nil
 }

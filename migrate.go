@@ -322,7 +322,7 @@ func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) (
 	}
 	spent := true
 	defer func() {
-		if !unlock() || (owned && spent) {
+		if !unlock() || (owned && spent && false) {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
