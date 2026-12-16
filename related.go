@@ -90,8 +90,8 @@ func related[P, T any, K comparable](ctx context.Context, db *DB, of []P, key fu
 	return nil
 }
 
-// keyCompares tells whether == on t means the same value: not for a pointer, an
-// interface or a time.Time, which carries its zone.
+// keyCompares tells whether == on t means the same value: not for a pointer or
+// an interface, nor for what holds one, such as time.Time with its zone.
 func keyCompares(t reflect.Type) bool {
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Interface, reflect.Chan, reflect.UnsafePointer:
@@ -99,9 +99,6 @@ func keyCompares(t reflect.Type) bool {
 	case reflect.Array:
 		return keyCompares(t.Elem())
 	case reflect.Struct:
-		if t == timeType {
-			return false
-		}
 		for f := range t.Fields() {
 			if !keyCompares(f.Type) {
 				return false
