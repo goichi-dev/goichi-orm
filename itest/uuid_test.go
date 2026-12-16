@@ -234,6 +234,16 @@ func TestStandardUUIDInRawSQL(t *testing.T) {
 				t.Error(err)
 			}
 		}
+		c := uuid.NewV7()
+		if _, err := db.Exec(ctx, "INSERT INTO orm_uuid_raw (id, next) VALUES (?, ?)", sql.Null[uuid.UUID]{V: c, Valid: true}, sql.Null[uuid.UUID]{}); err != nil {
+			t.Error(err)
+		}
+		if n, err := orm.Get[sql.Null[uuid.UUID]](ctx, db, "SELECT next FROM orm_uuid_raw WHERE id = ?", c); err != nil || n.Valid {
+			t.Error(n, err)
+		}
+		if n, err := orm.Get[sql.Null[uuid.UUID]](ctx, db, "SELECT id FROM orm_uuid_raw WHERE id = ?", c); err != nil || n.V != c {
+			t.Error(n, err)
+		}
 		if _, err := db.Exec(ctx, "INSERT INTO orm_uuid_raw (id) VALUES (?)", uuid.UUID{}); err == nil || !strings.Contains(err.Error(), "not set") {
 			t.Error(err)
 		}

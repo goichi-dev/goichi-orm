@@ -1,8 +1,10 @@
 package orm
 
 import (
+	"database/sql"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"uuid"
 )
@@ -16,17 +18,23 @@ func uuidValues(values []any) ([]any, error) {
 	out, copied := values, false
 	for i, v := range values {
 		var text any
+		unset := false
 		switch u := v.(type) {
 		case uuid.UUID:
-			if u == uuid.Nil() {
-				return nil, fmt.Errorf("orm: value %d is a UUID that is not set; use *uuid.UUID for NULL", i+1)
-			}
+			unset = u == uuid.Nil()
 			text = u.String()
 		case *uuid.UUID:
 			if u != nil {
+				unset = *u == uuid.Nil()
 				text = u.String()
 			}
+		case sql.Null[uuid.UUID]:
+			if u.Valid {
+				unset = u.V == uuid.Nil()
+				text = u.V.String()
+			}
 		case []uuid.UUID:
+			unset = slices.Contains(u, uuid.Nil())
 			list := make([]string, len(u))
 			for j, item := range u {
 				list[j] = item.String()
@@ -34,6 +42,9 @@ func uuidValues(values []any) ([]any, error) {
 			text = list
 		default:
 			continue
+		}
+		if unset {
+			return nil, fmt.Errorf("orm: value %d is a UUID that is not set; NULL is a nil *uuid.UUID", i+1)
 		}
 		if !copied {
 			out, copied = append([]any(nil), values...), true

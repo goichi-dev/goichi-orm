@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"reflect"
 	"strings"
 	"testing"
@@ -50,6 +51,16 @@ func TestUUIDValues(t *testing.T) {
 	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (?)", uuid.Nil()); err == nil || !strings.Contains(err.Error(), "value 1") || q.query != "" {
 		t.Error(q.query, err)
 	}
+	var unset uuid.UUID
+	for _, v := range []any{&unset, sql.Null[uuid.UUID]{Valid: true}, Array([]uuid.UUID{id, unset}), []uuid.UUID{id, unset}} {
+		if _, err := db.Exec(ctx, "DELETE FROM t WHERE id IN (?)", v); err == nil || !strings.Contains(err.Error(), "not set") || q.query != "" {
+			t.Errorf("%T: %s %v", v, q.query, err)
+		}
+	}
+	if _, _ = db.Exec(ctx, "INSERT INTO t VALUES (?, ?)", sql.Null[uuid.UUID]{}, sql.Null[uuid.UUID]{V: id, Valid: true}); !reflect.DeepEqual(q.args, []any{nil, id.String()}) {
+		t.Errorf("%#v", q.args)
+	}
+	q.query = ""
 	if _, err := Get[int](ctx, db, "SELECT 1 FROM t WHERE a = ? AND b = ?", 1, uuid.Nil()); err == nil || !strings.Contains(err.Error(), "value 2") || q.query != "" {
 		t.Error(q.query, err)
 	}

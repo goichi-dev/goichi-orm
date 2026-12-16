@@ -691,7 +691,8 @@ serialization failure. It succeeds when run again from its start, which
 err := db.TxRetry(ctx, 3, func(tx *orm.DB) error { ... }) // up to 3 times
 ```
 
-`fn` starts over each time, so send the e-mail after `TxRetry`, not in it. The
+`fn` starts over each time, so read the rows it updates inside it, and send the
+e-mail after `TxRetry`. The
 driver's error is still there for `errors.As`, with its own text.
 
 ## With sqlx or your own transactions

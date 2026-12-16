@@ -32,7 +32,7 @@ var (
 	}
 	numberErrors = map[uint64]error{
 		1062: ErrDuplicate, 1586: ErrDuplicate, 1216: ErrForeignKey, 1217: ErrForeignKey, 1451: ErrForeignKey, 1452: ErrForeignKey,
-		1205: ErrRetry, 1213: ErrRetry,
+		1020: ErrRetry, 1205: ErrRetry, 1213: ErrRetry, 3572: ErrRetry,
 	}
 )
 
@@ -139,8 +139,8 @@ func Constraint(err error) string {
 
 // TxRetry is Tx run again, up to attempts times in all, when the database ended
 // it with ErrRetry, after a short wait that grows. fn starts over each time, so
-// it must not change anything outside the transaction, and it must return the
-// errors it gets. It is an error inside a transaction: the outermost one is what
+// it must not change anything outside the transaction, must read the rows it
+// updates itself, and must return the errors it gets. It is an error inside a transaction: the outermost one is what
 // has to start over.
 func (db *DB) TxRetry(ctx context.Context, attempts int, fn func(tx *DB) error) error {
 	if db.inTx {
