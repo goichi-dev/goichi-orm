@@ -48,7 +48,7 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	if err != nil {
 		return err
 	}
-	if err := stampInsert(m, rv, time.Now(), user, hasUser); err != nil {
+	if err := stampInsert(m, rv, now(), user, hasUser); err != nil {
 		return err
 	}
 	m.newKey(rv)
@@ -107,14 +107,14 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	now := time.Now()
+	at := now()
 	user, hasUser, err := m.userOf(ctx)
 	if err != nil {
 		return err
 	}
 	for i := range rows {
 		rv := reflect.ValueOf(&rows[i]).Elem()
-		if err := stampInsert(m, rv, now, user, hasUser); err != nil {
+		if err := stampInsert(m, rv, at, user, hasUser); err != nil {
 			return err
 		}
 		m.newKey(rv)
@@ -184,7 +184,7 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 		}
 	}
 	if m.updated >= 0 {
-		*rv.FieldByIndex(m.cols[m.updated].index).Addr().Interface().(*time.Time) = time.Now()
+		*rv.FieldByIndex(m.cols[m.updated].index).Addr().Interface().(*time.Time) = now()
 	}
 	d := db.dialect
 	var b strings.Builder
@@ -210,8 +210,10 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 }
 
 // UpdateWhere sets columns of T's table on the rows matching where and
-// returns the number changed. Column names are checked against T, so they
-// can come from a request; values are always parameters. where is a constant
+// returns the number changed. A column T does not have, a read-only one and the
+// primary key are errors. Do not fill set with whatever names a request holds:
+// they would be safe as SQL, but the client would choose which columns to
+// change. Values are always parameters. where is a constant
 // (see Unsafe), uses ? placeholders and cannot be empty. UpdatedAt is set to
 // now unless set lists it, and UpdatedBy as in Update.
 func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where constSQL, args ...any) (int64, error) {
@@ -232,8 +234,11 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 		if err != nil {
 			return 0, err
 		}
-		if m.cols[ci].readOnly {
-			return 0, fmt.Errorf("orm: column %s is read-only", m.cols[ci].name)
+		switch c := m.cols[ci]; {
+		case c.pk:
+			return 0, fmt.Errorf("orm: UpdateWhere cannot change primary key %s", c.name)
+		case c.readOnly:
+			return 0, fmt.Errorf("orm: column %s is read-only", c.name)
 		}
 		if _, dup := vals[ci]; dup {
 			return 0, fmt.Errorf("orm: column %s given twice", m.cols[ci].name)
@@ -243,7 +248,7 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 	}
 	if _, listed := vals[m.updated]; m.updated >= 0 && !listed {
 		idx = append(idx, m.updated)
-		vals[m.updated] = time.Now()
+		vals[m.updated] = now()
 	}
 	user, hasUser, err := m.userOf(ctx)
 	if err != nil {
@@ -399,7 +404,7 @@ func (m *model) newKey(rv reflect.Value) {
 	}
 }
 
-func stampInsert(m *model, rv reflect.Value, now time.Time, user string, hasUser bool) error {
+func stampInsert(m *model, rv reflect.Value, at time.Time, user string, hasUser bool) error {
 	for _, ci := range []int{m.createdBy, m.updatedBy} {
 		if ci >= 0 && hasUser {
 			if err := setUser(rv.FieldByIndex(m.cols[ci].index), user); err != nil {
@@ -412,7 +417,7 @@ func stampInsert(m *model, rv reflect.Value, now time.Time, user string, hasUser
 			continue
 		}
 		if f := rv.FieldByIndex(m.cols[ci].index); f.IsZero() {
-			*f.Addr().Interface().(*time.Time) = now
+			*f.Addr().Interface().(*time.Time) = at
 		}
 	}
 	return nil
@@ -504,6 +509,9 @@ func (m *model) whereKey(d Dialect, b *strings.Builder, rv reflect.Value, values
 		writePlaceholder(d, b, len(*values))
 	}
 }
+
+// now is cut to what the databases keep, so a stamped struct equals its row.
+func now() time.Time { return time.Now().Truncate(time.Microsecond) }
 
 func writePlaceholder(d Dialect, b *strings.Builder, n int) {
 	if d.kind != kindPostgres {

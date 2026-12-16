@@ -183,6 +183,10 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 	}
 }
 
+// errHidden is for an orm tag on a field reflection cannot set, which would
+// otherwise do nothing.
+var errHidden = errors.New("has an orm tag but is not exported")
+
 // splitTag splits at commas outside parentheses and quotes, so numeric(10,2)
 // and 'a,b' stay whole.
 func splitTag(s string) ([]string, error) {

@@ -251,6 +251,9 @@ func migrationDirectives(text string) (noTx bool, err error) {
 // fails it stays dirty, the error says which statement, and Migrate refuses
 // to run again until the row is fixed by hand: finish the work and set dirty
 // to false, or undo it and delete the row.
+//
+// All files of one call run on one connection, so a SET in one lasts for the
+// files after it; on a *sql.DB that connection is closed afterwards.
 func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]Migration, error) {
 	cfg, err := migrateOptions(opts)
 	if err != nil {
@@ -261,32 +264,34 @@ func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]
 		return nil, err
 	}
 	var done []Migration
-	err = db.locked(ctx, "Migrate", cfg.table, func(cdb *DB) error {
+	err = db.locked(ctx, "Migrate", cfg.table, func(cdb *DB) (bool, error) {
 		if err := cdb.createMigrationsTable(ctx, cfg.table); err != nil {
-			return err
+			return false, err
 		}
 		rows, err := Select[appliedRow](ctx, cdb, constSQL(cdb.appliedQuery(cfg.table)))
 		if err != nil {
-			return err
+			return false, err
 		}
 		pending, err := pendingMigrations(db.dialect, files, rows, cfg)
 		if err != nil {
-			return err
+			return false, err
 		}
 		for _, p := range pending {
 			if err := cdb.applyMigration(ctx, cfg.table, p); err != nil {
-				return err
+				return true, err
 			}
 			done = append(done, p.Migration)
 		}
-		return nil
+		return len(pending) > 0, nil
 	})
 	return done, err
 }
 
 // locked runs fn on one connection of db while holding the migration lock
-// named after table.
-func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) error) error {
+// named after table. When fn reports that it ran SQL of the user's, the
+// connection is closed and not given back to the pool: a SET in a migration,
+// such as FOREIGN_KEY_CHECKS=0 of a dump, must not reach the app's queries.
+func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) (spent bool, err error)) error {
 	if db.inTx {
 		return fmt.Errorf("orm: %s needs a database, not a transaction", what)
 	}
@@ -315,12 +320,14 @@ func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) e
 		}
 		return err
 	}
+	spent := true
 	defer func() {
-		if !unlock() {
+		if !unlock() || (owned && spent) {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
-	return fn(cdb)
+	spent, err = fn(cdb)
+	return err
 }
 
 // MigrationStatus lists every migration in fsys and every one the database

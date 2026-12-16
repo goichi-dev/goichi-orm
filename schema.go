@@ -101,7 +101,7 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		err     error
 	)
 	if db.dialect.kind == kindPostgres {
-		cols, pk, err = pgCatalog(ctx, db, m.table)
+		cols, pk, err = pgCatalog(ctx, db, m.quoted.ansi)
 	} else {
 		cols, pk, indexes, err = mysqlCatalog(ctx, db, schema, table)
 	}
@@ -264,7 +264,7 @@ func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []problem, 
 			return nil, fmt.Errorf("checking unique key %s: %w", u.name, err)
 		}
 		have, lerr := Select[string](ctx, db, `SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i
-			WHERE i.indrelid = to_regclass(?) AND i.indisunique AND NOT i.indisprimary ORDER BY 1`, m.table)
+			WHERE i.indrelid = to_regclass(?) AND i.indisunique AND NOT i.indisprimary ORDER BY 1`, m.quoted.ansi)
 		if lerr != nil {
 			return nil, lerr
 		}

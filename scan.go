@@ -34,7 +34,8 @@ type fieldRef struct {
 // Select runs a query and returns every row as a T: a struct (columns go to
 // fields by the name in their `orm` or `db` tag, then `gorm:"column:..."`, then
 // the field name in snake_case), a pointer to one, or a single-column value such as int64,
-// string or time.Time. A column that has no field is an error, not dropped.
+// string or time.Time. A column that has no field is an error, not dropped, and so
+// is one returned twice, as SELECT * of a JOIN does with id.
 // No rows is an empty slice, not an error. The query must be a constant, so
 // text from a request does not compile; see Unsafe for queries made at run
 // time.
@@ -113,9 +114,14 @@ func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 		ref, ok := plan.fields[strings.ToLower(col)]
 		switch {
 		case !ok:
-			return nil, fmt.Errorf("orm: column %q has no field in %s; add one or a db:%q tag", col, plan.typ, col)
+			return nil, fmt.Errorf("orm: column %q has no field in %s; add one, or name one with orm:%q", col, plan.typ, col)
 		case ref.ambiguous:
 			return nil, fmt.Errorf("orm: column %q matches more than one field in %s", col, plan.typ)
+		}
+		for j := range i {
+			if len(s.index[j]) == len(ref.index) && &s.index[j][0] == &ref.index[0] {
+				return nil, fmt.Errorf("orm: the query returns column %q twice, and %s has one field for it; list the columns, or name one with AS", col, plan.typ)
+			}
 		}
 		s.index[i] = ref.index
 	}
@@ -177,6 +183,9 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 			}
 		}
 		if !f.IsExported() {
+			if _, ok := f.Tag.Lookup("orm"); ok {
+				return fmt.Errorf("orm: %s.%s: %w", t, f.Name, errHidden)
+			}
 			continue
 		}
 		if err != nil {

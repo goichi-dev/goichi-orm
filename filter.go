@@ -16,10 +16,15 @@ const (
 	posGroup
 )
 
+const maxLookBack = 4096
+
 var (
 	// ErrSort is returned when the input given to Sort names a column that is
 	// not in its list, or the same one twice. It is the client's mistake: 400.
 	ErrSort = errors.New("orm: cannot sort by this")
+
+	conditionWords = []string{"WHERE", "AND", "OR", "NOT", "ON", "HAVING", "WHEN"}
+	clauseWords    = []string{"SELECT", "FROM", "WHERE", "SET", "VALUES", "LIMIT", "OFFSET", "RETURNING"}
 
 	errFragment = errors.New("orm: a Filter or Sort stands for a ? or @name, not for $1 or an Array")
 )
@@ -59,9 +64,10 @@ type cond struct {
 // Add appends a condition; a row must meet all of them. It uses ?
 // placeholders as queries do, lists included, and may hold an OR: each
 // condition gets its own parentheses. The text must be a constant, so text
-// from a request does not compile; values go in args.
+// from a request does not compile; values go in args. A Filter can be copied
+// and each copy added to without changing the others.
 func (f *Filter) Add(condition constSQL, args ...any) {
-	f.conds = append(f.conds, cond{condition, slices.Clone(args)})
+	f.conds = append(slices.Clip(f.conds), cond{condition, slices.Clone(args)})
 }
 
 // Empty reports whether nothing was added.
@@ -184,24 +190,73 @@ func joinColumns(columns []constSQL) string {
 // position says what the text before a placeholder makes of it, so a Filter
 // or Sort in the wrong place, or a plain value after ORDER BY, is an error
 // and not a query that quietly does something else.
-func position(before string) byte {
-	before = strings.TrimRight(before, " \t\r\n")
-	if strings.HasSuffix(before, ",") {
-		return posComma
-	}
+func position(before, after string) byte {
+	before = strings.TrimRight(before, asciiSpace)
+	pos := byte(posValue)
 	last, rest := lastWord(before)
-	switch last {
-	case "WHERE", "AND", "OR", "NOT", "ON", "HAVING", "WHEN":
-		return posCondition
-	case "BY":
-		switch prev, _ := lastWord(strings.TrimRight(rest, " \t\r\n")); prev {
-		case "ORDER":
-			return posOrder
-		case "GROUP":
-			return posGroup
+	switch {
+	case strings.HasSuffix(before, ","):
+		pos = clauseOf(before[:len(before)-1])
+	case last == "BY":
+		pos = sortClause(rest)
+	case slices.Contains(conditionWords, last):
+		pos = posCondition
+	}
+	if pos == posOrder || pos == posGroup {
+		after = strings.TrimLeft(after, asciiSpace)
+		if after != "" && strings.IndexByte("<>=+-*/|&~!%^@#", after[0]) >= 0 && !strings.HasPrefix(after, "--") && !strings.HasPrefix(after, "/*") {
+			return posValue
 		}
 	}
+	return pos
+}
+
+func sortClause(before string) byte {
+	switch prev, _ := lastWord(strings.TrimRight(before, asciiSpace)); prev {
+	case "ORDER":
+		return posOrder
+	case "GROUP":
+		return posGroup
+	}
 	return posValue
+}
+
+// clauseOf says whether the list that list ends in belongs to ORDER BY or
+// GROUP BY. It looks back over maxLookBack bytes at most; posComma is a list of
+// anything else.
+func clauseOf(list string) byte {
+	depth := 0
+	for i := len(list); i > max(0, len(list)-maxLookBack); {
+		switch c := list[i-1]; {
+		case c == '\'' || c == '"' || c == '`':
+			i = strings.LastIndexByte(list[:i-1], c)
+		case c == ')':
+			depth++
+			i--
+		case c == '(' && depth == 0:
+			return posComma
+		case c == '(':
+			depth--
+			i--
+		case isIdent(c):
+			word, rest := lastWord(list[:i])
+			i = len(rest)
+			if depth > 0 {
+				continue
+			}
+			if word == "BY" {
+				if pos := sortClause(rest); pos != posValue {
+					return pos
+				}
+			}
+			if slices.Contains(clauseWords, word) {
+				return posComma
+			}
+		default:
+			i--
+		}
+	}
+	return posComma
 }
 
 func lastWord(s string) (word, rest string) {
@@ -283,7 +338,8 @@ func emptyFilter(v any) bool {
 
 func changesRows(query string) bool {
 	for word := range strings.FieldsFuncSeq(query, func(r rune) bool { return r > 127 || !isIdent(byte(r)) }) {
-		if strings.EqualFold(word, "delete") || strings.EqualFold(word, "update") {
+		switch strings.ToLower(word) {
+		case "delete", "update", "insert", "merge":
 			return true
 		}
 	}
