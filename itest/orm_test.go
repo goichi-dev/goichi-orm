@@ -139,7 +139,10 @@ func TestSelectAndGet(t *testing.T) {
 		if _, err := orm.Select[person](ctx, db, "SELECT id, name AS nickname FROM orm_people"); err == nil || !strings.Contains(err.Error(), `"nickname"`) {
 			t.Fatalf("unknown column: %v", err)
 		}
-		if _, err := orm.Get[string](ctx, db, "SELECT name FROM orm_people WHERE email IS NULL ORDER BY id"); err != nil {
+		if _, err := orm.Get[string](ctx, db, "SELECT name FROM orm_people WHERE email IS NULL ORDER BY id"); !errors.Is(err, orm.ErrManyRows) {
+			t.Fatal(err)
+		}
+		if _, err := orm.Get[string](ctx, db, "SELECT name FROM orm_people WHERE email IS NULL ORDER BY id LIMIT 1"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := orm.Get[string](ctx, db, "SELECT email FROM orm_people WHERE id = 2"); err == nil {
