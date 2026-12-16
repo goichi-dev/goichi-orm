@@ -71,7 +71,9 @@ type Query struct {
 type Option func(*config)
 
 type config struct {
-	onQuery func(Query)
+	onQuery     func(Query)
+	onRepeat    func(Repeat)
+	repeatLimit int
 }
 
 // OnQuery calls fn after every statement, for logs and metrics. fn runs on the
@@ -150,6 +152,13 @@ func (db *DB) Rows(ctx context.Context, query constSQL, args ...any) (*sql.Rows,
 }
 
 func (db *DB) run(ctx context.Context, q string, values []any) (sql.Result, error) {
+	db.countRepeat(ctx, q)
+	return db.send(ctx, q, values)
+}
+
+// send runs a statement that OnRepeat does not count: one of a set that was
+// split, or a savepoint.
+func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, error) {
 	values, err := uuidValues(values)
 	if err != nil {
 		return nil, err
@@ -161,6 +170,7 @@ func (db *DB) run(ctx context.Context, q string, values []any) (sql.Result, erro
 }
 
 func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, error) {
+	db.countRepeat(ctx, q)
 	values, err := uuidValues(values)
 	if err != nil {
 		return nil, err
@@ -219,7 +229,7 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 
 func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	name := fmt.Sprintf("goichi_orm_%d", db.depth+1)
-	if _, err := db.Exec(ctx, constSQL("SAVEPOINT "+name)); err != nil {
+	if _, err := db.send(ctx, "SAVEPOINT "+name, nil); err != nil {
 		return err
 	}
 	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1}
@@ -231,14 +241,14 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	}()
 	if err := fn(inner); err != nil {
 		done = true
-		if _, rbErr := db.Exec(context.WithoutCancel(ctx), constSQL("ROLLBACK TO SAVEPOINT "+name)); rbErr != nil {
+		if _, rbErr := db.send(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name, nil); rbErr != nil {
 			return errors.Join(err, rbErr)
 		}
 		return err
 	}
 	done = true
-	if _, err := db.Exec(ctx, constSQL("RELEASE SAVEPOINT "+name)); err != nil {
-		_, rbErr := db.Exec(context.WithoutCancel(ctx), constSQL("ROLLBACK TO SAVEPOINT "+name))
+	if _, err := db.send(ctx, "RELEASE SAVEPOINT "+name, nil); err != nil {
+		_, rbErr := db.send(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name, nil)
 		return errors.Join(err, rbErr)
 	}
 	return nil

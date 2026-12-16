@@ -48,7 +48,7 @@ func (c *Conflict) DoUpdate(columns ...string) *Conflict {
 
 // DoUpdateAll writes every column of the new row over the existing one,
 // except the key, the conflict columns, CreatedAt, CreatedBy and read-only
-// columns.
+// columns. A version goes up by one; an upsert does not check it.
 func (c *Conflict) DoUpdateAll() *Conflict {
 	n := *c
 	n.all = true
@@ -127,6 +127,10 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 	suffix := m.conflictSQL(db.dialect, target, set)
 	perStatement := max(1, maxParams/max(1, len(m.writes)))
 	write := func(db *DB) error {
+		send := db.run
+		if len(rows) > perStatement {
+			send = db.send
+		}
 		for start := 0; start < len(rows); start += perStatement {
 			chunk := rows[start:min(start+perStatement, len(rows))]
 			var b strings.Builder
@@ -139,7 +143,7 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 				writeRow(db.dialect, &b, m, rv, &values)
 			}
 			b.WriteString(suffix)
-			if _, err := db.run(ctx, b.String(), values); err != nil {
+			if _, err := send(ctx, b.String(), values); err != nil {
 				return err
 			}
 		}
@@ -294,7 +298,7 @@ func (m *model) conflictSet(c *Conflict, target *uniqueKey) ([]int, error) {
 	seen := map[int]bool{}
 	if c.all {
 		for i, col := range m.cols {
-			if !col.pk && !col.readOnly && !inTarget[i] && i != m.created && i != m.createdBy {
+			if !col.pk && !col.readOnly && !inTarget[i] && i != m.created && i != m.createdBy && i != m.version {
 				seen[i] = true
 				set = append(set, i)
 			}
@@ -308,6 +312,8 @@ func (m *model) conflictSet(c *Conflict, target *uniqueKey) ([]int, error) {
 		switch col := m.cols[ci]; {
 		case col.pk:
 			return nil, fmt.Errorf("orm: Upsert cannot change primary key %s", col.name)
+		case ci == m.version:
+			return nil, fmt.Errorf("orm: %s is the version, which goes up by itself", col.name)
 		case col.readOnly:
 			return nil, fmt.Errorf("orm: column %s is read-only", col.name)
 		case seen[ci]:
@@ -356,6 +362,10 @@ func (m *model) conflictSQL(d Dialect, target *uniqueKey, set []int) string {
 			col := m.cols[ci].quoted.in(d)
 			b.WriteString(col + " = EXCLUDED." + col)
 		}
+		if m.version >= 0 {
+			b.WriteString(", ")
+			m.nextVersion(d, &b, m.quoted.in(d))
+		}
 		return b.String()
 	}
 	if !d.maria && len(set) > 0 {
@@ -377,6 +387,10 @@ func (m *model) conflictSQL(d Dialect, target *uniqueKey, set []int) string {
 		} else {
 			b.WriteString(col + " = goichi_new." + col)
 		}
+	}
+	if m.version >= 0 {
+		b.WriteString(", ")
+		m.nextVersion(d, &b, m.quoted.in(d))
 	}
 	return b.String()
 }

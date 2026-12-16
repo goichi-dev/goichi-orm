@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -25,6 +26,10 @@ var (
 	ErrNoCondition = errors.New("orm: no condition; write one, such as \"1 = 1\" to mean every row")
 	// ErrNoColumns is returned by Update without a column list.
 	ErrNoColumns = errors.New("orm: Update needs the columns to write, or orm.All")
+	// ErrStale is returned by Update and Delete of a struct with a field tagged
+	// orm:"version" when the row was changed or deleted since it was read. Read
+	// it again and decide: a 409 in an API.
+	ErrStale = errors.New("orm: the row was changed or deleted since it was read")
 )
 
 type userKey struct{}
@@ -125,6 +130,10 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 	}
 	perStatement := max(1, maxParams/max(1, len(m.writes)))
 	write := func(db *DB) error {
+		send := db.run
+		if len(rows) > perStatement {
+			send = db.send
+		}
 		for start := 0; start < len(rows); start += perStatement {
 			chunk := rows[start:min(start+perStatement, len(rows))]
 			var b strings.Builder
@@ -136,7 +145,7 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 				}
 				writeRow(db.dialect, &b, m, reflect.ValueOf(&chunk[i]).Elem(), &values)
 			}
-			if _, err := db.run(ctx, b.String(), values); err != nil {
+			if _, err := send(ctx, b.String(), values); err != nil {
 				return err
 			}
 		}
@@ -152,7 +161,9 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 // returns the number of rows changed. List columns by name, or pass orm.All;
 // UpdatedAt (time.Time) is set to now and written as well, and UpdatedBy
 // with WithUser. A zero key part is
-// an error. On MySQL a row whose values did not change counts as 0.
+// an error. On MySQL a row whose values did not change counts as 0. With a
+// field tagged orm:"version" the row must still have v's version, or it is
+// ErrStale; the version goes up by one in the row and in v.
 func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64, error) {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -202,12 +213,17 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 		b.WriteString(" = ")
 		writePlaceholder(d, &b, len(values))
 	}
-	m.whereKey(d, &b, rv, &values)
-	res, err := db.run(ctx, b.String(), values)
-	if err != nil {
-		return 0, err
+	if m.version >= 0 {
+		b.WriteString(", ")
+		m.nextVersion(d, &b, "")
 	}
-	return res.RowsAffected()
+	m.whereKey(d, &b, rv, &values)
+	m.whereVersion(d, &b, rv, &values)
+	n, err := m.changed(db.run(ctx, b.String(), values))
+	if err == nil && m.version >= 0 {
+		bump(rv.FieldByIndex(m.cols[m.version].index))
+	}
+	return n, err
 }
 
 // UpdateWhere sets columns of T's table on the rows matching where and
@@ -216,7 +232,8 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 // they would be safe as SQL, but the client would choose which columns to
 // change. Values are always parameters. where is a constant
 // (see Unsafe), uses ? placeholders and cannot be empty. UpdatedAt is set to
-// now unless set lists it, and UpdatedBy as in Update.
+// now unless set lists it, and UpdatedBy as in Update. A version goes up by one
+// and cannot be set; add "version = ?" to where to check it.
 func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where constSQL, args ...any) (int64, error) {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -238,6 +255,8 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 		switch c := m.cols[ci]; {
 		case c.pk:
 			return 0, fmt.Errorf("orm: UpdateWhere cannot change primary key %s", c.name)
+		case ci == m.version:
+			return 0, fmt.Errorf("orm: %s is the version, which goes up by itself", c.name)
 		case c.readOnly:
 			return 0, fmt.Errorf("orm: column %s is read-only", c.name)
 		}
@@ -280,6 +299,10 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 		b.WriteString(" = ?")
 		all = append(all, Array(vals[ci]))
 	}
+	if m.version >= 0 {
+		b.WriteString(", ")
+		m.nextVersion(d, &b, "")
+	}
 	b.WriteString(" WHERE ")
 	b.WriteString(string(where))
 	all = append(all, args...)
@@ -291,7 +314,8 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 }
 
 // Delete removes v's row, found by primary key, and returns the number of
-// rows removed. A zero key part is an error.
+// rows removed. A zero key part is an error. With a field tagged orm:"version"
+// the row must still have v's version, or it is ErrStale.
 func Delete[T any](ctx context.Context, db *DB, v *T) (int64, error) {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -309,11 +333,8 @@ func Delete[T any](ctx context.Context, db *DB, v *T) (int64, error) {
 	b.WriteString("DELETE FROM ")
 	b.WriteString(m.quoted.in(db.dialect))
 	m.whereKey(db.dialect, &b, rv, &values)
-	res, err := db.run(ctx, b.String(), values)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	m.whereVersion(db.dialect, &b, rv, &values)
+	return m.changed(db.run(ctx, b.String(), values))
 }
 
 // DeleteWhere removes the rows of T's table matching where and returns the
@@ -441,7 +462,7 @@ func (m *model) updateColumns(columns []string) ([]int, error) {
 	for _, name := range columns {
 		if name == All {
 			for i, c := range m.cols {
-				if !c.pk && !c.readOnly && i != m.created && i != m.createdBy && !slices.Contains(set, i) {
+				if !c.pk && !c.readOnly && i != m.created && i != m.createdBy && i != m.version && !slices.Contains(set, i) {
 					set = append(set, i)
 				}
 			}
@@ -454,6 +475,8 @@ func (m *model) updateColumns(columns []string) ([]int, error) {
 		switch c := m.cols[ci]; {
 		case c.pk:
 			return nil, fmt.Errorf("orm: Update cannot change primary key %s", c.name)
+		case ci == m.version:
+			return nil, fmt.Errorf("orm: %s is the version, which goes up by itself", c.name)
 		case c.readOnly:
 			return nil, fmt.Errorf("orm: column %s is read-only", c.name)
 		case slices.Contains(set, ci):
@@ -509,6 +532,51 @@ func (m *model) whereKey(d Dialect, b *strings.Builder, rv reflect.Value, values
 		b.WriteString(" = ")
 		writePlaceholder(d, b, len(*values))
 	}
+}
+
+// nextVersion writes "version = version + 1"; table qualifies the old value
+// where an upsert would find it ambiguous.
+func (m *model) nextVersion(d Dialect, b *strings.Builder, table string) {
+	col := m.cols[m.version].quoted.in(d)
+	b.WriteString(col)
+	b.WriteString(" = ")
+	if table != "" {
+		b.WriteString(table)
+		b.WriteByte('.')
+	}
+	b.WriteString(col)
+	b.WriteString(" + 1")
+}
+
+func (m *model) whereVersion(d Dialect, b *strings.Builder, rv reflect.Value, values *[]any) {
+	if m.version < 0 {
+		return
+	}
+	c := &m.cols[m.version]
+	*values = append(*values, rv.FieldByIndex(c.index).Interface())
+	b.WriteString(" AND ")
+	b.WriteString(c.quoted.in(d))
+	b.WriteString(" = ")
+	writePlaceholder(d, b, len(*values))
+}
+
+func (m *model) changed(res sql.Result, err error) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 && m.version >= 0 {
+		return 0, ErrStale
+	}
+	return n, err
+}
+
+func bump(f reflect.Value) {
+	if f.CanInt() {
+		f.SetInt(f.Int() + 1)
+		return
+	}
+	f.SetUint(f.Uint() + 1)
 }
 
 // now is cut to what the databases keep, so a stamped struct equals its row.

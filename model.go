@@ -99,6 +99,7 @@ type model struct {
 	updated   int
 	createdBy int
 	updatedBy int
+	version   int
 	uniques   []uniqueKey
 	groups    map[string]int
 	writes    []int
@@ -131,7 +132,7 @@ func modelOf(t reflect.Type) (*model, error) {
 }
 
 func buildModel(t reflect.Type) *model {
-	m := &model{typ: t, byName: map[string]int{}, autoPK: -1, uuidPK: -1, created: -1, updated: -1, createdBy: -1, updatedBy: -1, groups: map[string]int{}}
+	m := &model{typ: t, byName: map[string]int{}, autoPK: -1, uuidPK: -1, created: -1, updated: -1, createdBy: -1, updatedBy: -1, version: -1, groups: map[string]int{}}
 	if t.Kind() != reflect.Struct {
 		m.err = fmt.Errorf("orm: %s is not a struct", t)
 		return m
@@ -269,6 +270,18 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			return
 		}
 		m.byName[key] = len(m.cols)
+		if tag.version {
+			switch {
+			case m.version >= 0:
+				m.err = fmt.Errorf("orm: %s has two version fields", t)
+			case tag.pk || tag.readOnly || tag.omitZero || !isInteger(f.Type.Kind()):
+				m.err = fmt.Errorf("orm: %s.%s: a version is an integer, and not pk, readonly or omitzero", t, f.Name)
+			}
+			if m.err != nil {
+				return
+			}
+			m.version = len(m.cols)
+		}
 		if c.pk {
 			m.pk = append(m.pk, len(m.cols))
 		}
