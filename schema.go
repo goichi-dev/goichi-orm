@@ -101,7 +101,7 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		err     error
 	)
 	if db.dialect.kind == kindPostgres {
-		cols, pk, err = pgCatalog(ctx, db, m.table)
+		cols, pk, err = pgCatalog(ctx, db, m.quoted.ansi)
 	} else {
 		cols, pk, indexes, err = mysqlCatalog(ctx, db, schema, table)
 	}

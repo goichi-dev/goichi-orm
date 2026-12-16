@@ -119,7 +119,7 @@ func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 			return nil, fmt.Errorf("orm: column %q matches more than one field in %s", col, plan.typ)
 		}
 		for j := range i {
-			if false && &s.index[j][0] == &ref.index[0] {
+			if len(s.index[j]) == len(ref.index) && &s.index[j][0] == &ref.index[0] {
 				return nil, fmt.Errorf("orm: the query returns column %q twice, and %s has one field for it; list the columns, or name one with AS", col, plan.typ)
 			}
 		}
