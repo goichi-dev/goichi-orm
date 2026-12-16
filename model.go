@@ -104,6 +104,7 @@ type model struct {
 	writes    []int
 	quoted    ident
 	head      ident
+	find      ident
 	err       error
 }
 
@@ -220,6 +221,7 @@ func (m *model) prepareSQL() {
 		return "INSERT INTO " + m.quoted.in(d) + " (" + strings.Join(cols, ", ") + ") VALUES "
 	}
 	m.head = ident{ansi: head(Postgres), mysql: head(MySQL)}
+	m.find = ident{ansi: m.findSQL(Postgres), mysql: m.findSQL(MySQL)}
 }
 
 func newIdent(name string) ident {
