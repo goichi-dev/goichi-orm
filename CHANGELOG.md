@@ -38,6 +38,9 @@ version is bumped for breaking changes.
   JSON, and an error for a day or time that does not exist or was never set.
 - `orm.Find` by primary key, `orm.Each` to range over a large result, and
   `orm.JSON[T]` columns. `orm.Get` finding more than one row is `ErrManyRows`.
+- `orm:"version"`: `Update` and `Delete` of a row that changed since it was read
+  are `ErrStale` instead of a lost update.
+- `orm.OnRepeat` and `orm.WatchRepeats` report a statement run in a loop (N+1).
 - Go's own `uuid.UUID` (Go 1.27) on every driver: `UUID` on Postgres, `CHAR(36)`
   on MySQL and MariaDB. Insert gives an empty UUID primary key a version 7
   value, and a UUID never set is an error to write.

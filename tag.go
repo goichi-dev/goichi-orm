@@ -17,6 +17,7 @@ type fieldTag struct {
 	readOnly bool
 	omitZero bool
 	notNull  bool
+	version  bool
 	typ      string
 	size     string
 	def      string
@@ -97,7 +98,7 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 	k, v, hasValue := strings.Cut(opt, "=")
 	v = strings.TrimSpace(v)
 	switch k = strings.TrimSpace(k); k {
-	case "pk", "readonly", "omitzero", "notnull":
+	case "pk", "readonly", "omitzero", "notnull", "version":
 		if hasValue {
 			return true, fmt.Errorf("tag option %s takes no value", k)
 		}
@@ -124,6 +125,8 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 		t.omitZero = true
 	case "notnull":
 		t.notNull = true
+	case "version":
+		t.version = true
 	case "type":
 		t.typ = v
 	case "size":

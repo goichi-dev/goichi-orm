@@ -8,12 +8,9 @@ results scanned into typed structs, transactions that cannot be left open, and
 SQL built from a request refused by the compiler.
 Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
 
-> **Early work.** Done so far: placeholders, `Select`, `Get`, `Exec`,
-> filters and sort orders from a request,
-> transactions, `Insert` / `Update` / `Delete` / `Upsert` from structs, the
-> check of structs against the real schema, versioned SQL migrations,
-> drafts of them from structs and an `AutoMigrate` that only creates and adds.
-> Benchmarks come next (see [Planned](#planned)). The API may change in any `v0.x` release.
+> The API may change in any `v0.x` release; the [changelog](CHANGELOG.md) says how.
+> Benchmarks against GORM, sqlx, bun, ent and pgx are in
+> [goichi-bench](https://github.com/goichi-dev/goichi-bench#goichi-orm-against-gorm-bun-ent-sqlx-and-pgx).
 
 ```bash
 go get github.com/goichi-dev/goichi-orm
@@ -194,10 +191,10 @@ for p, err := range orm.Each[Patient](ctx, db, "SELECT * FROM patients") { // on
 ```go
 type Drug struct {
 	ID    uuid.UUID `orm:"pk"`
-	Code  string   `orm:"size=20,unique"`
-	Name  string   `orm:"drug_name"` // the column's name comes first
-	Price float64  `orm:"type=numeric(10,2),default=0"`
-	Notes string   `orm:"-"` // not a column
+	Code  string    `orm:"size=20,unique"`
+	Name  string    `orm:"drug_name"` // the column's name comes first
+	Price float64   `orm:"type=numeric(10,2),default=0"`
+	Notes string    `orm:"-"` // not a column
 }
 ```
 
@@ -209,6 +206,7 @@ A field needs no tag when its column is the name in snake_case.
 | `unique`, `unique=name` | a unique index; the same name on several fields is one index |
 | `omitzero` | on insert, leave a zero value to the column's `DEFAULT` |
 | `readonly` | read, never written |
+| `version` | an integer that stops [lost updates](#two-people-editing-one-row) |
 | `type=...`, `size=...`, `notnull`, `default=...` | for `Draft` and `AutoMigrate` |
 
 - An option that does not exist is an error, so `primary` for `pk` cannot pass
@@ -296,6 +294,33 @@ n, err := orm.Update(ctx, db, &p, "name")        // updated_by
   with `uuid` columns takes them as well.
 - `orm.Model` has no `DeletedAt`: `Delete` deletes. For another key, write the
   fields out instead of embedding it.
+
+## Two people editing one row
+
+Two people open the same record, both save, and the first one's work is gone
+without a trace. A version stops that:
+
+```go
+type Visit struct {
+	ID      int64
+	Note    string
+	Version int64 `orm:"version"`
+}
+
+v, err := orm.Find[Visit](ctx, db, 7)
+v.Note = "..."
+n, err := orm.Update(ctx, db, &v, "note") // ... SET version = version + 1 WHERE id = 7 AND version = 3
+if errors.Is(err, orm.ErrStale) {
+	// 409: someone saved, or deleted it, after v was read
+}
+```
+
+- `Update` and `Delete` check the version. `Update` raises it in the row and in
+  the struct; when its transaction is then rolled back, read the row again.
+- `UpdateWhere` and `Upsert` raise it without checking, so whoever read the row
+  before them gets `ErrStale`. None of them can be told to write it.
+- Send the version to the client with the record and back with the change. One
+  read again just before the update protects nothing.
 
 ## JSON
 
@@ -630,10 +655,19 @@ The error is the driver's, and a database can quote a value in it (MySQL:
 `Duplicate entry 'x' for key`), so do not log `q.Err` where personal data may
 not go.
 
-## Planned
+## Finding queries in a loop
 
-Benchmarks against GORM and sqlx in
-[goichi-bench](https://github.com/goichi-dev/goichi-bench).
+```go
+db := orm.New(sqlDB, orm.Postgres, orm.OnRepeat(10, func(r orm.Repeat) {
+	log.Printf("ran %d times in one request: %s", r.Count, r.SQL)
+}))
+
+ctx = orm.WatchRepeats(ctx) // once per request, in a middleware
+```
+
+One query for a list and then one more for each of its rows is the usual reason
+for a slow page (N+1). `OnRepeat` reports a statement when it runs for the
+tenth time in one request, once. `IN (?)` or `InsertAll` does it in one.
 
 ## Testing
 
