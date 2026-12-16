@@ -88,7 +88,11 @@ for the upsert syntax.
 - Errors before anything is sent: a count of values that does not match the
   placeholders, `?` mixed with `$1` or `@name`, a named value missing or
   unused, an empty list for `IN (?)` (`ErrEmptyList`; `IN ()` is not SQL and
-  `NOT IN (NULL)` would match nothing).
+  `NOT IN (NULL)` would match nothing), and a list where one value belongs
+  (`a = ?`, `LIMIT ?`), which would work until the list has two.
+- The reader takes the servers' default settings: with `NO_BACKSLASH_ESCAPES`
+  in MySQL's `sql_mode`, or `standard_conforming_strings` off in Postgres, keep
+  backslashes out of string literals in the SQL text and pass them as values.
 - `@name` is read only when named values are given, and never in `<@`, `@>`
   or `@@`.
 - Error messages of this package never contain the values; those of the database

@@ -126,3 +126,60 @@ func TestUpsertSameMomentTwice(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestListWhereOneValueBelongs(t *testing.T) {
+	for _, q := range []string{
+		"SELECT 1 FROM t WHERE a = ?", "SELECT 1 FROM t WHERE a <> ?", "SELECT 1 FROM t WHERE a >= ?", "SELECT 1 FROM t WHERE a LIKE ?",
+		"SELECT 1 FROM t LIMIT ?", "SELECT 1 FROM t LIMIT 1 OFFSET ?", "SELECT 1 FROM t WHERE a IN ?", "SELECT 1 FROM t WHERE a @> ?", "SELECT 1 FROM t WHERE a <@ ?", "SELECT 1 FROM t WHERE a && ?", "SELECT 1 FROM t WHERE a || ?",
+	} {
+		for _, list := range []any{[]int{1}, []int{1, 2}, []any{"x"}} {
+			if got, _, err := bind(Postgres, q, []any{list}); err == nil {
+				t.Errorf("%s with %v: %s", q, list, got)
+			}
+		}
+		if _, _, err := bind(Postgres, q, []any{Array([]int{1})}); err != nil {
+			t.Errorf("%s with Array: %v", q, err)
+		}
+		if _, _, err := bind(Postgres, q, []any{[]byte("x")}); err != nil {
+			t.Errorf("%s with bytes: %v", q, err)
+		}
+	}
+	for _, q := range []string{"SELECT 1 WHERE a IN (?)", "SELECT 1 WHERE a IN (1, ?)", "SELECT 1 WHERE a IN (-- ids\n ?)", "SELECT 1 WHERE a IN ( ? )"} {
+		if _, args, err := bind(MySQL, q, []any{[]int{1, 2}}); err != nil || len(args) != 2 {
+			t.Errorf("%s: %v %v", q, args, err)
+		}
+	}
+}
+
+func TestPostgresStringsAndComments(t *testing.T) {
+	for q, want := range map[string]string{
+		"SELECT E'a'\n'\\'?', ?":         "SELECT E'a'\n'\\'?', $1",
+		"SELECT E'a' -- ?'\n\t'\\'?', ?": "SELECT E'a' -- ?'\n\t'\\'?', $1",
+		"SELECT 'a'\n'\\', ?":            "SELECT 'a'\n'\\', $1",
+		"SELECT E'a' '\\', ?":            "SELECT E'a' '\\', $1",
+		"SELECT 1 -- ?\r, ?":             "SELECT 1 -- ?\r, $1",
+		"SELECT E'a'\n, ?":               "SELECT E'a'\n, $1",
+		"SELECT E'a'\n'b'\n'\\'?' || ?":  "SELECT E'a'\n'b'\n'\\'?' || $1",
+	} {
+		if got, _, err := bind(Postgres, q, []any{1}); err != nil || got != want {
+			t.Errorf("%q: %q %v", q, got, err)
+		}
+	}
+	if got, err := splitSQL(Postgres, "SELECT E'a'\n'\\';'; SELECT 2"); err != nil || len(got) != 2 {
+		t.Errorf("%q %v", got, err)
+	}
+	if _, _, err := bind(MySQL, "SELECT 1 -- ?\r, ?", []any{1}); err == nil {
+		t.Error("MySQL ends a comment at a line feed only")
+	}
+}
+
+func TestLongQueriesAreNotKept(t *testing.T) {
+	before := parsedCount.Load()
+	long := "SELECT ? /* " + strings.Repeat("x", maxCachedLen) + " */"
+	if _, _, err := bind(MySQL, long, []any{1}); err != nil {
+		t.Fatal(err)
+	}
+	if n := parsedCount.Load(); n != before {
+		t.Errorf("%d kept", n-before)
+	}
+}

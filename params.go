@@ -19,7 +19,10 @@ const (
 	styleNamed
 )
 
-const maxCachedQueries = 4096
+const (
+	maxCachedQueries = 4096
+	maxCachedLen     = 16 << 10
+)
 
 var (
 	parsedQueries sync.Map
@@ -186,7 +189,7 @@ func parseCached(d Dialect, query string, named bool) (*parsed, error) {
 	if err != nil {
 		return nil, err
 	}
-	if parsedCount.Load() < maxCachedQueries {
+	if len(query) <= maxCachedLen && parsedCount.Load() < maxCachedQueries {
 		if _, loaded := parsedQueries.LoadOrStore(key, p); !loaded {
 			parsedCount.Add(1)
 		}
@@ -290,6 +293,9 @@ func (p *parsed) write(d Dialect, b *strings.Builder, out *[]any, value func(i i
 		if len(items) == 0 {
 			return ErrEmptyList
 		}
+		if err := checkList(p.query[:prm.at]); err != nil {
+			return err
+		}
 		for j, item := range items {
 			if j > 0 {
 				b.WriteString(", ")
@@ -337,6 +343,22 @@ func listItems(v any) ([]any, bool) {
 	return items, true
 }
 
+// checkList refuses a list where one value belongs: "a = ?" would work with a
+// list of one and fail with two, and MySQL reads "LIMIT ?" with two as an offset.
+func checkList(before string) error {
+	before = strings.TrimRight(before, asciiSpace)
+	if before == "" {
+		return nil
+	}
+	switch last, _ := lastWord(before); {
+	case last == "IN":
+		return errors.New("orm: write IN (?) with the parentheses")
+	case last == "LIMIT" || last == "OFFSET" || last == "LIKE" || last == "ILIKE" || strings.IndexByte("=<>@&|", before[len(before)-1]) >= 0:
+		return errors.New("orm: a list given where one value belongs; use IN (?), or orm.Array for an array column")
+	}
+	return nil
+}
+
 func isIdent(c byte) bool {
 	return c == '_' || c == '$' || c >= 0x80 || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
 }
@@ -362,8 +384,7 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 		c := q[i]
 		switch {
 		case c == '\'':
-			escapes := !pg || (i > 0 && (q[i-1] == 'e' || q[i-1] == 'E') && (i < 2 || !isIdent(q[i-2])))
-			end, ok := skipQuoted(q, i, '\'', escapes)
+			end, ok := skipString(q, i, pg)
 			if !ok {
 				return nil, errors.New("orm: unterminated string literal")
 			}
@@ -381,9 +402,9 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 			}
 			i = end
 		case c == '-' && i+1 < n && q[i+1] == '-' && (pg || i+2 >= n || q[i+2] <= ' '):
-			i = skipLine(q, i)
+			i = skipLine(q, i, pg)
 		case c == '#' && !pg:
-			i = skipLine(q, i)
+			i = skipLine(q, i, pg)
 		case c == '/' && i+1 < n && q[i+1] == '*':
 			end, ok := skipBlock(q, i, pg)
 			if !ok {
@@ -471,8 +492,51 @@ func skipQuoted(q string, i int, quote byte, escapes bool) (int, bool) {
 	return len(q), false
 }
 
-func skipLine(q string, i int) int {
-	if j := strings.IndexByte(q[i:], '\n'); j >= 0 {
+// skipString skips the string whose quote is at i. Postgres joins strings that
+// have a line break between them, and the later parts of an E'..' string still
+// have backslash escapes.
+func skipString(q string, i int, pg bool) (int, bool) {
+	escapes := !pg || (i > 0 && (q[i-1] == 'e' || q[i-1] == 'E') && (i < 2 || !isIdent(q[i-2])))
+	end, ok := skipQuoted(q, i, '\'', escapes)
+	for ok && pg && escapes {
+		next := nextPart(q, end)
+		if next < 0 {
+			break
+		}
+		end, ok = skipQuoted(q, next, '\'', true)
+	}
+	return end, ok
+}
+
+func nextPart(q string, i int) int {
+	line := false
+	for i < len(q) {
+		switch c := q[i]; {
+		case c == '\n' || c == '\r':
+			line = true
+			i++
+		case strings.IndexByte(asciiSpace, c) >= 0:
+			i++
+		case strings.HasPrefix(q[i:], "--"):
+			i = skipLine(q, i, true)
+			line = true
+		case c == '\'' && line:
+			return i
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+// skipLine skips a comment to the end of its line, which for Postgres can be a
+// carriage return alone.
+func skipLine(q string, i int, pg bool) int {
+	ends := "\n"
+	if pg {
+		ends = "\n\r"
+	}
+	if j := strings.IndexAny(q[i:], ends); j >= 0 {
 		return i + j + 1
 	}
 	return len(q)

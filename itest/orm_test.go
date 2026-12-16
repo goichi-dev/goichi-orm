@@ -286,6 +286,7 @@ func TestPlaceholdersAsTheServerReadsThem(t *testing.T) {
 		if d == orm.Postgres {
 			literals = append(literals,
 				item{`E'x\'?'`, "x'?"}, item{"$$?$$", "?"}, item{"$t$ $$ ? $t$", " $$ ? "}, item{`'back\'`, `back\`},
+				item{"E'p'\n  '\\'?'", "p'?"}, item{"E'p' -- ?\n '\\'?'", "p'?"}, item{"'p'\n'\\'", `p\`}, item{"'r' -- ?\r", "r"},
 				item{"/* /* ? */ ? */ 'n'", "n"}, item{`CAST('{"k":1}'::jsonb ?? 'k' AS TEXT)`, "true"},
 				item{`(SELECT "q?" FROM (SELECT 'v' AS "q?") s)`, "v"})
 		} else {
