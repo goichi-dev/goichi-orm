@@ -150,7 +150,7 @@ func (db *DB) Exec(ctx context.Context, query constSQL, args ...any) (sql.Result
 	if err := db.checkStatement(string(query)); err != nil {
 		return nil, err
 	}
-	q, values, err := bind(db.dialect, string(query), args)
+	q, values, err := bindIn(db.dialect, string(query), args, db.inTx)
 	if err != nil {
 		return nil, err
 	}
@@ -158,12 +158,13 @@ func (db *DB) Exec(ctx context.Context, query constSQL, args ...any) (sql.Result
 }
 
 // Rows runs a query, a constant or Unsafe, and returns the rows to read one by
-// one. Close them.
+// one. Close them. A SELECT that locks rows, as FOR UPDATE does, is an error
+// outside a transaction.
 func (db *DB) Rows(ctx context.Context, query constSQL, args ...any) (*sql.Rows, error) {
 	if err := checkFilters(string(query), args, false); err != nil {
 		return nil, err
 	}
-	q, values, err := bind(db.dialect, string(query), args)
+	q, values, err := bindIn(db.dialect, string(query), args, db.inTx)
 	if err != nil {
 		return nil, err
 	}

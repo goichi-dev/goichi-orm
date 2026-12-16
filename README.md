@@ -540,7 +540,9 @@ Run it at startup or in CI. It reports:
   are checked exactly; EXPLAIN without ANALYZE runs nothing but needs the
   INSERT privilege on the table;
 - on MySQL and MariaDB, a unique index of the table that the struct does not
-  declare, since any unique key starts an upsert's update there.
+  declare, since any unique key starts an upsert's update there;
+- on MySQL and MariaDB, an `sql_mode` that is not strict: text that is too long is
+  cut and a number that does not fit is changed, without an error.
 
 It reads only the catalog otherwise, and inside a transaction it uses
 savepoints, so a failed EXPLAIN does not end the transaction.
@@ -673,6 +675,15 @@ files (`Draft` writes them for you) so every change is reviewed and recorded.
 an error or panics (the panic continues after the rollback). `Tx` inside a
 transaction uses a savepoint, so an inner failure undoes only its own part.
 `TxOptions` takes `*sql.TxOptions` for isolation level or read-only.
+
+Three mistakes that databases let pass are errors before anything is sent:
+
+- `SELECT ... FOR UPDATE` (or `FOR SHARE`) outside a transaction: its locks end
+  with it, so they protect nothing. Often it is `db` where `tx` was meant.
+- `CREATE TABLE`, `TRUNCATE` and the other statements that commit the transaction
+  they are in on MySQL and MariaDB, inside `Tx`: what came before them could not be
+  rolled back any more. On Postgres they are part of the transaction.
+- `BEGIN`, `COMMIT` and `ROLLBACK` given to `Exec`.
 
 ## Errors you can act on
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,8 @@ var (
 	// "IN ()" is not valid SQL, and "IN (NULL)" would make NOT IN match nothing.
 	ErrEmptyList = errors.New("orm: empty list for a placeholder; check the length before querying")
 
+	errLockNoTx = errors.New("orm: a SELECT that locks rows (FOR UPDATE, FOR SHARE) outside a transaction protects nothing, because the locks end with it; run it in Tx, on the DB that Tx gives")
+
 	valuerType = reflect.TypeFor[driver.Valuer]()
 )
 
@@ -54,6 +57,8 @@ type parsed struct {
 	params []param
 	maxNum int
 	quests []int
+	// locks is set for a SELECT that locks the rows it reads.
+	locks bool
 }
 
 type parseKey struct {
@@ -65,6 +70,11 @@ type parseKey struct {
 // bind turns query and args into what the driver gets: "?" placeholders
 // numbered for Postgres, "@name" resolved, slices expanded, "??" made "?".
 func bind(d Dialect, query string, args []any) (string, []any, error) {
+	return bindIn(d, query, args, true)
+}
+
+// bindIn is bind that outside a transaction refuses a SELECT that locks.
+func bindIn(d Dialect, query string, args []any, inTx bool) (string, []any, error) {
 	named, err := namedMode(args)
 	if err != nil {
 		return "", nil, err
@@ -73,11 +83,19 @@ func bind(d Dialect, query string, args []any) (string, []any, error) {
 		if len(args) != 0 {
 			return "", nil, fmt.Errorf("orm: %d values given but the query has no placeholders", len(args))
 		}
+		if !inTx && mayLock(query) {
+			if p, err := parseCached(d, query, named); err == nil && p.locks {
+				return "", nil, errLockNoTx
+			}
+		}
 		return query, nil, nil
 	}
 	p, err := parseCached(d, query, named)
 	if err != nil {
 		return "", nil, err
+	}
+	if p.locks && !inTx {
+		return "", nil, errLockNoTx
 	}
 	switch p.style {
 	case styleNone:
@@ -467,11 +485,40 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 				continue
 			}
 			i++
+		case (c == 'f' || c == 'F' || c == 'l' || c == 'L') && (i == 0 || !isIdent(q[i-1]) && q[i-1] != '.'):
+			p.locks = p.locks || isLock(d, q[i:])
+			i++
 		default:
 			i++
 		}
 	}
+	p.locks = p.locks && firstWord(d, q) == "SELECT"
 	return p, nil
+}
+
+// mayLock is a quick look for FOR or LOCK, so that only queries with one are
+// parsed for it.
+func mayLock(q string) bool {
+	for i := 0; i+3 < len(q); i++ {
+		if a, o := q[i]|0x20, q[i+1]|0x20; o == 'o' && (a == 'f' && q[i+2]|0x20 == 'r' || a == 'l' && q[i+2]|0x20 == 'c') {
+			return true
+		}
+	}
+	return false
+}
+
+func isLock(d Dialect, q string) bool {
+	want := [][]string{{"FOR", "UPDATE"}, {"FOR", "SHARE"}, {"FOR", "NO", "KEY", "UPDATE"}, {"FOR", "KEY", "SHARE"}, {"LOCK", "IN", "SHARE", "MODE"}}
+	return slices.ContainsFunc(want, func(words []string) bool {
+		rest := q
+		for _, w := range words {
+			var word string
+			if word, rest = nextWord(d, rest); !strings.EqualFold(word, w) || rest != "" && isIdent(rest[0]) {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func skipQuoted(q string, i int, quote byte, escapes bool) (int, bool) {

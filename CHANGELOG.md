@@ -50,6 +50,9 @@ version is bumped for breaking changes.
 - A transaction that MySQL or MariaDB rolled back because of a deadlock runs
   nothing more, and `Tx` returns the error even when the function ignored it:
   what followed would have been committed without what came before.
+- Errors before anything is sent: a `SELECT ... FOR UPDATE` outside a transaction,
+  a statement that commits the transaction it is in on MySQL and MariaDB (such as
+  `CREATE TABLE`), and `BEGIN`, `COMMIT` or `ROLLBACK` given to `Exec`.
 - `orm.OnRepeat` and `orm.WatchRepeats` report a statement run in a loop (N+1).
 - Go's own `uuid.UUID` (Go 1.27) on every driver: `UUID` on Postgres, `CHAR(36)`
   on MySQL and MariaDB. Insert gives an empty UUID primary key a version 7
@@ -80,7 +83,8 @@ version is bumped for breaking changes.
   NULL-able columns read into fields that cannot be NULL, unwritten NOT NULL
   columns without a default, the primary key and its default, declared unique
   keys (on Postgres through `EXPLAIN INSERT ... ON CONFLICT`), and on
-  MySQL/MariaDB unique indexes the struct does not declare.
+  MySQL/MariaDB unique indexes the struct does not declare and an `sql_mode` that
+  is not strict.
 - `orm.Migrate(ctx, db, fsys)` applies versioned SQL files (`0001_name.sql`,
   `embed.FS` or any `fs.FS`) in order, each once, recorded with checksums in
   `goichi_orm_migrations` (`orm.MigrationsTable` to rename). Every check runs

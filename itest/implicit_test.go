@@ -103,3 +103,35 @@ func TestCheckSQLMode(t *testing.T) {
 		}
 	})
 }
+
+func TestLockingRead(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_stock")
+		if err := orm.AutoMigrate(ctx, db, stock{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Insert(ctx, db, &stock{Code: "para", Left: 1}); err != nil {
+			t.Fatal(err)
+		}
+		err := db.Tx(ctx, func(tx *orm.DB) error {
+			if _, err := orm.Get[stock](ctx, db, "SELECT * FROM orm_stock WHERE code = ? FOR UPDATE", "para"); err == nil {
+				t.Error("db instead of tx passed")
+			}
+			s, err := orm.Get[stock](ctx, tx, "SELECT * FROM orm_stock WHERE code = ? FOR UPDATE", "para")
+			if err != nil {
+				return err
+			}
+			_, err = orm.Select[stock](ctx, tx, "SELECT * FROM orm_stock FOR UPDATE")
+			s.Left--
+			if err == nil {
+				_, err = orm.Update(ctx, tx, &s, "left")
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	})
+}

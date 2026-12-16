@@ -2,6 +2,8 @@ package orm
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"testing"
 )
 
@@ -57,6 +59,40 @@ func TestStatementsThatEndATransaction(t *testing.T) {
 			_, err := db.Exec(context.Background(), tt.q)
 			if want := tt.when == always || tt.when == inTx && tx; (err != nil) != want || (len(q.sent) == 0) != want {
 				t.Errorf("%s in transaction %v: %q: %v, sent %q", tt.d, tx, tt.q, err, q.sent)
+			}
+		}
+	}
+}
+
+func TestLocksNeedATransaction(t *testing.T) {
+	for _, tt := range []struct {
+		d     Dialect
+		q     string
+		args  []any
+		locks bool
+	}{
+		{Postgres, "SELECT * FROM a WHERE b = ? FOR UPDATE", []any{1}, true},
+		{Postgres, "SELECT * FROM a FOR UPDATE SKIP LOCKED", nil, true},
+		{Postgres, "select * from a\n for\tno key -- x\n update", nil, true},
+		{Postgres, "SELECT * FROM a WHERE b = $1 FOR KEY SHARE OF a", []any{1}, true},
+		{MySQL, "SELECT * FROM a WHERE b = @b FOR SHARE", []any{sql.Named("b", 1)}, true},
+		{MariaDB, "SELECT * FROM a LOCK IN SHARE MODE", nil, true},
+		{MySQL, "SELECT * FROM (SELECT * FROM a FOR UPDATE) x", nil, true},
+		{Postgres, "UPDATE a SET b = 1 WHERE id = (SELECT id FROM a WHERE b = ? LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id", []any{1}, false},
+		{Postgres, "WITH x AS (SELECT id FROM a FOR UPDATE) DELETE FROM a USING x WHERE a.id = x.id", nil, false},
+		{Postgres, "SELECT substring(a FOR 3) FROM a WHERE b = ?", []any{1}, false},
+		{Postgres, "SELECT 'for update', b FROM a", nil, false},
+		{MySQL, "SELECT `for update` FROM a WHERE b = ?", []any{1}, false},
+		{Postgres, "SELECT * FROM a -- for update", nil, false},
+		{Postgres, "SELECT * FROM a ORDER BY for_update", nil, false},
+		{Postgres, "SELECT x.for update FROM a x", nil, false},
+		{Postgres, "SELECT * FROM a FOR updated", nil, false},
+		{Postgres, "SELECT * FROM a FOR update_1", nil, false},
+	} {
+		for _, inTx := range []bool{false, true} {
+			_, _, err := bindIn(tt.d, tt.q, tt.args, inTx)
+			if errors.Is(err, errLockNoTx) != (tt.locks && !inTx) || err != nil && !errors.Is(err, errLockNoTx) {
+				t.Errorf("%s in transaction %v: %q: %v", tt.d, inTx, tt.q, err)
 			}
 		}
 	}
