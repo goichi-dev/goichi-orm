@@ -78,7 +78,7 @@ func Each[T any](ctx context.Context, db *DB, query constSQL, args ...any) iter.
 			}
 		}
 		if err := rows.Err(); err != nil {
-			yield(zero, err)
+			yield(zero, dbErr(err))
 		}
 	}
 }
@@ -92,7 +92,7 @@ func one[T any](rows *sql.Rows) (T, error) {
 	}
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return zero, err
+			return zero, dbErr(err)
 		}
 		return zero, sql.ErrNoRows
 	}
@@ -103,7 +103,7 @@ func one[T any](rows *sql.Rows) (T, error) {
 		return zero, ErrManyRows
 	}
 	if err := rows.Err(); err != nil {
-		return zero, err
+		return zero, dbErr(err)
 	}
 	return out, rows.Close()
 }

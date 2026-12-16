@@ -57,7 +57,7 @@ func Select[T any](ctx context.Context, db *DB, query constSQL, args ...any) ([]
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, dbErr(err)
 	}
 	return out, nil
 }

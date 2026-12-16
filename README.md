@@ -640,6 +640,31 @@ an error or panics (the panic continues after the rollback). `Tx` inside a
 transaction uses a savepoint, so an inner failure undoes only its own part.
 `TxOptions` takes `*sql.TxOptions` for isolation level or read-only.
 
+## Errors you can act on
+
+The same on every database, without importing its driver:
+
+```go
+err := orm.Insert(ctx, db, &p)
+switch {
+case errors.Is(err, orm.ErrDuplicate) && orm.Constraint(err) == "patients_cid_idx":
+	// 409: this citizen ID is registered already
+case errors.Is(err, orm.ErrForeignKey):
+	// it points at a row that does not exist, or others point at it
+}
+```
+
+`ErrRetry` is a transaction the database ended because of a deadlock or a
+serialization failure. It succeeds when run again from its start, which
+`TxRetry` does after a short wait:
+
+```go
+err := db.TxRetry(ctx, 3, func(tx *orm.DB) error { ... }) // up to 3 times
+```
+
+`fn` starts over each time, so send the e-mail after `TxRetry`, not in it. The
+driver's error is still there for `errors.As`, with its own text.
+
 ## With sqlx or your own transactions
 
 `orm.New` takes anything with `QueryContext` and `ExecContext`, so `*sqlx.DB`
