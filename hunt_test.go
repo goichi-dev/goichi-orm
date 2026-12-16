@@ -14,6 +14,9 @@ func TestFilterCopiesAreIndependent(t *testing.T) {
 	base.Add("a = ?", 1)
 	base.Add("b = ?", 2)
 	base.Add("c = ?", 3)
+	if base.Empty() || !(Filter{}).Empty() {
+		t.Error("Empty")
+	}
 	mine, theirs := base, base
 	mine.Add("hosp = ?", "10001")
 	theirs.Add("hosp = ?", "10002")

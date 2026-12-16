@@ -91,8 +91,8 @@ for the upsert syntax.
   `NOT IN (NULL)` would match nothing).
 - `@name` is read only when named values are given, and never in `<@`, `@>`
   or `@@`.
-- Error messages of this package never contain the values; the database's own
-  can.
+- Error messages of this package never contain the values; those of the database
+  and of `database/sql` can.
 
 ## SQL injection does not compile
 
@@ -138,10 +138,11 @@ if errors.Is(err, orm.ErrSort) {
   the listed columns are allowed, each once. Empty input sorts by the first
   one; `cmp.Or(input, "-created_at")` sets another default.
 - Conditions are joined with `AND`, each in its own parentheses, so one may
-  hold an `OR`.
+  hold an `OR`. A copy of a `Filter` can be added to without changing the
+  original.
 - A `Filter` with nothing added matches every row in a `SELECT`. In
-  `UpdateWhere`, `DeleteWhere`, `Exec` and any query with the word `UPDATE` or
-  `DELETE` (`SELECT ... FOR UPDATE` included) it is `ErrNoCondition`, so an
+  `UpdateWhere`, `DeleteWhere`, `Exec` and any query with the word `UPDATE`,
+  `DELETE`, `INSERT` or `MERGE` (`SELECT ... FOR UPDATE` included) it is `ErrNoCondition`, so an
   empty form cannot change the whole table.
 - A `Filter` or `Sort` in the wrong place is an error, and so is a plain
   value after `ORDER BY`, which databases accept without sorting.
@@ -156,8 +157,9 @@ is none). `T` is a struct, a pointer to one, or one column's type (`int64`,
   in snake_case (`UserID` -> `user_id`). `orm:"-"` skips a field. Embedded
   structs are flattened.
 - A column with no field is an error, not dropped. So is one returned twice, as
-  `SELECT *` of a JOIN does with `id`: list the columns, or use `AS`. NULL into a non-nullable
-  field is an error from `database/sql`, not a zero value.
+  `SELECT *` of a JOIN does with `id`: list the columns, or use `AS`.
+- NULL into a non-nullable field is an error from `database/sql`, not a zero
+  value.
 - No rows from `Select` is an empty slice, never nil.
 
 `db.Rows` returns `*sql.Rows` to read one by one; `db.Exec` runs anything else.
@@ -219,7 +221,8 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
 ```
 
 - The table comes from a `TableName() string` method, which is required:
-  nothing is guessed. The primary key is the fields tagged `orm:"pk"`, or else the field `ID`; composite keys work.
+  nothing is guessed. The primary key is the fields tagged `orm:"pk"`, or else
+  the field `ID`; composite keys work.
 - **Zero values are written.** `0`, `false` and `""` go to the database as
   they are, where GORM would skip them and leave the column's default. To
   get the default for a zero value, tag the field `orm:"omitzero"`.
@@ -473,6 +476,8 @@ applied, err := orm.Migrate(ctx, db, migrations)
   (`pg_advisory_lock`, or `GET_LOCK` on MySQL and MariaDB), so each
   migration runs once. `db` must be a database, not a transaction.
 - SQL runs as written: `?` is not a placeholder here, so jsonb operators work.
+- The files of one run share a connection, so a `SET` in one lasts for the next
+  ones. It is closed afterwards and never reaches your app's queries.
 
 **Postgres** runs each file in one transaction together with its record: a
 failure leaves nothing of it behind. Statements that cannot run in a

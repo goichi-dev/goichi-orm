@@ -115,3 +115,87 @@ func TestInnerTxFailsAtItsEnd(t *testing.T) {
 		}
 	})
 }
+
+type upperRow struct {
+	Code string `orm:"pk,size=20"`
+	Mail string `orm:"size=50"`
+	Note string `orm:"size=50"`
+}
+
+func (upperRow) TableName() string { return "orm_hunt_upper" }
+
+func (upperRow) Indexes() []orm.Index {
+	return []orm.Index{orm.UniqueIndex("orm_hunt_upper_mail_idx", orm.Upper("mail"))}
+}
+
+func TestUpperIndexTarget(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		if d != orm.Postgres {
+			t.Skip("a struct with two unique keys cannot be upserted here")
+		}
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_hunt_upper")
+		if err := orm.AutoMigrate(ctx, db, upperRow{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Check(ctx, db, upperRow{}); err != nil {
+			t.Error(err)
+		}
+		for _, r := range []upperRow{{"1", "a@x.com", "old"}, {"2", "A@X.com", "new"}} {
+			if err := orm.Upsert(ctx, db, &r, orm.OnConflictIndex("orm_hunt_upper_mail_idx").DoUpdate("note")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := orm.Select[upperRow](ctx, db, "SELECT * FROM orm_hunt_upper")
+		if err != nil || len(got) != 1 || got[0] != (upperRow{"1", "a@x.com", "new"}) {
+			t.Error(got, err)
+		}
+	})
+}
+
+func TestArrayValue(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		if d != orm.Postgres {
+			t.Skip("no arrays")
+		}
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		for _, ids := range [][]int64{{1, 3}, {}} {
+			n, err := orm.Get[int](ctx, db, "SELECT COUNT(*) FROM generate_series(1, 4) g WHERE g = ANY(?)", orm.Array(ids))
+			if err != nil || n != len(ids) {
+				t.Errorf("%v: %d %v", ids, n, err)
+			}
+		}
+	})
+}
+
+func TestMigrationFromAMergedBranch(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_hunt_order", "orm_hunt_order_migrations")
+		table := orm.MigrationsTable("orm_hunt_order_migrations")
+		files := fstest.MapFS{
+			"0001_a.sql": {Data: []byte("CREATE TABLE orm_hunt_order (id BIGINT PRIMARY KEY)")},
+			"0003_c.sql": {Data: []byte("INSERT INTO orm_hunt_order VALUES (3)")},
+		}
+		if _, err := orm.Migrate(ctx, db, files, table); err != nil {
+			t.Fatal(err)
+		}
+		files["0002_b.sql"] = &fstest.MapFile{Data: []byte("INSERT INTO orm_hunt_order VALUES (2)")}
+		if _, err := orm.Migrate(ctx, db, files, table); err == nil || !strings.Contains(err.Error(), "AllowOutOfOrder") {
+			t.Errorf("an older file: %v", err)
+		}
+		if n := count(t, db, "orm_hunt_order"); n != 1 {
+			t.Errorf("%d rows after the refusal", n)
+		}
+		done, err := orm.Migrate(ctx, db, files, table, orm.AllowOutOfOrder())
+		if err != nil || len(done) != 1 || done[0].Version != 2 {
+			t.Errorf("%+v %v", done, err)
+		}
+		if n := count(t, db, "orm_hunt_order"); n != 2 {
+			t.Errorf("%d rows", n)
+		}
+	})
+}

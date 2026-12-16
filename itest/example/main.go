@@ -15,7 +15,7 @@ import (
 type Patient struct {
 	ID       int64
 	Name     string
-	Hospcode string `db:"hosp"`
+	Hospcode string `orm:"hosp"`
 	Phone    sql.NullString
 }
 

@@ -46,6 +46,9 @@ func TestDateArithmetic(t *testing.T) {
 	if got := DateOf(late.In(bangkok)); got != NewDate(2026, 12, 16) {
 		t.Error(got)
 	}
+	if got := TimeOfDayOf(time.Date(2026, 12, 15, 18, 30, 15, 123456789, time.UTC).In(bangkok)); got != (TimeOfDay{1, 30, 15, 123456}) {
+		t.Error(got)
+	}
 	if got := NewDate(2026, 12, 31).AddDays(1); got != NewDate(2027, 1, 1) {
 		t.Error(got)
 	}
