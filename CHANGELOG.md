@@ -47,6 +47,9 @@ version is bumped for breaking changes.
 - `orm.ErrDuplicate`, `orm.ErrForeignKey` and `orm.ErrRetry` on every database
   without importing its driver, `orm.Constraint` for the index that refused a
   row, and `DB.TxRetry` to run a transaction again after a deadlock.
+- A transaction that MySQL or MariaDB rolled back because of a deadlock runs
+  nothing more, and `Tx` returns the error even when the function ignored it:
+  what followed would have been committed without what came before.
 - `orm.OnRepeat` and `orm.WatchRepeats` report a statement run in a loop (N+1).
 - Go's own `uuid.UUID` (Go 1.27) on every driver: `UUID` on Postgres, `CHAR(36)`
   on MySQL and MariaDB. Insert gives an empty UUID primary key a version 7

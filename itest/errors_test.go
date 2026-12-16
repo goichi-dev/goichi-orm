@@ -126,3 +126,63 @@ func TestTxRetryAfterDeadlocks(t *testing.T) {
 		}
 	})
 }
+
+// A deadlock ends the whole transaction on MySQL and MariaDB. A function that
+// goes on after it must not get part of its work committed.
+func TestSwallowedDeadlock(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		for _, nested := range []bool{false, true} {
+			dropAll(t, db, "orm_err_locks")
+			mustExec(t, db, "CREATE TABLE orm_err_locks (id INT PRIMARY KEY, n INT NOT NULL)")
+			mustExec(t, db, "INSERT INTO orm_err_locks VALUES (1, 0), (2, 0)")
+			var wg, ready sync.WaitGroup
+			ready.Add(2)
+			errs, swallowed := make([]error, 2), make([]error, 2)
+			for i := range 2 {
+				wg.Go(func() {
+					errs[i] = db.Tx(ctx, func(tx *orm.DB) error {
+						_, err := tx.Exec(ctx, "UPDATE orm_err_locks SET n = n + 1 WHERE id = ?", i+1)
+						ready.Done()
+						if err != nil {
+							return err
+						}
+						ready.Wait()
+						second := func(tx *orm.DB) error {
+							_, err := tx.Exec(ctx, "UPDATE orm_err_locks SET n = n + 1 WHERE id = ?", 2-i)
+							return err
+						}
+						if nested {
+							swallowed[i] = tx.Tx(ctx, second)
+						} else {
+							swallowed[i] = second(tx)
+						}
+						_, _ = tx.Exec(ctx, "INSERT INTO orm_err_locks VALUES (?, 0)", 10+i)
+						return nil
+					})
+				})
+			}
+			wg.Wait()
+			want := 0
+			for i := range 2 {
+				rows, err := orm.Get[int](ctx, db, "SELECT COUNT(*) FROM orm_err_locks WHERE id = ?", 10+i)
+				if err != nil || (rows == 1) != (errs[i] == nil) {
+					t.Errorf("nested %v: Tx said %v, but the row after the deadlock: %d %v", nested, errs[i], rows, err)
+				}
+				if errs[i] == nil {
+					want++
+					if swallowed[i] == nil {
+						want++
+					}
+				}
+			}
+			if (swallowed[0] == nil) == (swallowed[1] == nil) {
+				t.Errorf("nested %v: no deadlock: %v", nested, swallowed)
+			}
+			if n, err := orm.Get[int](ctx, db, "SELECT SUM(n) FROM orm_err_locks"); err != nil || n != want {
+				t.Errorf("nested %v: the updates add up to %d, want %d: %v %v %v", nested, n, want, errs, swallowed, err)
+			}
+		}
+	})
+}

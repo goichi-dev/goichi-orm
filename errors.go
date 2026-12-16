@@ -3,10 +3,12 @@ package orm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,6 +38,9 @@ var (
 	}
 )
 
+// endedTx remembers that the database rolled a whole transaction back by itself.
+type endedTx struct{ cause atomic.Pointer[dbError] }
+
 type dbError struct {
 	err  error
 	kind error
@@ -62,6 +67,38 @@ func dbErr(err error) error {
 		return &dbError{err: err, kind: kind}
 	}
 	return err
+}
+
+// failed is dbErr for a statement of db. A deadlock on MySQL and MariaDB rolls the
+// whole transaction back and leaves the connection committing every statement on
+// its own, so the transaction is marked: nothing more runs in it, and Tx returns
+// the error even when fn does not.
+func (db *DB) failed(err error) error {
+	err = dbErr(err)
+	var known *dbError
+	if db.ended != nil && db.dialect.kind == kindMySQL && errors.As(err, &known) && known.kind == ErrRetry && endsTx(known.err) {
+		db.ended.cause.CompareAndSwap(nil, known)
+	}
+	return err
+}
+
+func endsTx(err error) bool {
+	v, ok := driverError(err)
+	if !ok {
+		return false
+	}
+	n, ok := ownField(v, "Number")
+	return ok && n.CanUint() && (n.Uint() == 1213 || n.Uint() == 1020)
+}
+
+func (db *DB) endedErr() error {
+	if db.ended == nil {
+		return nil
+	}
+	if cause := db.ended.cause.Load(); cause != nil {
+		return fmt.Errorf("orm: the database has rolled this transaction back: %w", cause)
+	}
+	return nil
 }
 
 func errorKind(err error) error {

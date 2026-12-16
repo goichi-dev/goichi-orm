@@ -57,7 +57,7 @@ func Select[T any](ctx context.Context, db *DB, query constSQL, args ...any) ([]
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, dbErr(err)
+		return nil, db.failed(err)
 	}
 	return out, nil
 }
@@ -69,7 +69,7 @@ func Get[T any](ctx context.Context, db *DB, query constSQL, args ...any) (T, er
 	if err != nil {
 		return *new(T), err
 	}
-	return one[T](rows)
+	return one[T](db, rows)
 }
 
 type scanner struct {

@@ -38,7 +38,7 @@ func Find[T any](ctx context.Context, db *DB, key ...any) (T, error) {
 	if err != nil {
 		return out, err
 	}
-	return one[T](rows)
+	return one[T](db, rows)
 }
 
 // Each runs a query and gives its rows one at a time, for results too large to
@@ -78,12 +78,12 @@ func Each[T any](ctx context.Context, db *DB, query constSQL, args ...any) iter.
 			}
 		}
 		if err := rows.Err(); err != nil {
-			yield(zero, dbErr(err))
+			yield(zero, db.failed(err))
 		}
 	}
 }
 
-func one[T any](rows *sql.Rows) (T, error) {
+func one[T any](db *DB, rows *sql.Rows) (T, error) {
 	var out, zero T
 	defer rows.Close()
 	s, err := newScanner[T](rows)
@@ -92,7 +92,7 @@ func one[T any](rows *sql.Rows) (T, error) {
 	}
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return zero, dbErr(err)
+			return zero, db.failed(err)
 		}
 		return zero, sql.ErrNoRows
 	}
@@ -103,7 +103,7 @@ func one[T any](rows *sql.Rows) (T, error) {
 		return zero, ErrManyRows
 	}
 	if err := rows.Err(); err != nil {
-		return zero, dbErr(err)
+		return zero, db.failed(err)
 	}
 	return out, rows.Close()
 }

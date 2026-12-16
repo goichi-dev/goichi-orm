@@ -696,6 +696,10 @@ serialization failure. It succeeds when run again from its start, which
 err := db.TxRetry(ctx, 3, func(tx *orm.DB) error { ... }) // up to 3 times
 ```
 
+A deadlock on MySQL and MariaDB rolls the whole transaction back, and every
+statement after it would be committed on its own. So nothing more runs in that
+transaction, and `Tx` returns `ErrRetry` even when `fn` ignored the error.
+
 `fn` starts over each time, so read the rows it updates inside it, and send the
 e-mail after `TxRetry`. The
 driver's error is still there for `errors.As`, with its own text.
