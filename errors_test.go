@@ -43,6 +43,8 @@ func TestErrorKinds(t *testing.T) {
 		{&MySQLError{Number: 1452, Message: "Cannot add or update a child row: a foreign key constraint fails (`d`.`v`, CONSTRAINT `v_fk` FOREIGN KEY (`p`) REFERENCES `p` (`id`))"}, ErrForeignKey, "v_fk"},
 		{&MySQLError{Number: 1213, Message: "Deadlock"}, ErrRetry, ""},
 		{&MySQLError{Number: 1205, Message: "Lock wait"}, ErrRetry, ""},
+		{&MySQLError{Number: 1020, Message: "Record has changed since last read in table 't'"}, ErrRetry, ""},
+		{&MySQLError{Number: 3572, Message: "Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set."}, ErrRetry, ""},
 		{&MySQLError{Number: 1064, Message: "syntax"}, nil, ""},
 		{Error{}, nil, ""},
 		{errors.New("plain"), nil, ""},
