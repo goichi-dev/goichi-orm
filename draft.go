@@ -82,30 +82,34 @@ func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 // that matter; AutoMigrate suits development and tests. AutoMigratePlan
 // shows what it would run.
 func AutoMigrate(ctx context.Context, db *DB, models ...any) error {
-	return db.locked(ctx, "AutoMigrate", defaultMigrationsTable, func(cdb *DB) error {
-		dr, err := buildDraft(ctx, cdb, models)
-		if err != nil {
-			return err
-		}
-		if err := dr.unsettled(); err != nil {
-			return err
-		}
-		if len(dr.stmts) == 0 {
-			return nil
-		}
-		run := func(q *DB) error {
-			for _, s := range dr.stmts {
-				if _, err := q.run(ctx, s, nil); err != nil {
-					return fmt.Errorf("orm: AutoMigrate: %w", err)
-				}
-			}
-			return nil
-		}
-		if cdb.dialect.kind == kindPostgres {
-			return cdb.Tx(ctx, run)
-		}
-		return run(cdb)
+	return db.locked(ctx, "AutoMigrate", defaultMigrationsTable, func(cdb *DB) (bool, error) {
+		return false, cdb.autoMigrate(ctx, models)
 	})
+}
+
+func (db *DB) autoMigrate(ctx context.Context, models []any) error {
+	dr, err := buildDraft(ctx, db, models)
+	if err != nil {
+		return err
+	}
+	if err := dr.unsettled(); err != nil {
+		return err
+	}
+	if len(dr.stmts) == 0 {
+		return nil
+	}
+	run := func(q *DB) error {
+		for _, s := range dr.stmts {
+			if _, err := q.run(ctx, s, nil); err != nil {
+				return fmt.Errorf("orm: AutoMigrate: %w", err)
+			}
+		}
+		return nil
+	}
+	if db.dialect.kind == kindPostgres {
+		return db.Tx(ctx, run)
+	}
+	return run(db)
 }
 
 // AutoMigratePlan returns the statements AutoMigrate would run now, or the

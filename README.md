@@ -91,7 +91,8 @@ for the upsert syntax.
   `NOT IN (NULL)` would match nothing).
 - `@name` is read only when named values are given, and never in `<@`, `@>`
   or `@@`.
-- Error messages never contain the values.
+- Error messages of this package never contain the values; the database's own
+  can.
 
 ## SQL injection does not compile
 
@@ -154,7 +155,8 @@ is none). `T` is a struct, a pointer to one, or one column's type (`int64`,
 - Columns go to fields by the name in the [tag](#tags), or else the field name
   in snake_case (`UserID` -> `user_id`). `orm:"-"` skips a field. Embedded
   structs are flattened.
-- A column with no field is an error, not dropped. NULL into a non-nullable
+- A column with no field is an error, not dropped. So is one returned twice, as
+  `SELECT *` of a JOIN does with `id`: list the columns, or use `AS`. NULL into a non-nullable
   field is an error from `database/sql`, not a zero value.
 - No rows from `Select` is an empty slice, never nil.
 
@@ -234,8 +236,9 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   part is an error, never `WHERE id = 0`.
 - `UpdateWhere` and `DeleteWhere` refuse an empty condition (`ErrNoCondition`);
   to mean every row, write it: `"1 = 1"`. The keys of `UpdateWhere`'s map
-  are checked against the struct's columns before any SQL is built, so they
-  may come from a request.
+  are checked against the struct's columns before any SQL is built, and cannot
+  be the primary key. Do not copy the names of a request into it: the client
+  would choose which columns to change.
 - `InsertAll` splits rows so that no statement has more than 65,535 values,
   and runs the statements in one transaction (a savepoint inside one), so a
   failure leaves no rows behind.
@@ -572,8 +575,10 @@ a DB uses savepoints. goichi-orm does not import sqlx.
 ## Seeing the SQL
 
 `orm.OnQuery(fn)` gets every statement as sent (with placeholders), the number
-of values, the duration and the error. The values themselves are never passed,
-so logs cannot leak personal data through it.
+of values, the duration and the error. The values themselves are never passed.
+The error is the driver's, and a database can quote a value in it (MySQL:
+`Duplicate entry 'x' for key`), so do not log `q.Err` where personal data may
+not go.
 
 ## Planned
 

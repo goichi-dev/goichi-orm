@@ -57,6 +57,9 @@ type beginner interface {
 
 // Query describes one statement for the OnQuery hook. SQL is the statement as
 // sent, with placeholders; the values are never included, only their count.
+// Err is the driver's, and a database may quote a value in it, as MySQL does in
+// "Duplicate entry 'x' for key": keep it out of logs that must not hold
+// personal data.
 type Query struct {
 	SQL      string
 	Args     int
@@ -226,6 +229,9 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 		return err
 	}
 	done = true
-	_, err := db.Exec(ctx, constSQL("RELEASE SAVEPOINT "+name))
-	return err
+	if _, err := db.Exec(ctx, constSQL("RELEASE SAVEPOINT "+name)); err != nil {
+		_, rbErr := db.Exec(context.WithoutCancel(ctx), constSQL("ROLLBACK TO SAVEPOINT "+name))
+		return errors.Join(err, rbErr)
+	}
+	return nil
 }

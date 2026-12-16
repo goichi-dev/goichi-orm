@@ -426,7 +426,7 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 			if err := setStyle(styleQuestion); err != nil {
 				return nil, err
 			}
-			p.params = append(p.params, param{at: i, end: i + 1, pos: position(q[:i])})
+			p.params = append(p.params, param{at: i, end: i + 1, pos: position(q[:i], q[i+1:])})
 			i++
 		case c == '@' && named:
 			if i+1 < n && q[i+1] == '@' {
@@ -441,7 +441,7 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 				if err := setStyle(styleNamed); err != nil {
 					return nil, err
 				}
-				p.params = append(p.params, param{at: i, end: j, name: q[i+1 : j], pos: position(q[:i])})
+				p.params = append(p.params, param{at: i, end: j, name: q[i+1 : j], pos: position(q[:i], q[j:])})
 				i = j
 				continue
 			}

@@ -246,6 +246,10 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			continue
 		}
 		if !f.IsExported() {
+			if _, ok := f.Tag.Lookup("orm"); ok {
+				m.err = fmt.Errorf("orm: %s.%s: %w", t, f.Name, errHidden)
+				return
+			}
 			continue
 		}
 		if err != nil {

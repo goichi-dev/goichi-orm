@@ -100,13 +100,13 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 	if len(rows) == 0 {
 		return nil
 	}
-	now := time.Now()
+	at := now()
 	user, hasUser, err := m.userOf(ctx)
 	if err != nil {
 		return err
 	}
 	for i, rv := range rows {
-		if err := stampInsert(m, rv, now, user, hasUser); err != nil {
+		if err := stampInsert(m, rv, at, user, hasUser); err != nil {
 			return err
 		}
 		if err := m.checkKey(rv, true); err != nil {
@@ -231,6 +231,9 @@ rows:
 			v, null := keyValue(rv.FieldByIndex(m.cols[p.col].index))
 			if null {
 				continue rows
+			}
+			if at, ok := v.(time.Time); ok {
+				v = at.UTC().Truncate(time.Microsecond).String()
 			}
 			s := fmt.Sprintf("%T %#v", v, v)
 			switch p.fn {
