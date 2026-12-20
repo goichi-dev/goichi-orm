@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
 ### Added
 
 - `orm.New(db, orm.Postgres | orm.MySQL)` over any `database/sql` querier,
