@@ -238,6 +238,7 @@ A field needs no tag when its column is the name in snake_case.
 | `omitzero` | on insert, leave a zero value to the column's `DEFAULT` |
 | `readonly` | read, never written |
 | `version` | an integer that stops [lost updates](#two-people-editing-one-row) |
+| `json` | the field is kept as [JSON](#json) |
 | `type=...`, `size=...`, `notnull`, `default=...` | for `Draft` and `AutoMigrate` |
 
 - An option that does not exist is an error, so `primary` for `pk` cannot pass
@@ -248,7 +249,7 @@ A field needs no tag when its column is the name in snake_case.
   tag: `db:"default"`.
 - A `db` tag (sqlx) takes the same form, and is added to the `orm` one.
   GORM's `column`, `type`, `size`, `not null`, `default`, `primaryKey`,
-  `unique`, `uniqueIndex`, `->` and `-` are read too, so GORM models work
+  `unique`, `uniqueIndex`, `serializer:json`, `->` and `-` are read too, so GORM models work
   unchanged. Where they disagree `orm` wins, then `db`.
 
 ## Writing rows
@@ -371,6 +372,24 @@ pulse := v.Vitals.V.Pulse
 
 In the JSON of an API the field is the value alone. JSON that does not fit the
 type is an error that names the field and not what was in it.
+
+A field of any type can be kept as JSON with the tag option `json`, or GORM's
+`serializer:json`, so GORM models need no change:
+
+```go
+type Visit struct {
+	ID     int64
+	Tags   []string `orm:"json"`
+	Vitals Vitals   `gorm:"serializer:json"`
+	Extra  *Vitals  `orm:"json"` // NULL-able
+}
+```
+
+It is written as JSON text wherever the struct is written (`Insert`, `Update`,
+`Upsert`) and in `UpdateWhere`, which takes the Go value, not JSON text. NULL
+reads as nil into a pointer, map, slice or interface, and is an error for any
+other type. A key or a version cannot be one, and another GORM serializer
+(`gob`, `unixtime`) is an error.
 
 ## UUID
 

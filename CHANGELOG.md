@@ -7,6 +7,19 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- A field of any type kept as JSON: tag option `json`, or GORM's
+  `serializer:json`, read as GORM models write it. Written as JSON text by every
+  write and by `UpdateWhere`; `Draft` gives it `JSONB` / `JSON`; `Check` wants a
+  JSON or text column. NULL is nil for a pointer, map, slice or interface and an
+  error otherwise.
+
+### Changed
+
+- A GORM `serializer` other than `json` is an error: the field was read and
+  written as it is, which fails or stores something else.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

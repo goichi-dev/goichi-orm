@@ -410,6 +410,12 @@ func (dr *draft) column(m *model, ci int) colSpec {
 		spec.todo = fmt.Sprintf("column %s is tagged omitzero but has no default=...; add its DEFAULT by hand", c.name)
 		return spec
 	}
+	if spec.typ == "" && c.tag.json {
+		spec.typ = "JSON"
+		if dr.d.kind == kindPostgres {
+			spec.typ = "JSONB"
+		}
+	}
 	if spec.typ == "" {
 		spec.typ = dr.goType(t, size, ci == m.autoPK)
 		if spec.typ == "" {

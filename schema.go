@@ -142,7 +142,11 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		used[j] = true
 		dc := cols[j]
 		f := m.typ.FieldByIndex(c.index)
-		if p := fieldFits(f.Type, dc.Type); p != "" {
+		if c.tag.json {
+			if !hasAny(strings.ToLower(dc.Type), "json", "char", "text") {
+				add("column %s is %s, which a field tagged json cannot read", c.name, dc.Type)
+			}
+		} else if p := fieldFits(f.Type, dc.Type); p != "" {
 			add("column %s is %s, %s", c.name, dc.Type, p)
 		}
 		if dc.Nullable && !canHoldNull(f.Type) {
