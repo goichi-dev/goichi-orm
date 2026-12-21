@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,12 +16,15 @@ var (
 	plans       sync.Map
 	scannerType = reflect.TypeFor[sql.Scanner]()
 	timeType    = reflect.TypeFor[time.Time]()
+	mapType     = reflect.TypeFor[map[string]any]()
+	binaryTypes = []string{"BYTEA", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY"}
 )
 
 type typePlan struct {
 	typ    reflect.Type
 	scalar bool
 	ptr    bool
+	isMap  bool
 	fields map[string]fieldRef
 	err    error
 }
@@ -34,9 +38,15 @@ type fieldRef struct {
 
 // Select runs a query and returns every row as a T: a struct (columns go to
 // fields by the name in their `orm` or `db` tag, then `gorm:"column:..."`, then
-// the field name in snake_case), a pointer to one, or a single-column value such as int64,
-// string or time.Time. A column that has no field is an error, not dropped, and so
-// is one returned twice, as SELECT * of a JOIN does with id.
+// the field name in snake_case), a pointer to one, a single-column value such as int64,
+// string or time.Time, or a map[string]any keyed by column name. A column that
+// has no field is an error, not dropped, and so is one returned twice, as SELECT *
+// of a JOIN does with id.
+//
+// In a map[string]any, NULL is nil and text is a string, also where the driver
+// returns bytes, as MySQL's does; only binary columns (BYTEA, BLOB, BINARY) stay
+// []byte. Numbers are what the driver returns: int64 or float64, and DECIMAL /
+// NUMERIC as a string, so no digit is lost.
 // No rows is an empty slice, not an error. The query must be a constant, so
 // text from a request does not compile; see Unsafe for queries made at run
 // time.
@@ -74,10 +84,13 @@ func Get[T any](ctx context.Context, db *DB, query constSQL, args ...any) (T, er
 }
 
 type scanner struct {
-	plan  *typePlan
-	index [][]int
-	dest  []any
-	json  []jsonDest
+	plan   *typePlan
+	index  [][]int
+	dest   []any
+	json   []jsonDest
+	cols   []string
+	vals   []any
+	binary []bool
 }
 
 func newScanner[T any](rows *sql.Rows) (*scanner, error) {
@@ -90,6 +103,9 @@ func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 		return nil, err
 	}
 	s := &scanner{plan: plan, dest: make([]any, len(cols))}
+	if plan.isMap {
+		return s, s.forMap(rows, cols)
+	}
 	if plan.scalar {
 		if len(cols) != 1 {
 			return nil, fmt.Errorf("orm: %d columns cannot be read into %s; select one column or use a struct", len(cols), plan.typ)
@@ -121,7 +137,47 @@ func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 	return s, nil
 }
 
+func (s *scanner) forMap(rows *sql.Rows, cols []string) error {
+	for i, col := range cols {
+		if slices.Contains(cols[:i], col) {
+			return fmt.Errorf("orm: the query returns column %q twice, and a map has one key for it; list the columns, or name one with AS", col)
+		}
+	}
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return err
+	}
+	s.cols = cols
+	s.vals = make([]any, len(cols))
+	s.binary = make([]bool, len(cols))
+	for i, ct := range types {
+		s.binary[i] = slices.Contains(binaryTypes, strings.ToUpper(ct.DatabaseTypeName()))
+		s.dest[i] = &s.vals[i]
+	}
+	return nil
+}
+
+func (s *scanner) scanMap(rows *sql.Rows, out *map[string]any) error {
+	clear(s.vals)
+	if err := rows.Scan(s.dest...); err != nil {
+		return err
+	}
+	m := make(map[string]any, len(s.cols))
+	for i, col := range s.cols {
+		v := s.vals[i]
+		if b, ok := v.([]byte); ok && !s.binary[i] {
+			v = string(b)
+		}
+		m[col] = v
+	}
+	*out = m
+	return nil
+}
+
 func (s *scanner) scan(rows *sql.Rows, out any) error {
+	if s.plan.isMap {
+		return s.scanMap(rows, out.(*map[string]any))
+	}
 	v := reflect.ValueOf(out).Elem()
 	if s.plan.ptr {
 		elem := reflect.New(v.Type().Elem())
@@ -147,7 +203,7 @@ func planFor(t reflect.Type) *typePlan {
 	if p, ok := plans.Load(t); ok {
 		return p.(*typePlan)
 	}
-	p := &typePlan{typ: t}
+	p := &typePlan{typ: t, isMap: t == mapType}
 	base := t
 	if t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct {
 		p.ptr = true
