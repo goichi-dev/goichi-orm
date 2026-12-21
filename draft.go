@@ -84,6 +84,9 @@ func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 // that matter; AutoMigrate suits development and tests. AutoMigratePlan
 // shows what it would run.
 func AutoMigrate(ctx context.Context, db *DB, models ...any) error {
+	if db.cfg.readOnly {
+		return fmt.Errorf("%w: AutoMigrate", ErrReadOnly)
+	}
 	return db.locked(ctx, "AutoMigrate", defaultMigrationsTable, func(cdb *DB) (bool, error) {
 		return false, cdb.autoMigrate(ctx, models)
 	})

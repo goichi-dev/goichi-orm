@@ -22,6 +22,9 @@ version is bumped for breaking changes.
 - `orm.Expr(sql, args...)`: a value of `UpdateWhere`'s set that the database
   computes, as `gorm.Expr` is (`stock - ?`, `NOW()`, `TO_BASE64(?)`). The SQL is a
   constant and the values are parameters; anywhere else it is an error.
+- `orm.ReadOnly()`: a DB that refuses every write before it is sent
+  (`ErrReadOnly`), `Migrate` and `AutoMigrate` included, and begins read-only
+  transactions.
 
 ### Changed
 
