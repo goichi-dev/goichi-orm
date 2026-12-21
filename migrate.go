@@ -702,6 +702,10 @@ func nextWord(d Dialect, s string) (word, rest string) {
 		case c == '#' && !pg:
 			i = skipLine(s, i, pg)
 		case c == '/' && i+1 < len(s) && s[i+1] == '*':
+			if j, ok := execComment(s, i, pg); ok {
+				i = j
+				continue
+			}
 			i, _ = skipBlock(s, i, pg)
 		default:
 			j := i

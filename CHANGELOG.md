@@ -7,6 +7,13 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- On MySQL and MariaDB the text of a `/*! ... */` or `/*M! ... */` comment is
+  read as SQL, as the server runs it: `Exec` refuses a `COMMIT` or a `CREATE`
+  hidden in one inside `Tx`, a `FOR UPDATE` in one outside a transaction is an
+  error, and a `?` in one is a placeholder.
+
 ### Added
 
 - Indexes that are not unique: tag option `index` / `index=name`, and GORM's

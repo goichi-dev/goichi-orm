@@ -424,6 +424,10 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 		case c == '#' && !pg:
 			i = skipLine(q, i, pg)
 		case c == '/' && i+1 < n && q[i+1] == '*':
+			if j, ok := execComment(q, i, pg); ok {
+				i = j
+				continue
+			}
 			end, ok := skipBlock(q, i, pg)
 			if !ok {
 				return nil, errors.New("orm: unterminated comment")
@@ -587,6 +591,27 @@ func skipLine(q string, i int, pg bool) int {
 		return i + j + 1
 	}
 	return len(q)
+}
+
+// execComment skips the opening of a MySQL /*! or MariaDB /*M! comment, with
+// its version number, and returns where its text starts: the server runs that
+// text, so it is read as SQL, not skipped. ok is false for any other comment.
+func execComment(q string, i int, pg bool) (int, bool) {
+	if pg {
+		return 0, false
+	}
+	j := i + 2
+	if j < len(q) && q[j] == 'M' {
+		j++
+	}
+	if j >= len(q) || q[j] != '!' || !strings.Contains(q[j:], "*/") {
+		return 0, false
+	}
+	j++
+	for k := 0; k < 6 && j < len(q) && isDigit(q[j]); k++ {
+		j++
+	}
+	return j, true
 }
 
 func skipBlock(q string, i int, nested bool) (int, bool) {
