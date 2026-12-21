@@ -135,3 +135,68 @@ jobs:
         run: go test -run '^$' -fuzz FuzzSplitSQL -fuzztime 1m .
       - name: fuzz the read-only check
         run: go test -run '^$' -fuzz FuzzReadOnly -fuzztime 1m .
+
+  database-versions:
+    name: databases (${{ matrix.set }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - set: oldest
+            postgres: postgres:14-alpine@sha256:e7d9e6aac7fe3232f7661da103aebc0ce38b04105b46af5e9edd5ef6bc343f20
+            mysql: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+            mariadb: mariadb:10.11@sha256:c337adf7a93246ddfda55015e45c8c7a0c7cb04674e4fcde7f8c471dd4f1cf71
+          - set: newest
+            postgres: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+            mysql: mysql:9@sha256:2649e23cc0ddb47550b1d4159662390e43a2326a190ae40365479ef94bded9c0
+            mariadb: mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
+    services:
+      postgres:
+        image: ${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: orm
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      mysql:
+        image: ${{ matrix.mysql }}
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: orm
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ptest"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 60
+      mariadb:
+        image: ${{ matrix.mariadb }}
+        env:
+          MARIADB_ROOT_PASSWORD: test
+          MARIADB_DATABASE: orm
+        ports: ['3307:3306']
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 60
+    env:
+      GOICHI_ORM_POSTGRES: postgres://postgres:test@127.0.0.1:5432/orm?sslmode=disable
+      GOICHI_ORM_MYSQL: root:test@tcp(127.0.0.1:3306)/orm?parseTime=true&loc=UTC
+      GOICHI_ORM_MARIADB: root:test@tcp(127.0.0.1:3307)/orm?parseTime=true&loc=UTC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          check-latest: true
+          cache: false
+      - name: integration tests
+        working-directory: itest
+        run: go test -race -count=1 -v ./...
