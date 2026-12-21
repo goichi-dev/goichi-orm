@@ -14,6 +14,8 @@ version is bumped for breaking changes.
   hidden in one inside `Tx`, a `FOR UPDATE` in one outside a transaction is an
   error, and a `?` in one is a placeholder.
 
+## [0.2.0] - 2026-12-21
+
 ### Added
 
 - Indexes that are not unique: tag option `index` / `index=name`, and GORM's
