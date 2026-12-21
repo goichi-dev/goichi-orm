@@ -235,6 +235,7 @@ A field needs no tag when its column is the name in snake_case.
 |---|---|
 | `pk` | part of the primary key |
 | `unique`, `unique=name` | a unique index; the same name on several fields is one index |
+| `index`, `index=name` | an index that is not unique, named as `unique` is; for `Check`, `Draft` and `AutoMigrate` |
 | `omitzero` | on insert, leave a zero value to the column's `DEFAULT` |
 | `readonly` | read, never written |
 | `version` | an integer that stops [lost updates](#two-people-editing-one-row) |
@@ -249,8 +250,16 @@ A field needs no tag when its column is the name in snake_case.
   tag: `db:"default"`.
 - A `db` tag (sqlx) takes the same form, and is added to the `orm` one.
   GORM's `column`, `type`, `size`, `not null`, `default`, `primaryKey`,
-  `unique`, `uniqueIndex`, `serializer:json`, `->` and `-` are read too, so GORM models work
+  `unique`, `uniqueIndex`, `index`, `serializer:json`, `->` and `-` are read too, so GORM models work
   unchanged. Where they disagree `orm` wins, then `db`.
+- An index without a name is `<table>_<columns>_idx`. The columns of an index
+  named on several fields come in field order, or in the order of GORM's
+  `priority`. GORM's `index:name,unique` is a unique key and `type:gin` (any
+  method) is written `USING gin` on Postgres. An index with GORM's `where`,
+  `expression`, `sort`, `length` or `class` is not written for you: `Check`
+  looks for it by name, and `Draft` leaves a TODO to write it by hand.
+- An index that a unique key or the primary key already gives, the same
+  columns in the same order, is not made twice.
 
 ## Writing rows
 
@@ -560,6 +569,10 @@ Run it at startup or in CI. It reports:
   INSERT privilege on the table;
 - on MySQL and MariaDB, a unique index of the table that the struct does not
   declare, since any unique key starts an upsert's update there;
+- an index declared in the struct that no index of the table covers: the same
+  columns in the same order, and the same method on Postgres, under any name,
+  so the `idx_...` names GORM gave count; an index with GORM's `where` or
+  `expression` is looked up by name;
 - on MySQL and MariaDB, an `sql_mode` that is not strict: text that is too long is
   cut and a number that does not fit is changed, without an error.
 
@@ -638,8 +651,8 @@ draft, err := orm.Draft(ctx, db, Patient{}, OPDVisit{}, Login{})
 
 `Draft` compares the structs with the database, as `Check` does, and writes
 only what can be added: `CREATE TABLE` for a missing table (with its primary
-key and declared unique indexes), `ADD COLUMN` for a missing column and
-`CREATE UNIQUE INDEX` for a declared unique key the table lacks. It never
+key, declared unique keys and indexes), `ADD COLUMN` for a missing column,
+and `CREATE UNIQUE INDEX` or `CREATE INDEX` for a declared one the table lacks. It never
 drops, renames or changes what exists. Everything else `Check` would report,
 a column type it cannot choose and an index name already used for something
 else come out as `-- TODO` comments for you to settle by hand. It returns ""
@@ -678,7 +691,7 @@ plan, err := orm.AutoMigratePlan(ctx, db, Patient{}, OPDVisit{}) // what it woul
 
 `AutoMigrate` runs what `Draft` writes, and only when the draft has no
 `-- TODO`: otherwise it returns them as the error and runs nothing. So it
-creates tables, adds columns and unique indexes, and never drops, renames or
+creates tables, adds columns, unique keys and indexes, and never drops, renames or
 changes a type, NULL-ability or a primary key. It takes the lock that
 `Migrate` takes with the default table. On Postgres the whole run is one
 transaction; on MySQL and MariaDB a run that fails midway is completed by the

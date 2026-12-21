@@ -15,6 +15,7 @@ const (
 	fixTable
 	fixColumn
 	fixUnique
+	fixIndex
 )
 
 var nullableKinds = []reflect.Kind{reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map}
@@ -30,6 +31,20 @@ type dbIndexPart struct {
 	Index string         `db:"index_name"`
 	Col   sql.NullString `db:"col"`
 	Expr  sql.NullString `db:"expr"`
+}
+
+type dbIndexColumn struct {
+	Index  string         `db:"index_name"`
+	Method string         `db:"method"`
+	Whole  bool           `db:"whole"`
+	Col    sql.NullString `db:"col"`
+}
+
+type dbPlainIndex struct {
+	name   string
+	method string
+	cols   []string
+	usable bool
 }
 
 type fixKind int
@@ -58,7 +73,10 @@ type dbIndex struct {
 // a NULL-able column read into a field that cannot be NULL, a NOT NULL
 // column without a default that the struct does not write, a primary key
 // that differs, a database-numbered key without a default, a declared unique
-// key the table does not have, and on MySQL and MariaDB a unique key of the
+// key the table does not have, a declared index no index of the table covers
+// (the same columns in the same order and method, under any name; one with
+// GORM options such as where or expression is looked up by name), and on
+// MySQL and MariaDB a unique key of the
 // table the struct does not declare, since there any unique key starts an
 // upsert's update, and an sql_mode that is not strict.
 func Check(ctx context.Context, db *DB, models ...any) error {
@@ -173,9 +191,70 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		add("primary key is %s, the struct says (%s)", have, strings.Join(want, ", "))
 	}
 	if db.dialect.kind == kindPostgres {
-		return m.checkPgUniques(ctx, db, problems, missing)
+		problems, err = m.checkPgUniques(ctx, db, problems, missing)
+	} else {
+		problems = m.checkMySQLUniques(db.dialect, indexes, problems)
 	}
-	return m.checkMySQLUniques(db.dialect, indexes, problems), nil
+	if err != nil || len(m.indexes) == 0 {
+		return problems, err
+	}
+	return m.checkIndexes(ctx, db, schema, table, problems, missing, same)
+}
+
+func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, problems []problem, missing map[int]bool, same func(a, b string) bool) ([]problem, error) {
+	var (
+		rows []dbIndexColumn
+		err  error
+	)
+	if db.dialect.kind == kindPostgres {
+		rows, err = Select[dbIndexColumn](ctx, db, `SELECT c.relname AS index_name, am.amname AS method, i.indpred IS NULL AS whole, a.attname AS col
+			FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam
+			CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, n)
+			LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+			WHERE i.indrelid = to_regclass(?) AND k.n <= i.indnkeyatts ORDER BY c.relname, k.n`, m.quoted.ansi)
+	} else {
+		rows, err = Select[dbIndexColumn](ctx, db, `SELECT INDEX_NAME AS index_name, LOWER(INDEX_TYPE) AS method, TRUE AS whole, COLUMN_NAME AS col
+			FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
+			ORDER BY INDEX_NAME, SEQ_IN_INDEX`, schema, table)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var have []dbPlainIndex
+	for _, r := range rows {
+		if n := len(have); n == 0 || have[n-1].name != r.Index {
+			have = append(have, dbPlainIndex{name: r.Index, method: r.Method, usable: r.Whole})
+		}
+		ix := &have[len(have)-1]
+		ix.cols = append(ix.cols, r.Col.String)
+		ix.usable = ix.usable && r.Col.Valid
+	}
+	for xi, ix := range m.indexes {
+		if ix.opaque || (ix.method != "" && db.dialect.kind == kindMySQL) {
+			if !slices.ContainsFunc(have, func(h dbPlainIndex) bool { return same(h.name, ix.name) }) {
+				problems = append(problems, problem{text: fmt.Sprintf("index %s is missing; its GORM options (where, expression, a method on %s and the like) are not written by this package, so create it by hand", ix.name, db.dialect)})
+			}
+			continue
+		}
+		if slices.ContainsFunc(ix.parts, func(p keyPart) bool { return missing[p.col] }) {
+			problems = append(problems, problem{text: fmt.Sprintf("no index on %s", m.describe(ix)), fix: fixIndex, ref: xi})
+			continue
+		}
+		want := make([]string, len(ix.parts))
+		for i, p := range ix.parts {
+			want[i] = m.cols[p.col].name
+		}
+		method := ix.method
+		if method == "" {
+			method = "btree"
+		}
+		if !slices.ContainsFunc(have, func(h dbPlainIndex) bool {
+			return h.usable && (h.method == method || (ix.method == "" && h.method == "hash")) && slices.EqualFunc(want, h.cols, same)
+		}) {
+			problems = append(problems, problem{text: fmt.Sprintf("no index on %s", m.describe(ix)), fix: fixIndex, ref: xi})
+		}
+	}
+	return problems, nil
 }
 
 func pgCatalog(ctx context.Context, db *DB, table string) ([]dbColumn, []string, error) {
