@@ -133,3 +133,5 @@ jobs:
         run: go test -run '^$' -fuzz FuzzBind -fuzztime 2m .
       - name: fuzz the migration statement splitter
         run: go test -run '^$' -fuzz FuzzSplitSQL -fuzztime 1m .
+      - name: fuzz the read-only check
+        run: go test -run '^$' -fuzz FuzzReadOnly -fuzztime 1m .

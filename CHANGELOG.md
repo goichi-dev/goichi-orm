@@ -31,6 +31,9 @@ version is bumped for breaking changes.
 
 ### Changed
 
+- GORM's `uniqueIndex` reads `priority`, as `index` does, so a composite key
+  has GORM's column order; with `sort`, `length` or another option it is looked
+  up by name instead of being taken as a plain unique key.
 - `Check` and `AutoMigrate` now read GORM's `index` tags, which they ignored:
   a model with `gorm:"index"` on a table that lacks the index gets a problem from
   `Check`, and `AutoMigrate` creates the index.

@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+var mapDrivers int
 
 type mapDriver struct {
 	cols  []string
@@ -52,7 +55,8 @@ func (r *mapRows) Next(dest []driver.Value) error {
 }
 
 func mapDB(t *testing.T, d *mapDriver) *DB {
-	name := "orm-map-" + t.Name()
+	mapDrivers++
+	name := fmt.Sprintf("orm-map-%d", mapDrivers)
 	sql.Register(name, d)
 	sqlDB, err := sql.Open(name, "")
 	if err != nil {
@@ -108,5 +112,9 @@ func TestSelectMapTwice(t *testing.T) {
 	_, err := Select[map[string]any](context.Background(), db, "SELECT * FROM a JOIN b ON b.a_id = a.id")
 	if err == nil || !strings.Contains(err.Error(), `"id" twice`) {
 		t.Errorf("a column returned twice: %v", err)
+	}
+	db = mapDB(t, &mapDriver{cols: []string{"id", ""}, types: []string{"BIGINT", "VARCHAR"}, rows: [][]driver.Value{{int64(1), "x"}}})
+	if _, err := Select[map[string]any](context.Background(), db, "SELECT id, '' FROM a"); err == nil || !strings.Contains(err.Error(), "no name") {
+		t.Errorf("a column with no name: %v", err)
 	}
 }

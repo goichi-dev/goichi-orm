@@ -211,7 +211,7 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 			FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam
 			CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, n)
 			LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-			WHERE i.indrelid = to_regclass(?) AND k.n <= i.indnkeyatts ORDER BY c.relname, k.n`, m.quoted.ansi)
+			WHERE i.indrelid = to_regclass(?) AND i.indisvalid AND k.n <= i.indnkeyatts ORDER BY c.relname, k.n`, m.quoted.ansi)
 	} else {
 		rows, err = Select[dbIndexColumn](ctx, db, `SELECT INDEX_NAME AS index_name, LOWER(INDEX_TYPE) AS method, TRUE AS whole, COLUMN_NAME AS col
 			FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
@@ -249,7 +249,7 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 			method = "btree"
 		}
 		if !slices.ContainsFunc(have, func(h dbPlainIndex) bool {
-			return h.usable && (h.method == method || (ix.method == "" && h.method == "hash")) && slices.EqualFunc(want, h.cols, same)
+			return h.usable && (h.method == method || (ix.method == "" && h.method == "hash" && db.dialect.kind == kindMySQL)) && slices.EqualFunc(want, h.cols, same)
 		}) {
 			problems = append(problems, problem{text: fmt.Sprintf("no index on %s", m.describe(ix)), fix: fixIndex, ref: xi})
 		}

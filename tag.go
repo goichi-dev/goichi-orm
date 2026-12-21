@@ -201,12 +201,7 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 		case "unique":
 			t.uniques = append(t.uniques, uniqueTag{})
 		case "uniqueindex":
-			group, rest, _ := strings.Cut(v, ",")
-			lower := strings.ToLower(rest)
-			t.uniques = append(t.uniques, uniqueTag{
-				group:  strings.TrimSpace(group),
-				opaque: strings.Contains(lower, "where:") || strings.Contains(lower, "expression:"),
-			})
+			t.readGORMIndex(v + ",unique")
 		case "index":
 			t.readGORMIndex(v)
 		}
