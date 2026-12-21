@@ -19,6 +19,9 @@ version is bumped for breaking changes.
   write and by `UpdateWhere`; `Draft` gives it `JSONB` / `JSON`; `Check` wants a
   JSON or text column. NULL is nil for a pointer, map, slice or interface and an
   error otherwise.
+- `orm.Expr(sql, args...)`: a value of `UpdateWhere`'s set that the database
+  computes, as `gorm.Expr` is (`stock - ?`, `NOW()`, `TO_BASE64(?)`). The SQL is a
+  constant and the values are parameters; anywhere else it is an error.
 
 ### Changed
 
