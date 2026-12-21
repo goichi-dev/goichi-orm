@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	orm "github.com/goichi-dev/goichi-orm"
@@ -38,21 +39,16 @@ func TestReadOnly(t *testing.T) {
 		if err := orm.Insert(ctx, ro, &roItem{Name: "x"}); !errors.Is(err, orm.ErrReadOnly) {
 			t.Fatal(err)
 		}
-		var sent error
 		err = ro.Tx(ctx, func(tx *orm.DB) error {
 			if _, err := orm.Get[roItem](ctx, tx, "SELECT id, name FROM ro_items WHERE name = ?", "tea"); err != nil {
-				return err
+				t.Error(err)
 			}
-			_, sent = tx.Querier().ExecContext(ctx, "INSERT INTO ro_items (name) VALUES ('x')")
-			return nil
+			_, err := tx.Querier().ExecContext(ctx, "INSERT INTO ro_items (name) VALUES ('x')")
+			return err
 		})
-		if err != nil {
-			t.Fatal(err)
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "read") {
+			t.Fatalf("the database took an INSERT in a transaction ReadOnly began: %v", err)
 		}
-		if sent == nil {
-			t.Fatal("the database took an INSERT in a transaction ReadOnly began")
-		}
-		t.Logf("read-only transaction refused: %v", sent)
 		var n int
 		if err := sqlDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM ro_items").Scan(&n); err != nil || n != 1 {
 			t.Fatal(n, err)
