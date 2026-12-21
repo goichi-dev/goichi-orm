@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -114,4 +115,44 @@ func TestReadOnlyWrites(t *testing.T) {
 	if b.opts != nil {
 		t.Errorf("a DB that writes begins %+v", b.opts)
 	}
+}
+
+func FuzzReadOnly(f *testing.F) {
+	for _, s := range []string{
+		"SELECT 1", "SELECT 'x; DELETE FROM a'", "SELECT 1; DELETE FROM a", "SELECT $$;$$, 1", "SELECT $a$ $$; $a$",
+		"SELECT E'\\'; DELETE FROM a; --'", "SELECT 1 -- ;\nFROM a", "SELECT /* /* */ ; */ 1", "SELECT `a;b` FROM t # ;\n",
+		"WITH d AS (DELETE FROM a RETURNING *) SELECT * FROM d", "SELECT \"x\"\"; DELETE\" FROM a", "SELECT 'a\\'; DELETE FROM b; -- '",
+		"SELECT 1--1;\nDELETE FROM a", "EXPLAIN ANALYZE SELECT 1", "SELECT * FROM a FOR UPDATE",
+	} {
+		f.Add(s, true)
+		f.Add(s, false)
+	}
+	f.Fuzz(func(t *testing.T, s string, pg bool) {
+		d := MySQL
+		if pg {
+			d = Postgres
+		}
+		db := New(&captured{}, d, ReadOnly())
+		if db.readOnlyErr(s) != nil {
+			return
+		}
+		stmts, err := splitSQL(d, s)
+		if err != nil {
+			return
+		}
+		if len(stmts) > 1 {
+			t.Fatalf("ReadOnly let %d statements through as one", len(stmts))
+		}
+		for _, st := range stmts {
+			if strings.ContainsAny(st, "'\"`$-#/.") {
+				continue
+			}
+			words := strings.FieldsFunc(strings.ToUpper(st), func(r rune) bool { return r < 128 && !isIdent(byte(r)) })
+			for _, w := range words {
+				if slices.Contains(writeWords, w) {
+					t.Fatalf("ReadOnly let %s through with no quote or comment around it", w)
+				}
+			}
+		}
+	})
 }
