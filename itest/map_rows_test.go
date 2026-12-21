@@ -3,9 +3,10 @@ package itest
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	orm "github.com/goichi-dev/goichi-orm"
 )
@@ -36,10 +37,12 @@ func TestSelectMap(t *testing.T) {
 				t.Fatal(rows, err)
 			}
 			m := rows[0]
-			for _, k := range []string{"seen", "ok", "meta"} {
-				t.Logf("args=%d %s: %T %v", len(args), k, m[k], m[k])
+			var ok any = int64(1)
+			if d == orm.Postgres {
+				ok = true
 			}
-			want := map[string]any{"id": int64(1), "name": "ชาเขียว", "price": "12.30", "photo": []byte{0xff, 0x00}, "note": nil}
+			want := map[string]any{"id": int64(1), "name": "ชาเขียว", "price": "12.30", "photo": []byte{0xff, 0x00}, "note": nil,
+				"seen": time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC), "ok": ok}
 			for k, v := range want {
 				if !reflect.DeepEqual(m[k], v) {
 					t.Errorf("args=%d %s = %#v (%T), want %#v", len(args), k, m[k], m[k], v)
@@ -48,8 +51,8 @@ func TestSelectMap(t *testing.T) {
 			if len(m) != 8 {
 				t.Errorf("keys: %v", m)
 			}
-			if _, isBytes := m["meta"].([]byte); isBytes {
-				t.Errorf("args=%d meta is bytes: %s", len(args), fmt.Sprint(m["meta"]))
+			if meta, isText := m["meta"].(string); !isText || strings.ReplaceAll(meta, " ", "") != `{"a":1}` {
+				t.Errorf("args=%d meta = %#v", len(args), m["meta"])
 			}
 		}
 		if _, err := orm.Select[map[string]any](ctx, db, "SELECT a.id, b.id FROM map_items a JOIN map_items b ON b.id = a.id"); err == nil {

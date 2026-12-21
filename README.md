@@ -197,7 +197,10 @@ rows, err := orm.Select[map[string]any](ctx, db, "SELECT hospcode, nhso_token FR
   that sqlx's `MapScan` hands over as they are; only binary columns (`BYTEA`,
   `BLOB`, `BINARY`) stay `[]byte`.
 - Numbers are what the driver returns: `int64`, `float64`, and `DECIMAL` /
-  `NUMERIC` as a string, so no digit is lost.
+  `NUMERIC` as a string, so no digit is lost. `BOOLEAN` is a `bool` on
+  Postgres and `int64` 0 or 1 on MySQL and MariaDB, where it is `TINYINT(1)`.
+  Dates are `time.Time`, on MySQL when the DSN has `parseTime=true` (a string
+  otherwise). JSON is its text.
 - A column returned twice is an error, as for a struct, where sqlx and GORM
   keep the last one.
 
