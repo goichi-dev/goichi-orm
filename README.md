@@ -19,6 +19,21 @@ go get github.com/goichi-dev/goichi-orm
 Go 1.27 or later. The module has no dependencies. It runs on `database/sql`, so you choose the
 driver: pgx's `stdlib`, `lib/pq` or `go-sql-driver/mysql`.
 
+## Supported databases
+
+Every change is tested on these servers:
+
+| database | oldest | also | newest |
+|---|---|---|---|
+| Postgres | 14 | 17 | 18 |
+| MySQL | 8.0 | 8.4 | 9 |
+| MariaDB | 10.11 | 11.4 | 11.8 |
+
+MySQL needs 8.0.19 or later: `Check` and `AutoMigrate` read the `EXPRESSION`
+column of `information_schema.STATISTICS` (8.0.13), and `Upsert` writes the
+`AS new` row alias (8.0.19). MySQL 5.7 is not supported. Older Postgres and
+MariaDB servers are not tested.
+
 ## Example
 
 ```go
