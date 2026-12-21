@@ -296,6 +296,10 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   are checked against the struct's columns before any SQL is built, and cannot
   be the primary key. Do not copy the names of a request into it: the client
   would choose which columns to change.
+- A value of `UpdateWhere` that the database computes is `orm.Expr`, GORM's
+  `gorm.Expr`: `map[string]any{"stock": orm.Expr("stock - ?", n), "seen_at":
+  orm.Expr("NOW()")}`. Its SQL is a constant like every query, and its
+  values are parameters. Used anywhere else it is an error.
 - `InsertAll` splits rows so that no statement has more than 65,535 values,
   and runs the statements in one transaction (a savepoint inside one), so a
   failure leaves no rows behind.

@@ -3,6 +3,7 @@ package orm
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
@@ -228,11 +229,31 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 	return n, err
 }
 
+// Expression is SQL that computes a value in UpdateWhere; see Expr.
+type Expression struct {
+	query string
+	args  []any
+}
+
+// Expr is a value of UpdateWhere's set that the database computes, such as
+// orm.Expr("stock - ?", n) or orm.Expr("NOW()"). query is a constant (see
+// Unsafe) with ? placeholders for args, which are parameters as everywhere.
+// Anywhere else it is an error.
+func Expr(query constSQL, args ...any) Expression {
+	return Expression{query: string(query), args: args}
+}
+
+// Value refuses an Expression used outside UpdateWhere, where it would be
+// sent as a value.
+func (e Expression) Value() (driver.Value, error) {
+	return nil, errors.New("orm: orm.Expr is only a value of UpdateWhere's set")
+}
+
 // UpdateWhere sets columns of T's table on the rows matching where and
 // returns the number changed. A column T does not have, a read-only one and the
 // primary key are errors. Do not fill set with whatever names a request holds:
 // they would be safe as SQL, but the client would choose which columns to
-// change. Values are always parameters. where is a constant
+// change. Values are always parameters; orm.Expr computes one in SQL. where is a constant
 // (see Unsafe), uses ? placeholders and cannot be empty. UpdatedAt is set to
 // now unless set lists it, and UpdatedBy as in Update. A version goes up by one
 // and cannot be set; add "version = ?" to where to check it.
@@ -264,6 +285,9 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 		}
 		if _, dup := vals[ci]; dup {
 			return 0, fmt.Errorf("orm: column %s given twice", m.cols[ci].name)
+		}
+		if e, ok := v.(Expression); ok && strings.TrimSpace(e.query) == "" {
+			return 0, fmt.Errorf("orm: orm.Expr for column %s is empty", m.cols[ci].name)
 		}
 		idx = append(idx, ci)
 		vals[ci] = v
@@ -298,6 +322,12 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 			b.WriteString(", ")
 		}
 		b.WriteString(m.cols[ci].quoted.in(d))
+		if e, ok := vals[ci].(Expression); ok {
+			b.WriteString(" = ")
+			b.WriteString(e.query)
+			all = append(all, e.args...)
+			continue
+		}
 		b.WriteString(" = ?")
 		all = append(all, Array(vals[ci]))
 	}

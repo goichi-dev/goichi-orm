@@ -7,6 +7,12 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `orm.Expr(sql, args...)`: a value of `UpdateWhere`'s set that the database
+  computes, as `gorm.Expr` is (`stock - ?`, `NOW()`, `TO_BASE64(?)`). The SQL is a
+  constant and the values are parameters; anywhere else it is an error.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
