@@ -22,6 +22,9 @@ version is bumped for breaking changes.
 - `orm.Expr(sql, args...)`: a value of `UpdateWhere`'s set that the database
   computes, as `gorm.Expr` is (`stock - ?`, `NOW()`, `TO_BASE64(?)`). The SQL is a
   constant and the values are parameters; anywhere else it is an error.
+- `Select`, `Get` and `Each` read rows into `map[string]any`: NULL is nil,
+  text is a string on every driver, binary columns stay `[]byte`, and a column
+  returned twice is an error.
 
 ### Changed
 

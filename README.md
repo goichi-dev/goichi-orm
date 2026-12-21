@@ -186,6 +186,21 @@ for p, err := range orm.Each[Patient](ctx, db, "SELECT * FROM patients") { // on
   value.
 - No rows from `Select` is an empty slice, never nil.
 
+`T` may also be `map[string]any`, for a query whose columns are not known in
+advance, keyed by the column names as the database returns them:
+
+```go
+rows, err := orm.Select[map[string]any](ctx, db, "SELECT hospcode, nhso_token FROM l_confighcode")
+```
+
+- NULL is `nil`. Text is a `string`, also on MySQL, whose driver returns bytes
+  that sqlx's `MapScan` hands over as they are; only binary columns (`BYTEA`,
+  `BLOB`, `BINARY`) stay `[]byte`.
+- Numbers are what the driver returns: `int64`, `float64`, and `DECIMAL` /
+  `NUMERIC` as a string, so no digit is lost.
+- A column returned twice is an error, as for a struct, where sqlx and GORM
+  keep the last one.
+
 `db.Rows` returns `*sql.Rows` to read one by one; `db.Exec` runs anything else.
 
 ### Rows that belong to a list
