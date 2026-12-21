@@ -255,6 +255,9 @@ func migrationDirectives(text string) (noTx bool, err error) {
 // All files of one call run on one connection, so a SET in one lasts for the
 // files after it; on a *sql.DB that connection is closed afterwards.
 func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]Migration, error) {
+	if db.cfg.readOnly {
+		return nil, fmt.Errorf("%w: Migrate", ErrReadOnly)
+	}
 	cfg, err := migrateOptions(opts)
 	if err != nil {
 		return nil, err

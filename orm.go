@@ -74,6 +74,7 @@ type config struct {
 	onQuery     func(Query)
 	onRepeat    func(Repeat)
 	repeatLimit int
+	readOnly    bool
 }
 
 // OnQuery calls fn after every statement, for logs and metrics. fn runs on the
@@ -147,6 +148,9 @@ func (db *DB) Exec(ctx context.Context, query constSQL, args ...any) (sql.Result
 	if err := checkFilters(string(query), args, true); err != nil {
 		return nil, err
 	}
+	if err := db.readOnlyErr(string(query)); err != nil {
+		return nil, err
+	}
 	if err := db.checkStatement(string(query)); err != nil {
 		return nil, err
 	}
@@ -182,6 +186,9 @@ func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, err
 	if err := db.endedErr(); err != nil {
 		return nil, err
 	}
+	if err := db.readOnlyErr(q); err != nil {
+		return nil, err
+	}
 	values, err := uuidValues(values)
 	if err != nil {
 		return nil, err
@@ -194,6 +201,9 @@ func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, err
 
 func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, error) {
 	if err := db.endedErr(); err != nil {
+		return nil, err
+	}
+	if err := db.readOnlyErr(q); err != nil {
 		return nil, err
 	}
 	db.countRepeat(ctx, q)
@@ -231,6 +241,13 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 			return errors.New("orm: transaction options cannot change inside a transaction")
 		}
 		return db.savepoint(ctx, fn)
+	}
+	if db.cfg.readOnly {
+		ro := sql.TxOptions{ReadOnly: true}
+		if opts != nil {
+			ro.Isolation = opts.Isolation
+		}
+		opts = &ro
 	}
 	b := db.q.(beginner)
 	sqlTx, err := b.BeginTx(ctx, opts)

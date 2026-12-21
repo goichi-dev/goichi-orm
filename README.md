@@ -739,6 +739,27 @@ Three mistakes that databases let pass are errors before anything is sent:
   rolled back any more. On Postgres they are part of the transaction.
 - `BEGIN`, `COMMIT` and `ROLLBACK` given to `Exec`.
 
+## A DB that only reads
+
+A reporting service, or a handle on a replica, takes `orm.ReadOnly()`:
+
+```go
+reports := orm.New(sqlDB, orm.Postgres, orm.ReadOnly())
+```
+
+Every write of this package, `Migrate`, `AutoMigrate` and any statement that
+does not start with `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `VALUES`, `TABLE` or
+`DESCRIBE` is `orm.ErrReadOnly` before it is sent. So is a statement with
+`INSERT`, `UPDATE`, `DELETE`, `MERGE` or `INTO` outside strings and quoted names
+(`WITH d AS (DELETE ...)`, `SELECT ... INTO`), `EXPLAIN ANALYZE`, a `SELECT`
+that locks rows, and two statements in one. `Check` and `AutoMigratePlan` still
+work. `Tx` begins read-only transactions, so the database refuses a write as
+well; a transaction begun elsewhere and given to `With` is as read-only as
+whoever began it.
+
+It reads the SQL text: a function that writes, called from a `SELECT`, is not
+seen. Connect it as a database user that can only read too.
+
 ## Errors you can act on
 
 The same on every database, without importing its driver:

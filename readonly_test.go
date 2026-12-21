@@ -1,0 +1,117 @@
+package orm
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+type beginCapture struct {
+	captured
+	opts *sql.TxOptions
+}
+
+func (b *beginCapture) BeginTx(_ context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	b.opts = opts
+	return nil, errors.New("captured")
+}
+
+func TestReadOnlyStatements(t *testing.T) {
+	ctx := context.Background()
+	for _, d := range []Dialect{Postgres, MySQL} {
+		allowed := []string{
+			"SELECT * FROM visit WHERE note = 'delete me; insert into x'",
+			"  -- INSERT INTO x\n SELECT 1",
+			"/* UPDATE */ SELECT id FROM visit;",
+			"WITH v AS (SELECT * FROM visit) SELECT * FROM v",
+			"SHOW TABLES",
+			"EXPLAIN SELECT * FROM visit",
+			"SELECT insert_date, updated_by, deleted FROM visit",
+			"SELECT REPLACE(name, 'a', 'b') FROM visit",
+		}
+		refused := []string{
+			"INSERT INTO visit (id) VALUES (1)",
+			"update visit SET note = ''",
+			"DELETE FROM visit",
+			"TRUNCATE visit",
+			"CALL cleanup()",
+			"WITH d AS (DELETE FROM visit RETURNING *) SELECT * FROM d",
+			"SELECT * INTO backup FROM visit",
+			"EXPLAIN ANALYZE SELECT 1",
+			"EXPLAIN (ANALYZE) DELETE FROM visit",
+			"SELECT 1; DELETE FROM visit",
+			"SET search_path = other",
+			"MERGE INTO visit USING x ON true WHEN MATCHED THEN DELETE",
+		}
+		if d == Postgres {
+			allowed = append(allowed, `SELECT "update", $$INSERT$$ FROM visit WHERE id = $1`)
+		} else {
+			allowed = append(allowed, "SELECT `delete` FROM visit # UPDATE")
+		}
+		for _, s := range allowed {
+			q := &captured{}
+			var args []any
+			if d == Postgres && strings.HasSuffix(s, "$1") {
+				args = []any{1}
+			}
+			_, err := New(q, d, ReadOnly()).Rows(ctx, Unsafe(s), args...)
+			if errors.Is(err, ErrReadOnly) || q.query == "" {
+				t.Errorf("%s: refused %q: %v", d, s, err)
+			}
+		}
+		for _, s := range refused {
+			q := &captured{}
+			db := New(q, d, ReadOnly())
+			_, err1 := db.Rows(ctx, Unsafe(s))
+			_, err2 := db.Exec(ctx, Unsafe(s))
+			if !errors.Is(err1, ErrReadOnly) || !errors.Is(err2, ErrReadOnly) || q.query != "" {
+				t.Errorf("%s: %q sent: %v / %v", d, s, err1, err2)
+			}
+		}
+		q := &captured{}
+		_, err := New(q, d, ReadOnly()).With(q).Rows(ctx, "SELECT * FROM visit FOR SHARE")
+		if !errors.Is(err, ErrReadOnly) || q.query != "" {
+			t.Errorf("%s: a locking SELECT in a transaction: %v", d, err)
+		}
+	}
+}
+
+func TestReadOnlyWrites(t *testing.T) {
+	ctx := context.Background()
+	q := &captured{}
+	db := New(q, Postgres, ReadOnly())
+	v := stocked{ID: 1, Name: "tea"}
+	errs := map[string]error{
+		"Insert":    Insert(ctx, db, &stocked{Name: "x"}),
+		"InsertAll": InsertAll(ctx, db, []stocked{{Name: "x"}, {Name: "y"}}),
+		"Upsert":    Upsert(ctx, db, &v, OnConflict().DoUpdateAll()),
+	}
+	_, errs["Update"] = Update(ctx, db, &v, "name")
+	_, errs["UpdateWhere"] = UpdateWhere[stocked](ctx, db, map[string]any{"name": "x"}, "id = ?", 1)
+	_, errs["Delete"] = Delete(ctx, db, &v)
+	_, errs["DeleteWhere"] = DeleteWhere[stocked](ctx, db, "id = ?", 1)
+	_, errs["Migrate"] = Migrate(ctx, db, fstest.MapFS{"0001_a.sql": {Data: []byte("CREATE TABLE a (id int)")}})
+	errs["AutoMigrate"] = AutoMigrate(ctx, db, stocked{})
+	for name, err := range errs {
+		if !errors.Is(err, ErrReadOnly) {
+			t.Errorf("%s on a read-only DB: %v", name, err)
+		}
+	}
+	if q.query != "" {
+		t.Errorf("sent %q", q.query)
+	}
+
+	b := &beginCapture{}
+	_ = New(b, MySQL, ReadOnly()).TxOptions(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, func(*DB) error { return nil })
+	if b.opts == nil || !b.opts.ReadOnly || b.opts.Isolation != sql.LevelSerializable {
+		t.Errorf("Tx options %+v", b.opts)
+	}
+	b = &beginCapture{}
+	_ = New(b, MySQL).Tx(ctx, func(*DB) error { return nil })
+	if b.opts != nil {
+		t.Errorf("a DB that writes begins %+v", b.opts)
+	}
+}

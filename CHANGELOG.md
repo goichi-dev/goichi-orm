@@ -25,6 +25,9 @@ version is bumped for breaking changes.
 - `Select`, `Get` and `Each` read rows into `map[string]any`: NULL is nil,
   text is a string on every driver, binary columns stay `[]byte`, and a column
   returned twice is an error.
+- `orm.ReadOnly()`: a DB that refuses every write before it is sent
+  (`ErrReadOnly`), `Migrate` and `AutoMigrate` included, and begins read-only
+  transactions.
 
 ### Changed
 
