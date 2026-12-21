@@ -17,7 +17,7 @@ var (
 	scannerType = reflect.TypeFor[sql.Scanner]()
 	timeType    = reflect.TypeFor[time.Time]()
 	mapType     = reflect.TypeFor[map[string]any]()
-	binaryTypes = []string{"BYTEA", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY"}
+	binaryTypes = []string{"BYTEA", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY", "VECTOR"}
 )
 
 type typePlan struct {
@@ -45,8 +45,9 @@ type fieldRef struct {
 //
 // In a map[string]any, NULL is nil and text is a string, also where the driver
 // returns bytes, as MySQL's does; only binary columns (BYTEA, BLOB, BINARY) stay
-// []byte. Numbers are what the driver returns: int64 or float64, and DECIMAL /
-// NUMERIC as a string, so no digit is lost.
+// []byte. Numbers are what the driver returns: int64, float64 (float32 for a
+// MySQL FLOAT), and DECIMAL / NUMERIC, or a BIGINT UNSIGNED above the int64
+// range, as a string, so no digit is lost.
 // No rows is an empty slice, not an error. The query must be a constant, so
 // text from a request does not compile; see Unsafe for queries made at run
 // time.
@@ -139,6 +140,9 @@ func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 
 func (s *scanner) forMap(rows *sql.Rows, cols []string) error {
 	for i, col := range cols {
+		if col == "" {
+			return fmt.Errorf("orm: column %d of the query has no name, and a map needs one; name it with AS", i+1)
+		}
 		if slices.Contains(cols[:i], col) {
 			return fmt.Errorf("orm: the query returns column %q twice, and a map has one key for it; list the columns, or name one with AS", col)
 		}

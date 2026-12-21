@@ -243,6 +243,47 @@ func Expr(query constSQL, args ...any) Expression {
 	return Expression{query: string(query), args: args}
 }
 
+// check refuses what would reach past the value: a comment, which would hide
+// the WHERE that follows, and a semicolon. Strings and quoted names may hold
+// anything.
+func (e Expression) check(d Dialect) error {
+	q := e.query
+	if strings.TrimSpace(q) == "" {
+		return errors.New("empty")
+	}
+	pg := d.kind == kindPostgres
+	for i := 0; i < len(q); {
+		c := q[i]
+		switch {
+		case c == '\'':
+			end, ok := skipString(q, i, pg)
+			if !ok {
+				return errors.New("unterminated string literal")
+			}
+			i = end
+		case c == '"' || (c == '`' && !pg):
+			end, ok := skipQuoted(q, i, c, c == '"' && !pg)
+			if !ok {
+				return errors.New("unterminated quoted identifier")
+			}
+			i = end
+		case c == '$' && pg && (i == 0 || !isIdent(q[i-1])):
+			if end, ok := skipDollarQuote(q, i); ok {
+				i = end
+				continue
+			}
+			i++
+		case c == '-' && i+1 < len(q) && q[i+1] == '-', c == '/' && i+1 < len(q) && q[i+1] == '*', c == '#' && !pg:
+			return errors.New("a comment would hide the rest of the statement")
+		case c == ';':
+			return errors.New("a semicolon ends the statement")
+		default:
+			i++
+		}
+	}
+	return nil
+}
+
 // Value refuses an Expression used outside UpdateWhere, where it would be
 // sent as a value.
 func (e Expression) Value() (driver.Value, error) {
@@ -286,11 +327,18 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 		if _, dup := vals[ci]; dup {
 			return 0, fmt.Errorf("orm: column %s given twice", m.cols[ci].name)
 		}
-		if e, ok := v.(Expression); ok && strings.TrimSpace(e.query) == "" {
-			return 0, fmt.Errorf("orm: orm.Expr for column %s is empty", m.cols[ci].name)
+		e, isExpr := v.(Expression)
+		if isExpr {
+			if err := e.check(db.dialect); err != nil {
+				return 0, fmt.Errorf("orm: orm.Expr for column %s: %w", m.cols[ci].name, err)
+			}
 		}
 		idx = append(idx, ci)
-		if _, isExpr := v.(Expression); m.cols[ci].tag.json && !isExpr {
+		if m.cols[ci].tag.json && !isExpr {
+			ft := m.typ.FieldByIndex(m.cols[ci].index).Type
+			if v == nil && !slices.Contains(nullableKinds, ft.Kind()) || v != nil && !reflect.TypeOf(v).AssignableTo(ft) {
+				return 0, fmt.Errorf("orm: column %s is JSON of %s; give UpdateWhere that type, not %T", m.cols[ci].name, ft, v)
+			}
 			v = jsonArg{v}
 		}
 		vals[ci] = v
@@ -326,8 +374,9 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 		}
 		b.WriteString(m.cols[ci].quoted.in(d))
 		if e, ok := vals[ci].(Expression); ok {
-			b.WriteString(" = ")
+			b.WriteString(" = (")
 			b.WriteString(e.query)
+			b.WriteString(")")
 			all = append(all, e.args...)
 			continue
 		}

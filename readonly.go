@@ -12,7 +12,7 @@ var (
 	ErrReadOnly = errors.New("orm: the DB is read-only")
 
 	readStarts  = []string{"SELECT", "WITH", "SHOW", "EXPLAIN", "VALUES", "TABLE", "DESCRIBE", "DESC", "SAVEPOINT", "RELEASE"}
-	writeWords  = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "ANALYZE"}
+	writeWords  = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "ANALYZE", "ANALYSE"}
 	errReadMany = fmt.Errorf("%w: more than one statement", ErrReadOnly)
 )
 
@@ -22,10 +22,14 @@ var (
 // ErrReadOnly before it is sent. So is one that holds INSERT, UPDATE, DELETE,
 // MERGE or INTO outside strings and quoted names (a data-modifying WITH,
 // SELECT INTO), EXPLAIN ANALYZE, which runs the statement, a SELECT that locks
-// rows, and more than one statement. Tx begins read-only transactions.
+// rows, more than one statement, and on MySQL and MariaDB a /*! comment, whose
+// text they run. Tx begins read-only transactions; the savepoint statements it
+// sends pass.
 //
 // It reads the SQL text, so a function that writes, called from a SELECT, is
-// not seen: give the service a database user that can only read as well.
+// not seen, and it reads strings as the server does by default (backslash
+// escapes on MySQL, none on Postgres): give the service a database user that
+// can only read as well.
 func ReadOnly() Option {
 	return func(c *config) { c.readOnly = true }
 }
@@ -39,7 +43,7 @@ func (db *DB) readOnlyErr(q string) error {
 	first := strings.ToUpper(word)
 	if first == "ROLLBACK" {
 		if next, _ := nextWord(d, rest); strings.EqualFold(next, "TO") {
-			return nil
+			first = "SAVEPOINT"
 		}
 	}
 	if !slices.Contains(readStarts, first) {
@@ -67,6 +71,9 @@ func (db *DB) readOnlyErr(q string) error {
 		case c == '#' && !pg:
 			i = skipLine(q, i, pg)
 		case c == '/' && i+1 < n && q[i+1] == '*':
+			if !pg && (strings.HasPrefix(q[i:], "/*!") || strings.HasPrefix(q[i:], "/*M!")) {
+				return fmt.Errorf("%w: a /*! comment, which %s runs", ErrReadOnly, d)
+			}
 			end, ok := skipBlock(q, i, pg)
 			if !ok {
 				return errors.New("orm: unterminated comment")

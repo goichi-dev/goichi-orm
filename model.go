@@ -374,6 +374,9 @@ func (m *model) declaredIndexes(t reflect.Type) error {
 			names[j] = m.cols[p.col].name
 		}
 		u.name = table + "_" + strings.Join(names, "_") + "_idx"
+		if u.opaque {
+			u.name = "idx_" + table + "_" + strings.Join(names, "_")
+		}
 	}
 	for i := range m.uniques {
 		name(&m.uniques[i])

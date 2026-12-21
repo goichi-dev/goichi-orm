@@ -196,13 +196,14 @@ rows, err := orm.Select[map[string]any](ctx, db, "SELECT hospcode, nhso_token FR
 - NULL is `nil`. Text is a `string`, also on MySQL, whose driver returns bytes
   that sqlx's `MapScan` hands over as they are; only binary columns (`BYTEA`,
   `BLOB`, `BINARY`) stay `[]byte`.
-- Numbers are what the driver returns: `int64`, `float64`, and `DECIMAL` /
-  `NUMERIC` as a string, so no digit is lost. `BOOLEAN` is a `bool` on
+- Numbers are what the driver returns: `int64`, `float64` (`float32` for a
+  MySQL `FLOAT`), and `DECIMAL` / `NUMERIC`, or a `BIGINT UNSIGNED` above the
+  `int64` range, as a string, so no digit is lost. `BOOLEAN` is a `bool` on
   Postgres and `int64` 0 or 1 on MySQL and MariaDB, where it is `TINYINT(1)`.
   Dates are `time.Time`, on MySQL when the DSN has `parseTime=true` (a string
   otherwise). JSON is its text.
 - A column returned twice is an error, as for a struct, where sqlx and GORM
-  keep the last one.
+  keep the last one. So is a column with no name (MySQL's `SELECT ''`).
 
 `db.Rows` returns `*sql.Rows` to read one by one; `db.Exec` runs anything else.
 
@@ -275,7 +276,7 @@ A field needs no tag when its column is the name in snake_case.
   `priority`. GORM's `index:name,unique` is a unique key and `type:gin` (any
   method) is written `USING gin` on Postgres. An index with GORM's `where`,
   `expression`, `sort`, `length` or `class` is not written for you: `Check`
-  looks for it by name, and `Draft` leaves a TODO to write it by hand.
+  looks for it by name (GORM's `idx_<table>_<column>` when it has none), and `Draft` leaves a TODO to write it by hand.
 - An index that a unique key or the primary key already gives, the same
   columns in the same order, is not made twice.
 
@@ -327,7 +328,9 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
 - A value of `UpdateWhere` that the database computes is `orm.Expr`, GORM's
   `gorm.Expr`: `map[string]any{"stock": orm.Expr("stock - ?", n), "seen_at":
   orm.Expr("NOW()")}`. Its SQL is a constant like every query, and its
-  values are parameters. Used anywhere else it is an error.
+  values are parameters. It is written in parentheses, and a comment or a
+  semicolon in it is an error: `-- note` would hide the `WHERE` after it and
+  change every row. Used anywhere else it is an error.
 - `InsertAll` splits rows so that no statement has more than 65,535 values,
   and runs the statements in one transaction (a savepoint inside one), so a
   failure leaves no rows behind.
@@ -417,7 +420,8 @@ type Visit struct {
 ```
 
 It is written as JSON text wherever the struct is written (`Insert`, `Update`,
-`Upsert`) and in `UpdateWhere`, which takes the Go value, not JSON text. NULL
+`Upsert`) and in `UpdateWhere`, which takes a value of the field's type, not
+JSON text (anything else is an error, so it is not encoded twice). NULL
 reads as nil into a pointer, map, slice or interface, and is an error for any
 other type. A key or a version cannot be one, and another GORM serializer
 (`gob`, `unixtime`) is an error.
@@ -752,12 +756,15 @@ does not start with `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `VALUES`, `TABLE` or
 `DESCRIBE` is `orm.ErrReadOnly` before it is sent. So is a statement with
 `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `INTO` outside strings and quoted names
 (`WITH d AS (DELETE ...)`, `SELECT ... INTO`), `EXPLAIN ANALYZE`, a `SELECT`
-that locks rows, and two statements in one. `Check` and `AutoMigratePlan` still
+that locks rows, two statements in one, and on MySQL and MariaDB a `/*! ... */`
+comment, whose text they run. `Check` and `AutoMigratePlan` still
 work. `Tx` begins read-only transactions, so the database refuses a write as
 well; a transaction begun elsewhere and given to `With` is as read-only as
 whoever began it.
 
-It reads the SQL text: a function that writes, called from a `SELECT`, is not
+It reads the SQL text, and reads strings as the server does by default
+(backslash escapes on MySQL, none on Postgres): a function that writes, called
+from a `SELECT`, is not
 seen. Connect it as a database user that can only read too.
 
 ## Errors you can act on

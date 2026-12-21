@@ -46,11 +46,15 @@ func TestReadOnlyStatements(t *testing.T) {
 			"SELECT 1; DELETE FROM visit",
 			"SET search_path = other",
 			"MERGE INTO visit USING x ON true WHEN MATCHED THEN DELETE",
+			"EXPLAIN ANALYSE CREATE TABLE x AS SELECT 1",
+			"ROLLBACK TO sp; DELETE FROM visit",
 		}
 		if d == Postgres {
 			allowed = append(allowed, `SELECT "update", $$INSERT$$ FROM visit WHERE id = $1`)
 		} else {
-			allowed = append(allowed, "SELECT `delete` FROM visit # UPDATE")
+			allowed = append(allowed, "SELECT `delete` FROM visit # UPDATE", "SELECT /*+ MAX_EXECUTION_TIME(1000) */ id FROM visit")
+			refused = append(refused, "WITH c AS (SELECT 1) /*!DELETE*/ FROM visit", "/*!DELETE FROM visit WHERE 1 OR*/ VALUES(id) IS NULL",
+				"SELECT * FROM visit /*!FOR UPDATE*/", "SELECT 1 /*M!INTO OUTFILE '/tmp/x'*/")
 		}
 		for _, s := range allowed {
 			q := &captured{}
