@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -50,7 +51,8 @@ type colSpec struct {
 // Draft returns SQL for a new migration file that brings the database up to
 // the models (struct values or pointers with TableName(), as for Check): a
 // CREATE TABLE for each missing table, ADD COLUMN for each missing column and
-// CREATE UNIQUE INDEX for each declared unique key the table lacks. It never
+// CREATE UNIQUE INDEX and CREATE INDEX for each declared unique key and index
+// the table lacks. It never
 // drops, renames or changes what exists. Every other difference Check would
 // report, and every column type it cannot choose, is written as a
 // "-- TODO" comment for you to settle by hand. It returns "" when there is
@@ -68,7 +70,7 @@ func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 	return dr.String(), nil
 }
 
-// AutoMigrate creates the missing tables, columns and unique indexes of the
+// AutoMigrate creates the missing tables, columns, unique keys and indexes of the
 // models by running what Draft would write, and only when the draft has no
 // TODO: then it returns an error listing them and runs nothing, so it never
 // drops, renames or changes a column type, NULL-ability or primary key. It
@@ -212,6 +214,8 @@ func (dr *draft) model(m *model, problems []problem) {
 			dr.addColumn(m, p.ref)
 		case fixUnique:
 			dr.createUnique(m, p.ref)
+		case fixIndex:
+			dr.createIndex(m, p.ref)
 		default:
 			dr.todo(m, "%s", p.text)
 		}
@@ -255,6 +259,13 @@ func (dr *draft) createTable(m *model) {
 			continue
 		}
 		dr.createUnique(m, ui)
+	}
+	for xi, ix := range m.indexes {
+		if ix.opaque {
+			dr.todo(m, "index %s uses GORM options this package does not write (where, expression and the like); write it by hand", ix.name)
+			continue
+		}
+		dr.createIndex(m, xi)
 	}
 }
 
@@ -313,13 +324,34 @@ func (dr *draft) createUnique(m *model, ui int) {
 	dr.stmts = append(dr.stmts, s)
 }
 
+func (dr *draft) createIndex(m *model, xi int) {
+	ix := m.indexes[xi]
+	if ix.method != "" && dr.d.kind == kindMySQL {
+		dr.todo(m, "index %s is of type %s, which this package writes on Postgres only; write it by hand", ix.name, ix.method)
+		return
+	}
+	if dr.taken[ix.name] {
+		dr.todo(m, "index %s already exists but is not %s; drop or rename it by hand, then draft again", ix.name, m.describe(ix))
+		return
+	}
+	parts := make([]string, len(ix.parts))
+	for i, p := range ix.parts {
+		parts[i] = m.cols[p.col].quoted.in(dr.d)
+	}
+	s := "CREATE INDEX " + quoteIdent(dr.d, ix.name) + " ON " + m.quoted.in(dr.d)
+	if ix.method != "" {
+		s += " USING " + ix.method
+	}
+	dr.stmts = append(dr.stmts, s+" ("+strings.Join(parts, ", ")+")")
+}
+
 // takenIndexNames reports which unique keys the draft would create under a
 // name the database already uses: on Postgres for any relation of the
 // schema, on MySQL and MariaDB for an index of the table.
 func (m *model) takenIndexNames(ctx context.Context, db *DB, problems []problem) (map[string]bool, error) {
 	need := false
 	for _, p := range problems {
-		need = need || p.fix == fixUnique || (p.fix == fixTable && db.dialect.kind == kindPostgres)
+		need = need || p.fix == fixUnique || p.fix == fixIndex || (p.fix == fixTable && db.dialect.kind == kindPostgres)
 	}
 	if !need {
 		return nil, nil
@@ -329,7 +361,7 @@ func (m *model) takenIndexNames(ctx context.Context, db *DB, problems []problem)
 		schema, table = table[:i], table[i+1:]
 	}
 	taken := map[string]bool{}
-	for _, u := range m.uniques {
+	for _, u := range slices.Concat(m.uniques, m.indexes) {
 		if u.pk || u.opaque {
 			continue
 		}
@@ -409,6 +441,12 @@ func (dr *draft) column(m *model, ci int) colSpec {
 	if c.omitZero && spec.def == "" && ci != m.autoPK {
 		spec.todo = fmt.Sprintf("column %s is tagged omitzero but has no default=...; add its DEFAULT by hand", c.name)
 		return spec
+	}
+	if spec.typ == "" && c.tag.json {
+		spec.typ = "JSON"
+		if dr.d.kind == kindPostgres {
+			spec.typ = "JSONB"
+		}
 	}
 	if spec.typ == "" {
 		spec.typ = dr.goType(t, size, ci == m.autoPK)

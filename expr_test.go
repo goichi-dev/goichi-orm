@@ -41,6 +41,11 @@ func TestExprInUpdateWhere(t *testing.T) {
 	if _, err := UpdateWhere[stocked](ctx, db, map[string]any{"stock": Expr("stock - $1", 1)}, "id = ?", 1); err == nil {
 		t.Error("a $1 placeholder in Expr next to ? must be refused")
 	}
+	q := &captured{}
+	_, _ = UpdateWhere[jsonFields](ctx, New(q, Postgres), map[string]any{"meta": Expr("?::jsonb", `{"a":1}`)}, "id = ?", 1)
+	if !strings.Contains(q.query, `"meta" = $1::jsonb`) || q.args[0] != `{"a":1}` {
+		t.Errorf("an Expr for a json column is written as JSON: %s %v", q.query, q.args)
+	}
 	if _, err := Expr("NOW()").Value(); err == nil {
 		t.Error("an Expr sent as a value must fail")
 	}

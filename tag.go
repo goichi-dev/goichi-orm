@@ -18,15 +18,27 @@ type fieldTag struct {
 	omitZero bool
 	notNull  bool
 	version  bool
+	json     bool
 	typ      string
 	size     string
 	def      string
 	uniques  []uniqueTag
+	indexes  []indexTag
+
+	serializer string
 }
 
 type uniqueTag struct {
-	group  string
-	opaque bool
+	group    string
+	opaque   bool
+	priority int
+}
+
+type indexTag struct {
+	group    string
+	priority int
+	method   string
+	opaque   bool
 }
 
 // readTag reads `orm:"name,option,..."`. The db tag, which sqlx reads too, has
@@ -72,6 +84,9 @@ func readTag(f reflect.StructField) (fieldTag, error) {
 		}
 	}
 	t.readGORM(f)
+	if t.serializer != "" {
+		return t, fmt.Errorf("GORM serializer %q is not supported; json is", t.serializer)
+	}
 	if t.name == "" {
 		t.name = snakeCase(f.Name)
 	}
@@ -98,7 +113,7 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 	k, v, hasValue := strings.Cut(opt, "=")
 	v = strings.TrimSpace(v)
 	switch k = strings.TrimSpace(k); k {
-	case "pk", "readonly", "omitzero", "notnull", "version":
+	case "pk", "readonly", "omitzero", "notnull", "version", "json":
 		if hasValue {
 			return true, fmt.Errorf("tag option %s takes no value", k)
 		}
@@ -109,9 +124,9 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 			}
 			return true, fmt.Errorf("tag option %s needs a value", k)
 		}
-	case "unique":
+	case "unique", "index":
 		if hasValue && v == "" {
-			return true, errors.New("tag option unique= needs the name of the index")
+			return true, fmt.Errorf("tag option %s= needs the name of the index", k)
 		}
 	default:
 		return false, nil
@@ -127,6 +142,8 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 		t.notNull = true
 	case "version":
 		t.version = true
+	case "json":
+		t.json = true
 	case "type":
 		t.typ = v
 	case "size":
@@ -138,6 +155,8 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 		t.def = v
 	case "unique":
 		t.uniques = append(t.uniques, uniqueTag{group: v})
+	case "index":
+		t.indexes = append(t.indexes, indexTag{group: v})
 	}
 	return true, nil
 }
@@ -159,6 +178,12 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 			t.pk = true
 		case "->":
 			t.readOnly = true
+		case "serializer":
+			if strings.EqualFold(v, "json") {
+				t.json = true
+			} else {
+				t.serializer = v
+			}
 		case "not null":
 			t.notNull = true
 		case "type":
@@ -182,8 +207,49 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 				group:  strings.TrimSpace(group),
 				opaque: strings.Contains(lower, "where:") || strings.Contains(lower, "expression:"),
 			})
+		case "index":
+			t.readGORMIndex(v)
 		}
 	}
+}
+
+// readGORMIndex reads GORM's index:name,option:value,... An index with
+// unique is a unique key. priority orders the columns of a composite index
+// (GORM's default is 10); type is the index method. Anything else, such as
+// where, expression, class, sort or length, makes the index one this package
+// only checks by name.
+func (t *fieldTag) readGORMIndex(v string) {
+	group, rest, _ := strings.Cut(v, ",")
+	ix := indexTag{group: strings.TrimSpace(group), priority: 10}
+	unique := false
+	for opt := range strings.SplitSeq(rest, ",") {
+		k, val, _ := strings.Cut(strings.TrimSpace(opt), ":")
+		val = strings.TrimSpace(val)
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "":
+		case "unique":
+			unique = true
+		case "priority":
+			n, err := strconv.Atoi(val)
+			if err != nil {
+				ix.opaque = true
+				continue
+			}
+			ix.priority = n
+		case "type":
+			ix.method = strings.ToLower(val)
+			if ix.method == "" || strings.Trim(ix.method, "abcdefghijklmnopqrstuvwxyz_") != "" {
+				ix.opaque = true
+			}
+		default:
+			ix.opaque = true
+		}
+	}
+	if unique {
+		t.uniques = append(t.uniques, uniqueTag{group: ix.group, opaque: ix.opaque || ix.method != "", priority: ix.priority})
+		return
+	}
+	t.indexes = append(t.indexes, ix)
 }
 
 // errHidden is for an orm tag on a field reflection cannot set, which would

@@ -9,9 +9,27 @@ version is bumped for breaking changes.
 
 ### Added
 
+- Indexes that are not unique: tag option `index` / `index=name`, and GORM's
+  `index` with `priority`, `unique` and `type` (`USING gin` on Postgres).
+  `Draft` and `AutoMigrate` create a missing one; `Check` reports one no index
+  of the table covers (same columns, order and method, under any name). An index
+  with GORM's `where` or `expression` is looked up by name and left to you.
+- A field of any type kept as JSON: tag option `json`, or GORM's
+  `serializer:json`, read as GORM models write it. Written as JSON text by every
+  write and by `UpdateWhere`; `Draft` gives it `JSONB` / `JSON`; `Check` wants a
+  JSON or text column. NULL is nil for a pointer, map, slice or interface and an
+  error otherwise.
 - `orm.Expr(sql, args...)`: a value of `UpdateWhere`'s set that the database
   computes, as `gorm.Expr` is (`stock - ?`, `NOW()`, `TO_BASE64(?)`). The SQL is a
   constant and the values are parameters; anywhere else it is an error.
+
+### Changed
+
+- `Check` and `AutoMigrate` now read GORM's `index` tags, which they ignored:
+  a model with `gorm:"index"` on a table that lacks the index gets a problem from
+  `Check`, and `AutoMigrate` creates the index.
+- A GORM `serializer` other than `json` is an error: the field was read and
+  written as it is, which fails or stores something else.
 
 ## [0.1.0] - 2026-12-20
 

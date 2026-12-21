@@ -209,7 +209,7 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		values = append(values, rv.FieldByIndex(m.cols[ci].index).Interface())
+		values = append(values, m.cols[ci].arg(rv.FieldByIndex(m.cols[ci].index)))
 		b.WriteString(m.cols[ci].quoted.in(d))
 		b.WriteString(" = ")
 		writePlaceholder(d, &b, len(values))
@@ -290,6 +290,9 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 			return 0, fmt.Errorf("orm: orm.Expr for column %s is empty", m.cols[ci].name)
 		}
 		idx = append(idx, ci)
+		if _, isExpr := v.(Expression); m.cols[ci].tag.json && !isExpr {
+			v = jsonArg{v}
+		}
 		vals[ci] = v
 	}
 	if _, listed := vals[m.updated]; m.updated >= 0 && !listed {
@@ -554,7 +557,7 @@ func writeRow(d Dialect, b *strings.Builder, m *model, rv reflect.Value, values 
 			b.WriteString("DEFAULT")
 			continue
 		}
-		*values = append(*values, f.Interface())
+		*values = append(*values, c.arg(f))
 		writePlaceholder(d, b, len(*values))
 	}
 	b.WriteByte(')')
