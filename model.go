@@ -264,6 +264,10 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			m.err = fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
 			return
 		}
+		if tag.json && (tag.pk || tag.version || isJSON(f.Type)) {
+			m.err = fmt.Errorf("orm: %s.%s: a json field is not a key, a version or an orm.JSON", t, f.Name)
+			return
+		}
 		name := tag.name
 		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero, tag: tag}
 		for _, u := range tag.uniques {
@@ -431,6 +435,13 @@ func (m *model) column(name string) (int, error) {
 		return 0, fmt.Errorf("orm: %s has no column %q", m.typ, name)
 	}
 	return i, nil
+}
+
+func (c *column) arg(f reflect.Value) any {
+	if c.tag.json {
+		return jsonArg{f.Interface()}
+	}
+	return f.Interface()
 }
 
 func quoteIdent(d Dialect, name string) string {

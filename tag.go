@@ -18,11 +18,14 @@ type fieldTag struct {
 	omitZero bool
 	notNull  bool
 	version  bool
+	json     bool
 	typ      string
 	size     string
 	def      string
 	uniques  []uniqueTag
 	indexes  []indexTag
+
+	serializer string
 }
 
 type uniqueTag struct {
@@ -81,6 +84,9 @@ func readTag(f reflect.StructField) (fieldTag, error) {
 		}
 	}
 	t.readGORM(f)
+	if t.serializer != "" {
+		return t, fmt.Errorf("GORM serializer %q is not supported; json is", t.serializer)
+	}
 	if t.name == "" {
 		t.name = snakeCase(f.Name)
 	}
@@ -107,7 +113,7 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 	k, v, hasValue := strings.Cut(opt, "=")
 	v = strings.TrimSpace(v)
 	switch k = strings.TrimSpace(k); k {
-	case "pk", "readonly", "omitzero", "notnull", "version":
+	case "pk", "readonly", "omitzero", "notnull", "version", "json":
 		if hasValue {
 			return true, fmt.Errorf("tag option %s takes no value", k)
 		}
@@ -136,6 +142,8 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 		t.notNull = true
 	case "version":
 		t.version = true
+	case "json":
+		t.json = true
 	case "type":
 		t.typ = v
 	case "size":
@@ -170,6 +178,12 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 			t.pk = true
 		case "->":
 			t.readOnly = true
+		case "serializer":
+			if strings.EqualFold(v, "json") {
+				t.json = true
+			} else {
+				t.serializer = v
+			}
 		case "not null":
 			t.notNull = true
 		case "type":

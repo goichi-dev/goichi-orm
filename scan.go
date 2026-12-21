@@ -29,6 +29,7 @@ type fieldRef struct {
 	index     []int
 	depth     int
 	ambiguous bool
+	json      bool
 }
 
 // Select runs a query and returns every row as a T: a struct (columns go to
@@ -76,6 +77,7 @@ type scanner struct {
 	plan  *typePlan
 	index [][]int
 	dest  []any
+	json  []jsonDest
 }
 
 func newScanner[T any](rows *sql.Rows) (*scanner, error) {
@@ -109,6 +111,12 @@ func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 			}
 		}
 		s.index[i] = ref.index
+		if ref.json {
+			if s.json == nil {
+				s.json = make([]jsonDest, len(cols))
+			}
+			s.json[i].json = true
+		}
 	}
 	return s, nil
 }
@@ -124,6 +132,11 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 		s.dest[0] = v.Addr().Interface()
 	} else {
 		for i, index := range s.index {
+			if s.json != nil && s.json[i].json {
+				s.json[i].to = v.FieldByIndex(index)
+				s.dest[i] = &s.json[i]
+				continue
+			}
 			s.dest[i] = v.FieldByIndex(index).Addr().Interface()
 		}
 	}
@@ -177,7 +190,7 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 			return fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
 		}
 		key := strings.ToLower(tag.name)
-		ref := fieldRef{index: index, depth: len(index)}
+		ref := fieldRef{index: index, depth: len(index), json: tag.json}
 		if old, ok := fields[key]; ok {
 			switch {
 			case old.depth < ref.depth:
