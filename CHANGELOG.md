@@ -7,6 +7,20 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Indexes that are not unique: tag option `index` / `index=name`, and GORM's
+  `index` with `priority`, `unique` and `type` (`USING gin` on Postgres).
+  `Draft` and `AutoMigrate` create a missing one; `Check` reports one no index
+  of the table covers (same columns, order and method, under any name). An index
+  with GORM's `where` or `expression` is looked up by name and left to you.
+
+### Changed
+
+- `Check` and `AutoMigrate` now read GORM's `index` tags, which they ignored:
+  a model with `gorm:"index"` on a table that lacks the index gets a problem from
+  `Check`, and `AutoMigrate` creates the index.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
