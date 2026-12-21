@@ -707,6 +707,8 @@ func nextWord(d Dialect, s string) (word, rest string) {
 				continue
 			}
 			i, _ = skipBlock(s, i, pg)
+		case c == '*' && !pg && i+1 < len(s) && s[i+1] == '/':
+			i += 2
 		default:
 			j := i
 			for j < len(s) && (('a' <= s[j] && s[j] <= 'z') || ('A' <= s[j] && s[j] <= 'Z')) {
