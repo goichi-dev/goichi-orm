@@ -203,3 +203,82 @@ func TestRepeats(t *testing.T) {
 }
 
 type noBegin struct{ Querier }
+
+type wideRow struct {
+	Hospcode            string `orm:"pk"`
+	VisitNumber         int64  `orm:"pk"`
+	PatientName         string
+	DiagnosisCode       string
+	DiagnosisText       string
+	AttendingDoctorName string
+	WardName            string
+	BedNumber           int
+	AdmittedFrom        string
+	DischargeStatusCode string
+	RemarkForNextVisit  string
+	LastChangedBy       string
+	V                   int64 `orm:"row_version_number,version"`
+}
+
+func (wideRow) TableName() string { return "inpatient_visit_summary_table" }
+
+type evenRow struct {
+	C01 int64 `orm:"c01,pk"`
+	C02 int64 `orm:"c02,pk"`
+	C03 string
+	C04 string
+	C05 string
+	C06 string
+	C07 string
+	C08 string
+	C09 string
+	C10 string
+	C11 string
+	C12 string
+}
+
+func (evenRow) TableName() string { return "t" }
+
+func TestUpdateAndDeleteSQLFitsItsBuffer(t *testing.T) {
+	check := func(t *testing.T, m *model, d Dialect, q string) {
+		t.Helper()
+		n := strings.Count(q, " = ")
+		if m.version >= 0 {
+			n -= 2
+		}
+		if size := m.sqlSize(d, n); len(q) > size {
+			t.Errorf("%d bytes of SQL in a buffer of %d: %s", len(q), size, q)
+		}
+	}
+	for _, d := range []Dialect{Postgres, MySQL} {
+		q := &done{rows: 1}
+		db := New(q, d)
+		ctx := context.Background()
+		w := wideRow{Hospcode: "10669", VisitNumber: 1, V: 1}
+		m, _ := modelOf(reflect.TypeFor[wideRow]())
+		if _, err := Update(ctx, db, &w, All); err != nil {
+			t.Fatal(err)
+		}
+		check(t, m, d, q.query)
+		if _, err := Update(ctx, db, &w, "ward_name"); err != nil {
+			t.Fatal(err)
+		}
+		check(t, m, d, q.query)
+		if _, err := Delete(ctx, db, &w); err != nil {
+			t.Fatal(err)
+		}
+		check(t, m, d, q.query)
+		e := evenRow{C01: 1, C02: 2}
+		me, _ := modelOf(reflect.TypeFor[evenRow]())
+		if _, err := Update(ctx, db, &e, All); err != nil {
+			t.Fatal(err)
+		}
+		check(t, me, d, q.query)
+		v := versioned{ID: 1, Name: "a", V: 1}
+		mv, _ := modelOf(reflect.TypeFor[versioned]())
+		if _, err := Update(ctx, db, &v, "name"); err != nil {
+			t.Fatal(err)
+		}
+		check(t, mv, d, q.query)
+	}
+}

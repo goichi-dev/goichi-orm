@@ -111,6 +111,7 @@ type model struct {
 	quoted    ident
 	head      ident
 	find      ident
+	widest    int
 	err       error
 }
 
@@ -214,6 +215,7 @@ func (m *model) prepareSQL() {
 	for i := range m.cols {
 		c := &m.cols[i]
 		c.quoted = newIdent(c.name)
+		m.widest = max(m.widest, len(c.quoted.ansi), len(c.quoted.mysql))
 		if !c.readOnly {
 			m.writes = append(m.writes, i)
 			names = append(names, c.quoted)
