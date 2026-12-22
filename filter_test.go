@@ -56,7 +56,7 @@ func TestFilterSQL(t *testing.T) {
 		{Postgres, "SELECT * FROM t ORDER BY urgent DESC, ?", []any{Sort("", "name", "id")}, `SELECT * FROM t ORDER BY urgent DESC, "name"`, []any{}},
 		{Postgres, "SELECT * FROM t ORDER BY ?", []any{Sort("-p.name,id", "p.name", "id").Thai("p.name")}, `SELECT * FROM t ORDER BY "p"."name" COLLATE "und-x-icu" DESC, "id"`, []any{}},
 		{MySQL, "SELECT * FROM t ORDER BY ?", []any{Sort("-name,id", "name", "id").Thai("name")}, "SELECT * FROM t ORDER BY CONVERT(`name` USING tis620) COLLATE tis620_thai_ci DESC, `name` DESC, `id`", []any{}},
-		{MariaDB, "SELECT * FROM t ORDER BY ?", []any{Sort("", "name", "id").Thai("name")}, "SELECT * FROM t ORDER BY CONVERT(`name` USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs, `name`", []any{}},
+		{MariaDB, "SELECT * FROM t ORDER BY ?", []any{Sort("", "name", "id").Thai("name")}, "SELECT * FROM t ORDER BY CONVERT(`name` USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_ai_ci, `name`", []any{}},
 		{MySQL, "SELECT * FROM t ORDER BY ?", []any{Sort("id", "name", "id").Thai("name")}, "SELECT * FROM t ORDER BY `id`", []any{}},
 	}
 	for _, tt := range tests {

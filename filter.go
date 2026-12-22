@@ -59,8 +59,9 @@ func (f *fragment) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 type Filter struct{ conds []cond }
 
 type cond struct {
-	text constSQL
-	args []any
+	text  constSQL
+	args  []any
+	after *afterRow
 }
 
 // Add appends a condition; a row must meet all of them. It uses ?
@@ -69,7 +70,7 @@ type cond struct {
 // from a request does not compile; values go in args. A Filter can be copied
 // and each copy added to without changing the others.
 func (f *Filter) Add(condition constSQL, args ...any) {
-	f.conds = append(slices.Clip(f.conds), cond{condition, slices.Clone(args)})
+	f.conds = append(slices.Clip(f.conds), cond{text: condition, args: slices.Clone(args)})
 }
 
 // EscapeLike makes text from a request match only itself in a LIKE: without it a
@@ -94,6 +95,12 @@ func (f Filter) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 	for i, c := range f.conds {
 		if i > 0 {
 			b.WriteString(" AND ")
+		}
+		if c.after != nil {
+			if err := c.after.writeSQL(d, b, out); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := c.writeSQL(d, b, out); err != nil {
 			return fmt.Errorf("%w (in Filter condition %q)", err, string(c.text))
@@ -226,14 +233,22 @@ func (o Order) Thai(columns ...constSQL) Order {
 // and MariaDB values can compare equal there without being the same, so the
 // column itself follows and the order of the rows is always the same.
 func writeThai(d Dialect, b *strings.Builder, col, dir string) {
+	expr, _, _ := thaiCompare(d, col)
+	b.WriteString(expr + dir)
+	if d.kind == kindMySQL {
+		b.WriteString(", " + col + dir)
+	}
+}
+
+// thaiCompare is col in Thai order, and what goes around a value compared with it.
+func thaiCompare(d Dialect, col string) (expr, open, end string) {
 	switch {
 	case d.kind == kindPostgres:
-		b.WriteString(col + ` COLLATE "und-x-icu"` + dir)
+		return col + ` COLLATE "und-x-icu"`, "", ""
 	case d.maria:
-		b.WriteString("CONVERT(" + col + " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs" + dir + ", " + col + dir)
-	default:
-		b.WriteString("CONVERT(" + col + " USING tis620) COLLATE tis620_thai_ci" + dir + ", " + col + dir)
+		return "CONVERT(" + col + " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_ai_ci", "CONVERT(", " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_ai_ci"
 	}
+	return "CONVERT(" + col + " USING tis620) COLLATE tis620_thai_ci", "CONVERT(CAST(", " AS CHAR CHARACTER SET utf8mb4) USING tis620) COLLATE tis620_thai_ci"
 }
 
 func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
