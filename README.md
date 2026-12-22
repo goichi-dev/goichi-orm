@@ -270,6 +270,7 @@ A field needs no tag when its column is the name in snake_case.
 | `pk` | part of the primary key |
 | `unique`, `unique=name` | a unique index; the same name on several fields is one index |
 | `index`, `index=name` | an index that is not unique, named as `unique` is; for `Check`, `Draft` and `AutoMigrate` |
+| `index=name:2:desc:gin` | after the name, in any order: the column's position in the index, `asc` or `desc`, and index types; `unique=` takes the position and direction |
 | `omitzero` | on insert, leave a zero value to the column's `DEFAULT` |
 | `readonly` | read, never written |
 | `version` | an integer that stops [lost updates](#two-people-editing-one-row) |
@@ -287,13 +288,57 @@ A field needs no tag when its column is the name in snake_case.
   `unique`, `uniqueIndex`, `index`, `serializer:json`, `->` and `-` are read too, so GORM models work
   unchanged. Where they disagree `orm` wins, then `db`.
 - An index without a name is `<table>_<columns>_idx`. The columns of an index
-  named on several fields come in field order, or in the order of GORM's
-  `priority`. GORM's `index:name,unique` is a unique key and `type:gin` (any
-  method) is written `USING gin` on Postgres. An index with GORM's `where`,
-  `expression`, `sort`, `length` or `class` is not written for you: `Check`
-  looks for it by name (GORM's `idx_<table>_<column>` when it has none), and `Draft` leaves a TODO to write it by hand.
+  named on several fields come in field order. A column given a position,
+  `index=name:1`, goes there, and the others fill the places left in field
+  order; two columns at one position, or a position past the last column, is
+  an error. GORM's `priority` orders the columns too.
+
+  ```go
+  type Visit struct {
+  	Hospcode  string    `orm:"index=visits_list_idx:2"`
+  	VisitDate time.Time `orm:"index=visits_list_idx:1:desc"`
+  	Clinic    string    `orm:"index=visits_list_idx"`     // third
+  }
+  // CREATE INDEX visits_list_idx ON visits (visit_date DESC, hospcode, clinic)
+  ```
+
+- `desc` sorts a column the other way, for a query that orders one column up
+  and another down. Only a btree index has an order, so `desc` with another
+  type is an error.
+- An index type is the method of the index. The databases do not have the
+  same ones, so an index can list several and each database takes the first
+  it has:
+
+  | Type | Postgres | MySQL, MariaDB |
+  |---|---|---|
+  | `btree` | yes (the default) | yes (the default) |
+  | `hash` | yes | no: InnoDB makes it a btree without a word (MEMORY and NDB tables have it; write it by hand) |
+  | `gin`, `gist`, `spgist`, `brin` | yes | no |
+  | `bloom`, `hnsw`, `ivfflat`, `rum` | with the extension | no |
+  | `fulltext`, `spatial` | no: `gin` on `to_tsvector(...)`, `gist` | yes |
+
+  ```go
+  Tags string `orm:"type=jsonb,index=notes_tags_idx:gin"`         // USING gin
+  Body string `orm:"type=text,index=notes_body_idx:fulltext"`      // CREATE FULLTEXT INDEX
+  Area string `orm:"index=places_area_idx:gist:spatial"`           // gist on Postgres, SPATIAL on MySQL
+  Code string `orm:"index=items_code_idx:hash:btree"`              // hash on Postgres, btree on MySQL
+  ```
+
+  MySQL splits these in two: `FULLTEXT` and `SPATIAL` are kinds of index,
+  written before `INDEX`, and `BTREE` and `HASH` methods, written in `USING`.
+  A fulltext or spatial index takes no `USING`, so one list says both.
+
+  A type the database has none of is never dropped quietly: `Draft` leaves a
+  TODO and `Check` looks for the index by name. A type outside the table is
+  an error, so a typo cannot pass; GORM's `type:` takes any name, and GORM's
+  `class:FULLTEXT` / `class:SPATIAL` are read as `fulltext` / `spatial`.
+  The columns of an index share its type, so one field naming it is enough.
+- GORM's `index:name,unique` is a unique key and `sort:desc` is `desc`. An
+  index with GORM's `where`, `expression`, `length` or another `class` is not
+  written for you: `Check` looks for it by name (GORM's `idx_<table>_<column>`
+  when it has none), and `Draft` leaves a TODO to write it by hand.
 - An index that a unique key or the primary key already gives, the same
-  columns in the same order, is not made twice.
+  columns in the same order and direction, is not made twice.
 
 ## Writing rows
 
@@ -559,6 +604,7 @@ silently inserts a duplicate row.
   	return []orm.Index{
   		orm.UniqueIndex("logins_email_idx", orm.Lower("email")),               // LOWER(email)
   		orm.UniqueIndex("tickets_code_idx", orm.Col("code")).Where("active"), // partial (Postgres)
+  		orm.UniqueIndex("shifts_day_idx", orm.Col("ward"), orm.Col("day").Desc()),
   	}
   }
   ```
