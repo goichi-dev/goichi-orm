@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-22
+
 ### Added
 
 - `orm:"comment=..."` and GORM's `comment:` give a column its comment when
