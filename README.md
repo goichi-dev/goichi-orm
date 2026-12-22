@@ -358,14 +358,36 @@ lists, err := orm.Select[HospList](ctx, db,
 ```
 
 - **`GROUP_CONCAT` cuts its text at `group_concat_max_len` without an error**: 1024
-  bytes on MySQL unless the server says otherwise, about 340 Thai letters. Raise
-  it for every connection in the DSN, `?group_concat_max_len=1000000`, or use
-  `JSON_ARRAYAGG`, where a list that was cut is an error and not a short list.
+  bytes on MySQL unless the server says otherwise, about 340 Thai letters, and
+  1 MB on MariaDB, which cuts the list of `JSON_ARRAYAGG` at it too. Raise it for
+  every connection in the DSN: `?group_concat_max_len=1000000`.
 - Give every total a name with `AS`, the one its field has.
 - `SUM`, `MIN`, `MAX` and `AVG` of no rows are NULL, an error in an `int64`: write
   `COALESCE(SUM(price), 0)`, or read it into a pointer.
 - `GROUP BY ?` is an error: a parameter is a value and would not group. For
   columns the client picks, write one query for each choice.
+
+### Functions
+
+Every function of the database works, in the `SELECT`, in a condition of a
+`Filter` and in `GROUP BY`. Most are the same everywhere: `COALESCE`, `NULLIF`,
+`CASE`, `CONCAT`, `REPLACE`, `TRIM`, `LOWER`, `LPAD`, `LEFT`, `RIGHT`, `ROUND`,
+`EXTRACT`, `RANK`, `LAG`. These differ:
+
+| | Postgres | MySQL, MariaDB |
+|---|---|---|
+| a part of a text, from `?` | `SUBSTRING(hn, ?::int, ?::int)`; without the types it is an error | `SUBSTRING(hn, ?, ?)` |
+| a value added to a text | `hn \|\| ?` | `CONCAT(hn, ?)` |
+| length in characters | `CHAR_LENGTH(name)` or `LENGTH(name)` | `CHAR_LENGTH(name)`; `LENGTH` counts bytes, 3 for a Thai letter |
+| `7 / 2` | 3 | 3.5 |
+| month of a date | `TO_CHAR(day, 'YYYY-MM')` | `DATE_FORMAT(day, '%Y-%m')` |
+| days later | `day + ?::int` | `day + INTERVAL ? DAY` |
+| days between | `a - b` | `DATEDIFF(a, b)` |
+| age in years | `EXTRACT(YEAR FROM AGE(born))` | `TIMESTAMPDIFF(YEAR, born, CURDATE())` |
+
+- `LEFT` and `SUBSTRING` count a Thai vowel or tone mark as a character of its
+  own, so a cut can leave a letter without its mark.
+- `WHERE LEFT(hn, 2) = ?` cannot use an index on `hn`; `hn LIKE '69%'` can.
 
 ### Rows that belong to a list
 

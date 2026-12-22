@@ -174,26 +174,25 @@ func TestGroupConcat(t *testing.T) {
 				t.Errorf("cut: got %d bytes %v", len(cut), err)
 			}
 			list, err := orm.Get[orm.JSON[[]string]](ctx, tx, "SELECT JSON_ARRAYAGG(name) FROM orm_groups")
-			t.Logf("%s: a JSON_ARRAYAGG over the limit: %d values %v", d, len(list.V), err)
-			if err == nil && len(list.V) != 100 {
-				t.Errorf("JSON_ARRAYAGG was cut to %d values without an error", len(list.V))
+			if err != nil || (len(list.V) == 100) != (d == orm.MySQL) {
+				t.Errorf("JSON_ARRAYAGG, which only MariaDB cuts: got %d values %v", len(list.V), err)
 			}
 			mustExec(t, tx, "SET SESSION group_concat_max_len = 1000000")
 			whole, err := orm.Get[string](ctx, tx, q)
 			if err != nil || len(whole) != 100*50-1 {
 				t.Errorf("whole: got %d bytes %v", len(whole), err)
 			}
-			limit, err := orm.Get[int64](ctx, tx, "SELECT @@global.group_concat_max_len")
-			t.Logf("%s: the server's group_concat_max_len is %d %v", d, limit, err)
 			mustExec(t, tx, "SET SESSION group_concat_max_len = DEFAULT")
-			return err
+			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 	})
 }
 
-func TestCutText(t *testing.T) {
+// TestFunctions runs the usual functions on every database, with the spelling
+// each needs; the README lists the ones that differ.
+func TestFunctions(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
 		ctx := context.Background()
 		db := orm.New(sqlDB, d)
@@ -201,45 +200,67 @@ func TestCutText(t *testing.T) {
 		if err := orm.AutoMigrate(ctx, db, groupVisit{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := orm.Insert(ctx, db, &groupVisit{Hosp: "10001", HN: "690012345", Name: "สมชาย"}); err != nil {
+		if err := orm.Insert(ctx, db, &groupVisit{Hosp: "10001", HN: "690012345", Name: "สมชาย", Day: 3}); err != nil {
 			t.Fatal(err)
 		}
 		for _, c := range []struct {
-			got  func() (string, error)
-			name string
-			want string
+			pg, my string
+			args   []any
+			want   string
+			wantMy string
 		}{
-			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT LEFT(hn, 2) FROM orm_groups") }, "LEFT", "69"},
-			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT LEFT(hn, ?) FROM orm_groups", 2) }, "LEFT ?", "69"},
-			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT RIGHT(hn, ?) FROM orm_groups", 4) }, "RIGHT ?", "2345"},
-			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT LEFT(name, 3) FROM orm_groups") }, "LEFT of Thai", "สมช"},
-			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT SUBSTRING(hn, 3, 4) FROM orm_groups") }, "SUBSTRING", "0012"},
-			{func() (string, error) {
-				return orm.Get[string](ctx, db, "SELECT SUBSTRING(hn, ?, ?) FROM orm_groups", 3, 4)
-			}, "SUBSTRING ?, ?", "0012"},
-			{func() (string, error) {
-				return orm.Get[string](ctx, db, "SELECT SUBSTRING(hn, ?) FROM orm_groups", 3)
-			}, "log: SUBSTRING ?", ""},
-			{func() (string, error) {
-				return orm.Get[string](ctx, db, "SELECT SUBSTRING(hn, 0, 3) FROM orm_groups")
-			}, "log: SUBSTRING from 0", ""},
-			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT LEFT(hn, -2) FROM orm_groups") }, "log: LEFT -2", ""},
+			{pg: "LEFT(hn, ?)", args: []any{2}, want: "69"},
+			{pg: "RIGHT(hn, ?)", args: []any{4}, want: "2345"},
+			{pg: "LEFT(name, 3)", want: "สมช"},
+			{pg: "LEFT(hn, -2)", want: "6900123", wantMy: "-"},
+			{pg: "SUBSTRING(hn, 3, 4)", want: "0012"},
+			{pg: "SUBSTRING(hn, ?::int, ?::int)", my: "SUBSTRING(hn, ?, ?)", args: []any{3, 4}, want: "0012"},
+			{pg: "SUBSTRING(hn, 0, 3)", want: "69", wantMy: "-"},
+			{pg: "hn || ?", my: "CONCAT(hn, ?)", args: []any{"/1"}, want: "690012345/1"},
+			{pg: "CONCAT(hosp, '-', hn)", want: "10001-690012345"},
+			{pg: "CONCAT_WS('-', hosp, NULL, hn)", want: "10001-690012345"},
+			{pg: "REPLACE(name, ?, ?)", args: []any{"ชาย", "หญิง"}, want: "สมหญิง"},
+			{pg: "TRIM('  a ')", want: "a"},
+			{pg: "UPPER(LOWER('Ab'))", want: "AB"},
+			{pg: "LPAD('7', 5, '0')", want: "00007"},
+			{pg: "CHAR_LENGTH(name)", want: "5"},
+			{pg: "LENGTH(name)", want: "5", wantMy: "15"},
+			{pg: "COALESCE(NULLIF(name, ?), 'none')", args: []any{"สมชาย"}, want: "none"},
+			{pg: "CASE WHEN day >= ? THEN 'late' ELSE 'early' END", args: []any{3}, want: "late"},
+			{pg: "GREATEST(1, 3) + LEAST(5, 4) + ABS(-2)", want: "9"},
+			{pg: "ROUND(2.345, 2)", want: "2.35"},
+			{pg: "7 / 2", want: "3", wantMy: "3.5000"},
+			{pg: "CAST('12' AS DECIMAL(10,0))", want: "12"},
+			{pg: "EXTRACT(YEAR FROM DATE '2026-12-22')", want: "2026"},
+			{pg: "TO_CHAR(DATE '2026-12-22', 'YYYY-MM')", my: "DATE_FORMAT(DATE '2026-12-22', '%Y-%m')", want: "2026-12"},
+			{pg: "TO_CHAR(DATE '2026-12-22' + ?::int, 'YYYY-MM-DD')", my: "DATE_FORMAT(DATE '2026-12-22' + INTERVAL ? DAY, '%Y-%m-%d')", args: []any{10}, want: "2027-01-01"},
+			{pg: "DATE '2026-12-22' - DATE '2026-12-01'", my: "DATEDIFF(DATE '2026-12-22', DATE '2026-12-01')", want: "21"},
+			{pg: "EXTRACT(YEAR FROM AGE(DATE '2026-12-22', DATE '1990-12-23'))", my: "TIMESTAMPDIFF(YEAR, DATE '1990-12-23', DATE '2026-12-22')", want: "35"},
+			{pg: "RANK() OVER (ORDER BY day)", want: "1"},
+			{pg: "COALESCE(LAG(hn) OVER (ORDER BY id), 'first')", want: "first"},
 		} {
-			got, err := c.got()
-			if strings.HasPrefix(c.name, "log: ") {
-				t.Logf("%s: %s = %q %v", d, c.name, got, err)
-			} else if err != nil || got != c.want {
-				t.Errorf("%s: got %q %v, want %q", c.name, got, err, c.want)
+			expr, want := c.pg, c.want
+			if !isPostgres(d) {
+				if c.my != "" {
+					expr = c.my
+				}
+				if c.wantMy != "" {
+					want = strings.TrimPrefix(c.wantMy, "-")
+				}
+			}
+			if got, err := orm.Get[string](ctx, db, orm.Unsafe("SELECT "+expr+" FROM orm_groups"), c.args...); err != nil || got != want {
+				t.Errorf("%s: got %q %v, want %q", expr, got, err, want)
+			}
+		}
+		if isPostgres(d) {
+			if got, err := orm.Get[string](ctx, db, "SELECT SUBSTRING(hn, ?, ?) FROM orm_groups", 3, 4); err == nil {
+				t.Errorf("SUBSTRING with numbers read as text: got %q", got)
 			}
 		}
 		var where orm.Filter
 		where.Add("LEFT(hn, 2) = ?", "69")
 		where.Add("SUBSTRING(hosp, 1, 3) IN (?)", []string{"100", "200"})
-		n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_groups a LEFT JOIN orm_groups b ON b.id = a.id WHERE LEFT(a.hn, 2) = ? GROUP BY LEFT(a.hn, 2)", "69")
-		if err != nil || n != 1 {
-			t.Errorf("GROUP BY LEFT: got %d %v", n, err)
-		}
-		if n, err = orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_groups WHERE ?", where); err != nil || n != 1 {
+		if n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_groups WHERE ? GROUP BY LEFT(hn, 2)", where); err != nil || n != 1 {
 			t.Errorf("in a Filter: got %d %v", n, err)
 		}
 	})
