@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
 ### Added
 
 - `orm.Sort` reads `name desc` and `name asc`, in any case, next to `-name`.
