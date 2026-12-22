@@ -130,7 +130,9 @@ jobs:
         working-directory: itest
         run: go test -race -count=1 -v ./...
       - name: fuzz the placeholder reader
-        run: go test -run '^$' -fuzz FuzzBind -fuzztime 2m .
+        run: go test -run '^$' -fuzz FuzzBind -fuzztime 1m .
+      - name: fuzz Filter, Sort and GroupBy
+        run: go test -run '^$' -fuzz FuzzFragments -fuzztime 1m .
       - name: fuzz the migration statement splitter
         run: go test -run '^$' -fuzz FuzzSplitSQL -fuzztime 1m .
       - name: fuzz the read-only check
