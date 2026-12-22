@@ -289,6 +289,51 @@ rows, err := orm.Select[map[string]any](ctx, db, "SELECT hospcode, nhso_token FR
 
 `db.Rows` returns `*sql.Rows` to read one by one; `db.Exec` runs anything else.
 
+### Totals and duplicates
+
+There is no `Group` or `Distinct` to learn: write the SQL, and read it into a
+struct of the columns it returns. A `Filter` goes after `HAVING` as it does
+after `WHERE`:
+
+```go
+type HospTotal struct {
+	Hosp     string
+	Visits   int64
+	Patients int64
+}
+
+var where, having orm.Filter
+where.Add("day >= ?", from)
+having.Add("COUNT(*) >= ?", 10)
+
+totals, err := orm.Select[HospTotal](ctx, db, `
+	SELECT hosp, COUNT(*) AS visits, COUNT(DISTINCT hn) AS patients
+	FROM visits WHERE ? GROUP BY hosp HAVING ? ORDER BY ? LIMIT ?`,
+	where, having, orm.Sort(q.Get("sort"), "visits", "hosp"), 20)
+
+hns, err := orm.Select[string](ctx, db, "SELECT DISTINCT hn FROM visits WHERE ? ORDER BY hn", where)
+```
+
+The last visit of each patient, on every database, and the shorter form only
+Postgres has:
+
+```go
+visits, err := orm.Select[Visit](ctx, db, `
+	SELECT id, hn, day FROM (
+		SELECT v.*, ROW_NUMBER() OVER (PARTITION BY hn ORDER BY day DESC, id DESC) AS nth
+		FROM visits v WHERE ?
+	) x WHERE nth = 1`, where)
+
+visits, err = orm.Select[Visit](ctx, db,
+	"SELECT DISTINCT ON (hn) id, hn, day FROM visits WHERE ? ORDER BY hn, day DESC, id DESC", where)
+```
+
+- Give every total a name with `AS`, the one its field has.
+- `SUM`, `MIN`, `MAX` and `AVG` of no rows are NULL, an error in an `int64`: write
+  `COALESCE(SUM(price), 0)`, or read it into a pointer.
+- `GROUP BY ?` is an error: a parameter is a value and would not group. For
+  columns the client picks, write one query for each choice.
+
 ### Rows that belong to a list
 
 A page of visits with the orders and the patient of each is three queries, not
