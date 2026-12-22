@@ -13,6 +13,9 @@ version is bumped for breaking changes.
   values with a `CHECK`, and `orm:"enum=opd ipd"` with the database's own
   `ENUM`. `Draft` and `AutoMigrate` write them, `Check` reports a list that is
   not the struct's.
+- `orm.Keyset` reads a sorted list page by page after the last row and not by
+  `OFFSET`, with `Thai`, descending columns and NULL. A cursor it did not make for
+  that order is `orm.ErrCursor`.
 
 ## [0.3.2] - 2026-12-22
 

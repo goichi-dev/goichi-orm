@@ -194,6 +194,43 @@ provinces, err := orm.Select[Province](ctx, db, "SELECT * FROM provinces ORDER B
 - With `SELECT DISTINCT` databases refuse to sort by an expression that is not
   selected: put the `DISTINCT` in a subquery.
 
+### Page by page
+
+`OFFSET 20000` reads and throws away 20,000 rows, and a row written meanwhile
+moves the others, so one shows twice or never. `Keyset` continues after the last
+row of the page before:
+
+```go
+p := orm.Keyset[Patient](orm.Sort(q.Get("sort"), "name", "created_at"), q.Get("after"))
+rows, err := orm.Select[Patient](ctx, db,
+	"SELECT * FROM patients WHERE hosp = ? AND ? ORDER BY ? LIMIT ?",
+	hosp, p.After(), p.Order(), 20)
+if errors.Is(err, orm.ErrSort) || errors.Is(err, orm.ErrCursor) {
+	// 400
+}
+next, err := p.Next(rows, 20) // for ?after=, "" after the last page
+```
+
+- Rows that sort alike are told apart by the primary key of the struct, added at
+  the end of the order. For a join, or a struct without a table, name columns
+  that are unique together: `orm.Keyset[Row](sort, after, "p.id")`. Columns
+  that are not unique would lose rows.
+- `Thai`, `desc`, several columns and NULL work, on every database.
+- Use `p.Order()` and not the `Sort`, and keep the rest of the `WHERE` the same
+  from page to page. It goes forward only, with no page numbers.
+- A cursor is text the client can read and change: it holds the sort values of the
+  last row. Its values are checked against the types of the fields and are only
+  ever parameters, and it opens nothing: `hosp = ?` above is still what decides
+  whose rows are seen. Another sort order, or a cursor cut short, is `ErrCursor`.
+- Sort by columns of the table, not by an alias of another expression: a `WHERE`
+  does not see aliases. A column that can be NULL needs a field that can (`*T`,
+  `sql.Null[T]`), or its NULL rows are left out; `orm.Check` reports one.
+- Text, integers, `bool`, times and UUIDs can be sorted by. A float is an error,
+  as is an `enum` column on MySQL and MariaDB, which sort it by position and
+  compare it as text.
+- An index on the sort columns and the key, `(hosp, name, id)`, is what makes it
+  fast.
+
 ## Reading rows
 
 ```go
