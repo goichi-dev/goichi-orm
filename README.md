@@ -821,6 +821,46 @@ What each gives back for 08:30:15.123456 in Bangkok (+07:00):
   `t.Truncate(time.Microsecond)` before comparing with a value read back.
 - Postgres `timetz` and `interval` are read into a `string`.
 
+### Dates in a query
+
+The rows of one day in Bangkok, in a way that can use an index on `created_at`
+and gives the same rows whatever the zone of the server:
+
+```go
+bangkok := time.FixedZone("+07", 7*60*60)
+day := orm.DateOf(time.Now().In(bangkok))
+visits, err := orm.Select[Visit](ctx, db,
+	"SELECT * FROM visits WHERE created_at >= ? AND created_at < ?",
+	day.At(orm.TimeOfDay{}, bangkok), day.AddDays(1).At(orm.TimeOfDay{}, bangkok))
+```
+
+- **`CURRENT_DATE` is the day of the session's zone.** On a server in UTC it is
+  still yesterday in Bangkok until 07:00. Pass the day from Go, as above.
+- `BETWEEN '2026-12-01' AND '2026-12-31'` on a moment ends at midnight as the 31st
+  begins, and leaves that day out. Use `>=` the first day and `<` the day after
+  the last.
+
+For `at`, a `TIMESTAMPTZ` on Postgres and a `DATETIME` written with `loc=UTC` on
+MySQL and MariaDB:
+
+| | Postgres | MySQL, MariaDB |
+|---|---|---|
+| in Bangkok | `at AT TIME ZONE 'Asia/Bangkok'` | `CONVERT_TZ(at, '+00:00', '+07:00')` |
+| as text | `TO_CHAR(..., 'YYYY-MM-DD HH24:MI')` | `DATE_FORMAT(..., '%Y-%m-%d %H:%i')` |
+| its day | `(...)::date` | `DATE(...)` |
+| first day of the month | `DATE_TRUNC('month', ...)` | `DATE_FORMAT(..., '%Y-%m-01')` |
+| last day of the month | `DATE_TRUNC('month', d) + INTERVAL '1 month - 1 day'` | `LAST_DAY(d)` |
+| minutes later | `at + MAKE_INTERVAL(mins => ?::int)` | `at + INTERVAL ? MINUTE` |
+| minutes between | `EXTRACT(EPOCH FROM b - a) / 60` | `TIMESTAMPDIFF(MINUTE, a, b)` |
+| weekday, Monday 1 | `EXTRACT(ISODOW FROM d)` | `WEEKDAY(d) + 1` |
+
+- Group by the day in Bangkok, not by `DATE(at)`, which puts a visit before 07:00
+  on the day before.
+- `CONVERT_TZ` with a zone the server does not know is NULL, not an error, and a
+  server without time zone tables knows no names: write `'+07:00'`.
+- A month after 31 January is the last day of February.
+- A year of the Buddhist era is `EXTRACT(YEAR FROM d) + 543`.
+
 ## Upsert
 
 ```go

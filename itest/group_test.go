@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	orm "github.com/goichi-dev/goichi-orm"
 )
@@ -266,3 +267,102 @@ func TestFunctions(t *testing.T) {
 		}
 	})
 }
+
+// TestDateFunctions has the spelling of each database for what reports ask of
+// a moment in at: 2026-12-22 20:30 UTC, already the 23rd in Bangkok.
+func TestDateFunctions(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		from := "(SELECT TIMESTAMPTZ '2026-12-22 20:30:00+00' AS at) x"
+		if !isPostgres(d) {
+			from = "(SELECT TIMESTAMP '2026-12-22 20:30:00' AS at) x"
+		}
+		for _, c := range []struct {
+			pg, my string
+			args   []any
+			want   string
+		}{
+			{"TO_CHAR(at AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM-DD HH24:MI')", "DATE_FORMAT(CONVERT_TZ(at, '+00:00', '+07:00'), '%Y-%m-%d %H:%i')", nil, "2026-12-23 03:30"},
+			{"TO_CHAR(at AT TIME ZONE ?, 'YYYY-MM-DD')", "DATE_FORMAT(CONVERT_TZ(at, '+00:00', ?), '%Y-%m-%d')", nil, "2026-12-23"},
+			{"TO_CHAR((at AT TIME ZONE 'Asia/Bangkok')::date, 'YYYY-MM-DD')", "DATE_FORMAT(DATE(CONVERT_TZ(at, '+00:00', '+07:00')), '%Y-%m-%d')", nil, "2026-12-23"},
+			{"TO_CHAR(DATE_TRUNC('month', at AT TIME ZONE 'UTC'), 'YYYY-MM-DD')", "DATE_FORMAT(at, '%Y-%m-01')", nil, "2026-12-01"},
+			{"TO_CHAR(DATE_TRUNC('month', DATE '2027-02-10') + INTERVAL '1 month - 1 day', 'YYYY-MM-DD')", "DATE_FORMAT(LAST_DAY(DATE '2027-02-10'), '%Y-%m-%d')", nil, "2027-02-28"},
+			{"TO_CHAR(DATE '2027-01-31' + INTERVAL '1 month', 'YYYY-MM-DD')", "DATE_FORMAT(DATE '2027-01-31' + INTERVAL 1 MONTH, '%Y-%m-%d')", nil, "2027-02-28"},
+			{"TO_CHAR(at AT TIME ZONE 'UTC' + MAKE_INTERVAL(mins => ?::int), 'HH24:MI')", "DATE_FORMAT(at + INTERVAL ? MINUTE, '%H:%i')", []any{45}, "21:15"},
+			{"(EXTRACT(EPOCH FROM TIMESTAMPTZ '2026-12-22 22:00:00+00' - at) / 60)::int", "TIMESTAMPDIFF(MINUTE, at, TIMESTAMP '2026-12-22 22:00:00')", nil, "90"},
+			{"EXTRACT(ISODOW FROM DATE '2026-12-22')", "WEEKDAY(DATE '2026-12-22') + 1", nil, "2"},
+			{"EXTRACT(YEAR FROM DATE '2026-12-22') + 543", "", nil, "2569"},
+			{"EXTRACT(HOUR FROM at AT TIME ZONE 'UTC')", "EXTRACT(HOUR FROM at)", nil, "20"},
+		} {
+			expr, args := c.pg, c.args
+			if !isPostgres(d) && c.my != "" {
+				expr = c.my
+			}
+			if args == nil && strings.Contains(expr, "?") {
+				args = []any{"+07:00"}
+				if isPostgres(d) {
+					args = []any{"Asia/Bangkok"}
+				}
+			}
+			if got, err := orm.Get[string](ctx, db, orm.Unsafe("SELECT "+expr+" FROM "+from), args...); err != nil || got != c.want {
+				t.Errorf("%s: got %q %v, want %q", expr, got, err, c.want)
+			}
+		}
+		now, err := orm.Get[time.Time](ctx, db, "SELECT CURRENT_TIMESTAMP")
+		if off := time.Since(now); err != nil || off.Abs() > time.Minute {
+			t.Errorf("CURRENT_TIMESTAMP is off by %s %v", off, err)
+		}
+		if !isPostgres(d) {
+			if got, err := orm.Get[*string](ctx, db, "SELECT CONVERT_TZ('2026-12-22 20:30:00', '+00:00', 'Asia/Nowhere')"); err != nil || got != nil {
+				t.Errorf("an unknown zone: got %v %v", got, err)
+			}
+		}
+		if err := db.Tx(ctx, func(tx *orm.DB) error {
+			zones, back := []string{"SET LOCAL TIME ZONE 'Etc/GMT-13'", "SET LOCAL TIME ZONE 'Etc/GMT+12'"}, "SET LOCAL TIME ZONE DEFAULT"
+			if !isPostgres(d) {
+				zones, back = []string{"SET SESSION time_zone = '+13:00'", "SET SESSION time_zone = '-12:00'"}, "SET SESSION time_zone = DEFAULT"
+			}
+			var days []orm.Date
+			for _, z := range zones {
+				mustExec(t, tx, z)
+				day, err := orm.Get[orm.Date](ctx, tx, "SELECT CURRENT_DATE")
+				if err != nil {
+					return err
+				}
+				days = append(days, day)
+			}
+			mustExec(t, tx, back)
+			if days[0].Compare(days[1]) <= 0 {
+				t.Errorf("CURRENT_DATE does not follow the zone of the session: %v", days)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		dropAll(t, db, "orm_moments")
+		if err := orm.AutoMigrate(ctx, db, reportMoment{}); err != nil {
+			t.Fatal(err)
+		}
+		bangkok := time.FixedZone("+07", 7*3600)
+		day := orm.NewDate(2026, time.December, 31)
+		for _, at := range []time.Time{time.Date(2026, 12, 30, 23, 59, 0, 0, bangkok), time.Date(2026, 12, 31, 0, 30, 0, 0, bangkok), time.Date(2026, 12, 31, 23, 59, 59, 999999000, bangkok), time.Date(2027, 1, 1, 0, 0, 0, 0, bangkok)} {
+			if err := orm.Insert(ctx, db, &reportMoment{At: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_moments WHERE at >= ? AND at < ?",
+			day.At(orm.TimeOfDay{}, bangkok), day.AddDays(1).At(orm.TimeOfDay{}, bangkok))
+		if err != nil || n != 2 {
+			t.Errorf("one day in Bangkok: got %d %v, want 2", n, err)
+		}
+	})
+}
+
+type reportMoment struct {
+	ID int64 `orm:"pk"`
+	At time.Time
+}
+
+func (reportMoment) TableName() string { return "orm_moments" }
