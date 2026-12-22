@@ -44,9 +44,6 @@ func (m *model) addForeign() error {
 		if c.tag.onDelete != "" && len(c.tag.refs) == 0 {
 			return fmt.Errorf("orm: %s: ondelete on column %s has no references= beside it", m.typ, c.name)
 		}
-		if c.tag.onDelete == "SET NULL" && (c.pk || c.tag.notNull || !canHoldNull(m.typ.FieldByIndex(c.index).Type)) {
-			return fmt.Errorf("orm: %s: column %s cannot be NULL, so ondelete=setnull cannot empty it", m.typ, c.name)
-		}
 		for _, r := range c.tag.refs {
 			if r.name != "" {
 				if i := slices.IndexFunc(m.foreign, func(k foreignKey) bool { return strings.EqualFold(k.name, r.name) }); i >= 0 {
@@ -65,7 +62,13 @@ func (m *model) addForeign() error {
 		}
 	}
 	for i := range m.foreign {
-		if k := &m.foreign[i]; k.name == "" {
+		k := &m.foreign[i]
+		for _, ci := range k.cols {
+			if c := m.cols[ci]; k.onDelete == "SET NULL" && (c.pk || c.tag.notNull || !canHoldNull(m.typ.FieldByIndex(c.index).Type)) {
+				return fmt.Errorf("orm: %s: column %s cannot be NULL, so ondelete=setnull cannot empty it", m.typ, c.name)
+			}
+		}
+		if k.name == "" {
 			k.name = m.table[strings.LastIndexByte(m.table, '.')+1:] + "_" + m.cols[k.cols[0]].name + "_fkey"
 		}
 	}

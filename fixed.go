@@ -6,11 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+)
+
+var (
+	stringLiterals = regexp.MustCompile(`'(?:[^'\\]|\\.|'')*'`)
+	castTypes      = regexp.MustCompile(`::[\w ."]+(?:\(\d+\))?(?:\[\])*`)
+	isNotNull      = regexp.MustCompile(`(?i)\bis not null\b`)
+	checkWords     = regexp.MustCompile("`[^`]*`|\"[^\"]*\"|[\\pL\\pM\\pN_$]+")
+	listWords      = []string{"check", "in", "any", "array", "or", "and", "is", "null"}
 )
 
 // dbCheck is a CHECK constraint as the database prints it.
@@ -126,6 +135,18 @@ func (m *model) checkName(ci int) string {
 	return m.table[strings.LastIndexByte(m.table, '.')+1:] + "_" + m.cols[ci].name + "_check"
 }
 
+// storedName is the name the database keeps: Postgres cuts one at 63 bytes.
+func storedName(d Dialect, name string) string {
+	if d.kind != kindPostgres || len(name) <= 63 {
+		return name
+	}
+	n := 63
+	for !utf8.RuneStart(name[n]) {
+		n--
+	}
+	return name[:n]
+}
+
 // enumName is the Postgres type of a column tagged enum: the one in type=, or
 // <table>_<column>_enum in the schema of the table.
 func (m *model) enumName(ci int) string {
@@ -190,19 +211,22 @@ func (m *model) checkFixed(ctx context.Context, db *DB, cols []dbColumn, problem
 				problems = append(problems, problem{text: fmt.Sprintf("the enum of column %s has the values (%s), the struct says (%s)", c.name, m.valueList(ci, have), m.valueList(ci, c.tag.enum))})
 			}
 		case c.tag.check != "":
-			if !slices.ContainsFunc(checks, func(ck dbCheck) bool {
-				return same(ck.name, m.checkName(ci)) || same(ck.name, "chk_"+m.table[strings.LastIndexByte(m.table, '.')+1:]+"_"+c.name)
-			}) {
+			i := slices.IndexFunc(checks, func(ck dbCheck) bool {
+				return same(ck.name, storedName(db.dialect, m.checkName(ci))) || same(ck.name, storedName(db.dialect, "chk_"+m.table[strings.LastIndexByte(m.table, '.')+1:]+"_"+c.name))
+			})
+			if i >= 0 && strings.Contains(stringLiterals.ReplaceAllString(checks[i].def, ""), "NOT ENFORCED") {
+				problems = append(problems, problem{text: fmt.Sprintf("constraint %s is NOT ENFORCED, so any value passes", checks[i].name)})
+			} else if i < 0 {
 				problems = append(problems, problem{text: fmt.Sprintf("constraint %s, CHECK (%s), is missing", m.checkName(ci), c.tag.check), fix: fixCheck, ref: ci})
 			}
 		case c.tag.oneOf != nil:
 			text := m.isTextCol(ci)
 			own, found := -1, false
 			for i, ck := range checks {
-				if same(ck.name, m.checkName(ci)) {
+				if same(ck.name, storedName(db.dialect, m.checkName(ci))) {
 					own = i
 				}
-				if !missing[ci] && mentions(ck.def, c.name, same) && sameSet(c.tag.oneOf, literals(ck.def, text), equal) && !strings.Contains(ck.def, "NOT ENFORCED") {
+				if !missing[ci] && limitsTo(ck.def, c.name, same) && sameSet(c.tag.oneOf, literals(ck.def, text), equal) {
 					found = true
 				}
 			}
@@ -256,12 +280,26 @@ func (m *model) dbChecks(ctx context.Context, db *DB) ([]dbCheck, error) {
 	return out, rows.Err()
 }
 
-// mentions reports whether def names the column.
-func mentions(def, col string, same func(a, b string) bool) bool {
-	return slices.ContainsFunc(strings.FieldsFunc(def, func(r rune) bool { return strings.ContainsRune("()`\"[], =", r) }), func(w string) bool {
-		w, _, _ = strings.Cut(w, "::")
-		return same(w, col)
-	})
+// limitsTo reports whether def does nothing but compare the column with values,
+// as IN does. NOT IN, <, another column or a function is not such a list, and
+// neither is a constraint the database does not enforce.
+func limitsTo(def, col string, same func(a, b string) bool) bool {
+	def = strings.TrimSuffix(strings.TrimSuffix(def, " NOT VALID"), " NO INHERIT")
+	def = castTypes.ReplaceAllString(stringLiterals.ReplaceAllString(def, "''"), "")
+	def = isNotNull.ReplaceAllString(def, "")
+	found := false
+	for _, w := range checkWords.FindAllString(def, -1) {
+		switch name := strings.Trim(w, "`\""); {
+		case same(name, col):
+			found = true
+		case w != name:
+			return false
+		case strings.HasPrefix(w, "_"), strings.Trim(w, "0123456789") == "":
+		case !slices.Contains(listWords, strings.ToLower(w)):
+			return false
+		}
+	}
+	return found && strings.Trim(checkWords.ReplaceAllString(def, ""), "()[]=,-' ") == ""
 }
 
 // literals returns the strings in an SQL expression, or its integers when text

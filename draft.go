@@ -720,8 +720,14 @@ func (dr *draft) zeroDefault(m *model, ci int, typ string) string {
 		}
 		return ""
 	}
-	if tag.oneOf != nil && !slices.Contains(tag.oneOf, "") && !slices.Contains(tag.oneOf, "0") {
-		return ""
+	if tag.oneOf != nil {
+		zero := "0"
+		if m.isTextCol(ci) {
+			zero = ""
+		}
+		if !slices.Contains(tag.oneOf, zero) {
+			return ""
+		}
 	}
 	ty := strings.ToUpper(typ)
 	switch {
