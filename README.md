@@ -378,6 +378,7 @@ Every function of the database works, in the `SELECT`, in a condition of a
 |---|---|---|
 | a part of a text, from `?` | `SUBSTRING(hn, ?::int, ?::int)`; without the types it is an error | `SUBSTRING(hn, ?, ?)` |
 | a value added to a text | `hn \|\| ?` | `CONCAT(hn, ?)` |
+| another value for NULL | `COALESCE(name, ?)` | `COALESCE(name, ?)` or `IFNULL(name, ?)` |
 | length in characters | `CHAR_LENGTH(name)` or `LENGTH(name)` | `CHAR_LENGTH(name)`; `LENGTH` counts bytes, 3 for a Thai letter |
 | `7 / 2` | 3 | 3.5 |
 | month of a date | `TO_CHAR(day, 'YYYY-MM')` | `DATE_FORMAT(day, '%Y-%m')` |

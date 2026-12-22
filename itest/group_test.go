@@ -226,6 +226,7 @@ func TestFunctions(t *testing.T) {
 			{pg: "CHAR_LENGTH(name)", want: "5"},
 			{pg: "LENGTH(name)", want: "5", wantMy: "15"},
 			{pg: "COALESCE(NULLIF(name, ?), 'none')", args: []any{"สมชาย"}, want: "none"},
+			{pg: "COALESCE(NULLIF(name, ?), ?)", my: "IFNULL(NULLIF(name, ?), ?)", args: []any{"สมชาย", "ไม่ระบุ"}, want: "ไม่ระบุ"},
 			{pg: "CASE WHEN day >= ? THEN 'late' ELSE 'early' END", args: []any{3}, want: "late"},
 			{pg: "GREATEST(1, 3) + LEAST(5, 4) + ABS(-2)", want: "9"},
 			{pg: "ROUND(2.345, 2)", want: "2.35"},
