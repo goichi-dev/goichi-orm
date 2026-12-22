@@ -853,11 +853,18 @@ MySQL and MariaDB:
 | minutes later | `at + MAKE_INTERVAL(mins => ?::int)` | `at + INTERVAL ? MINUTE` |
 | minutes between | `EXTRACT(EPOCH FROM b - a) / 60` | `TIMESTAMPDIFF(MINUTE, a, b)` |
 | weekday, Monday 1 | `EXTRACT(ISODOW FROM d)` | `WEEKDAY(d) + 1` |
+| weekday, Sunday 1 | `EXTRACT(DOW FROM d) + 1` | `DAYOFWEEK(d)` |
+| day of the month, of the year | `EXTRACT(DAY FROM d)`, `EXTRACT(DOY FROM d)` | `DAYOFMONTH(d)`, `DAYOFYEAR(d)` |
+| ISO week | `EXTRACT(WEEK FROM d)` | `WEEKOFYEAR(d)` |
+| ISO week with its year, to group by | `TO_CHAR(d, 'IYYYIW')` | `YEARWEEK(d, 3)` |
 
 - Group by the day in Bangkok, not by `DATE(at)`, which puts a visit before 07:00
   on the day before.
 - `CONVERT_TZ` with a zone the server does not know is NULL, not an error, and a
   server without time zone tables knows no names: write `'+07:00'`.
+- `NOW()` and `CURRENT_TIMESTAMP` are the same on every database, and
+  `CURRENT_DATE` is `CURDATE()` on MySQL and MariaDB.
+- 1 January 2027 is in week 53 of 2026: group weeks by the ISO week with its year.
 - A month after 31 January is the last day of February.
 - A year of the Buddhist era is `EXTRACT(YEAR FROM d) + 543`.
 

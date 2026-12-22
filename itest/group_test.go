@@ -292,6 +292,14 @@ func TestDateFunctions(t *testing.T) {
 			{"TO_CHAR(at AT TIME ZONE 'UTC' + MAKE_INTERVAL(mins => ?::int), 'HH24:MI')", "DATE_FORMAT(at + INTERVAL ? MINUTE, '%H:%i')", []any{45}, "21:15"},
 			{"(EXTRACT(EPOCH FROM TIMESTAMPTZ '2026-12-22 22:00:00+00' - at) / 60)::int", "TIMESTAMPDIFF(MINUTE, at, TIMESTAMP '2026-12-22 22:00:00')", nil, "90"},
 			{"EXTRACT(ISODOW FROM DATE '2026-12-22')", "WEEKDAY(DATE '2026-12-22') + 1", nil, "2"},
+			{"EXTRACT(DOW FROM DATE '2026-12-22') + 1", "DAYOFWEEK(DATE '2026-12-22')", nil, "3"},
+			{"EXTRACT(DAY FROM DATE '2026-12-22')", "", nil, "22"},
+			{"EXTRACT(DAY FROM DATE '2026-12-22')", "DAYOFMONTH(DATE '2026-12-22')", nil, "22"},
+			{"EXTRACT(DOY FROM DATE '2026-12-22')", "DAYOFYEAR(DATE '2026-12-22')", nil, "356"},
+			{"EXTRACT(WEEK FROM DATE '2026-12-22')", "WEEKOFYEAR(DATE '2026-12-22')", nil, "52"},
+			{"EXTRACT(WEEK FROM DATE '2027-01-01')", "WEEKOFYEAR(DATE '2027-01-01')", nil, "53"},
+			{"TO_CHAR(DATE '2027-01-01', 'IYYYIW')", "YEARWEEK(DATE '2027-01-01', 3)", nil, "202653"},
+			{"EXTRACT(QUARTER FROM DATE '2026-12-22')", "", nil, "4"},
 			{"EXTRACT(YEAR FROM DATE '2026-12-22') + 543", "", nil, "2569"},
 			{"EXTRACT(HOUR FROM at AT TIME ZONE 'UTC')", "EXTRACT(HOUR FROM at)", nil, "20"},
 		} {
@@ -309,9 +317,11 @@ func TestDateFunctions(t *testing.T) {
 				t.Errorf("%s: got %q %v, want %q", expr, got, err, c.want)
 			}
 		}
-		now, err := orm.Get[time.Time](ctx, db, "SELECT CURRENT_TIMESTAMP")
-		if off := time.Since(now); err != nil || off.Abs() > time.Minute {
-			t.Errorf("CURRENT_TIMESTAMP is off by %s %v", off, err)
+		for _, q := range []string{"SELECT CURRENT_TIMESTAMP", "SELECT NOW()"} {
+			now, err := orm.Get[time.Time](ctx, db, orm.Unsafe(q))
+			if off := time.Since(now); err != nil || off.Abs() > time.Minute {
+				t.Errorf("%s is off by %s %v", q, off, err)
+			}
 		}
 		if !isPostgres(d) {
 			if got, err := orm.Get[*string](ctx, db, "SELECT CONVERT_TZ('2026-12-22 20:30:00', '+00:00', 'Asia/Nowhere')"); err != nil || got != nil {
