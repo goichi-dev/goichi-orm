@@ -361,6 +361,9 @@ lists, err := orm.Select[HospList](ctx, db,
   bytes on MySQL unless the server says otherwise, about 340 Thai letters, and
   1 MB on MariaDB, which cuts the list of `JSON_ARRAYAGG` at it too. Raise it for
   every connection in the DSN: `?group_concat_max_len=1000000`.
+- Subtotals are `GROUP BY ROLLUP (hosp, ward)` on Postgres and `GROUP BY hosp, ward
+  WITH ROLLUP` on MySQL and MariaDB. The rows that hold them have NULL in the
+  columns they sum over: read those into a `*string`.
 - Give every total a name with `AS`, the one its field has.
 - `SUM`, `MIN`, `MAX` and `AVG` of no rows are NULL, an error in an `int64`: write
   `COALESCE(SUM(price), 0)`, or read it into a pointer.
@@ -386,6 +389,7 @@ Every function of the database works, in the `SELECT`, in a condition of a
 | count on a condition | `COUNT(*) FILTER (WHERE ...)` | `COUNT(IF(..., 1, NULL))` |
 | `1,234,567.50` | `TO_CHAR(n, 'FM9,999,990.00')` | `FORMAT(n, 2)` |
 | a value in JSON | `doc ->> 'a'` | `JSON_UNQUOTE(JSON_EXTRACT(doc, '$.a'))` |
+| SHA-256 in hex | `ENCODE(SHA256(CONVERT_TO(s, 'UTF8')), 'hex')` | `SHA2(s, 256)`; the newest MySQL 9 has no `MD5` |
 | length in characters | `CHAR_LENGTH(name)` or `LENGTH(name)` | `CHAR_LENGTH(name)`; `LENGTH` counts bytes, 3 for a Thai letter |
 | `7 / 2` | 3 | 3.5 |
 | month of a date | `TO_CHAR(day, 'YYYY-MM')` | `DATE_FORMAT(day, '%Y-%m')` |
@@ -655,6 +659,31 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   failure leaves no rows behind.
 - Table and column names are quoted (`"order"`, `` `order` ``).
 
+### Through another table
+
+The rows to change and the new values can come from another table. In this form
+the statement is the same on every database:
+
+```go
+var where orm.Filter
+where.Add("o.hosp = ?", hosp)
+
+_, err := db.Exec(ctx, `
+	UPDATE orders o SET price = (SELECT p.price FROM prices p WHERE p.code = o.code)
+	WHERE o.code IN (SELECT code FROM prices) AND ?`, where)
+
+_, err = db.Exec(ctx, "DELETE FROM orders WHERE hosp = ? AND code NOT IN (SELECT code FROM prices)", hosp)
+```
+
+- Two prices for one order are an error here. The joined forms take one of them
+  without a word: `UPDATE orders o SET price = p.price FROM prices p WHERE ...`
+  on Postgres, `UPDATE orders o JOIN prices p ON ... SET o.price = p.price` on
+  MySQL and MariaDB.
+- Without the second line every order that has no price gets NULL.
+- `NOT IN` finds nothing when the list holds a NULL: add `WHERE code IS NOT NULL`
+  to a subquery whose column can be NULL.
+- An empty `Filter` is `ErrNoCondition` in these too.
+
 ## orm.Model and who changed a row
 
 ```go
@@ -744,6 +773,23 @@ JSON text (anything else is an error, so it is not encoded twice). NULL
 reads as nil into a pointer, map, slice or interface, and is an error for any
 other type. A key or a version cannot be one, and another GORM serializer
 (`gob`, `unixtime`) is an error.
+
+### JSON in a query
+
+| | Postgres (`JSONB`) | MySQL, MariaDB |
+|---|---|---|
+| holds these values | `doc @> ?` with `{"ward":"er"}` | `JSON_CONTAINS(doc, ?)` |
+| has a key | `doc ?? 'ward'` | `JSON_CONTAINS_PATH(doc, 'one', '$.ward')` |
+| a list in it holds a text | `doc -> 'tags' ?? ?` | `JSON_CONTAINS(doc, JSON_QUOTE(?), '$.tags')` |
+| a value, as text | `doc ->> 'ward' = ?` | `JSON_UNQUOTE(JSON_EXTRACT(doc, '$.ward')) = ?` |
+| a number | `(doc ->> 'age')::int > ?` | `CAST(JSON_UNQUOTE(JSON_EXTRACT(doc, '$.age')) AS SIGNED) > ?` |
+| set one value | `JSONB_SET(doc, '{ward}', TO_JSONB(?::text))` | `JSON_SET(doc, '$.ward', ?)` |
+| remove a key | `doc - 'ward'` | `JSON_REMOVE(doc, '$.ward')` |
+
+- The `?` of Postgres is written `??`, or it would be a placeholder.
+- **`JSONB_SET` with a NULL value makes the whole document NULL**, and a column that
+  takes NULL loses it: `COALESCE(TO_JSONB(?::text), 'null')`.
+- Compare a number as a number: as text `'9'` is more than `'18'`.
 
 ## UUID
 

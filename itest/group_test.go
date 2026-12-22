@@ -254,7 +254,7 @@ func TestFunctions(t *testing.T) {
 			{pg: "REGEXP_REPLACE(hn, '[0-4]', '', 'g')", my: "REGEXP_REPLACE(hn, '[0-4]', '')", want: "695"},
 			{pg: "CASE WHEN hn ~ ? THEN 'yes' ELSE 'no' END", my: "IF(hn REGEXP ?, 'yes', 'no')", args: []any{"^[0-9]{9}$"}, want: "yes"},
 			{pg: "TO_CHAR(1234567.5, 'FM9,999,990.00')", my: "FORMAT(1234567.5, 2)", want: "1,234,567.50"},
-			{pg: "MD5('a')", want: "0cc175b9c0f1b6a831c399e269772661"},
+			{pg: "ENCODE(SHA256('a'), 'hex')", my: "SHA2('a', 256)", want: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"},
 			{pg: "CEIL(1.2) + FLOOR(1.8)", want: "3"},
 			{pg: "MOD(7, 3)", want: "1"},
 			{pg: "TRUNC(2.349, 2)", my: "TRUNCATE(2.349, 2)", want: "2.34"},
