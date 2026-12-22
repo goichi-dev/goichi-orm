@@ -307,6 +307,9 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 	if strings.TrimSpace(string(where)) == "" {
 		return 0, ErrNoCondition
 	}
+	if err := m.checkFilters(args); err != nil {
+		return 0, err
+	}
 	if len(set) == 0 {
 		return 0, errors.New("orm: UpdateWhere with nothing to set")
 	}
@@ -435,6 +438,9 @@ func DeleteWhere[T any](ctx context.Context, db *DB, where constSQL, args ...any
 	}
 	if strings.TrimSpace(string(where)) == "" {
 		return 0, ErrNoCondition
+	}
+	if err := m.checkFilters(args); err != nil {
+		return 0, err
 	}
 	res, err := db.Exec(ctx, constSQL("DELETE FROM "+m.quoted.in(db.dialect)+" WHERE ")+where, args...)
 	if err != nil {
