@@ -69,10 +69,10 @@ func TestMySQLCharsetAndCollation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if coll != "utf8mb4_0900_as_cs" && coll != "utf8mb4_uca1400_as_cs" && coll != "utf8mb4_bin" {
+		if coll != "utf8mb4_0900_bin" && coll != "utf8mb4_nopad_bin" {
 			t.Errorf("AutoMigrate made the table %s", coll)
 		}
-		for _, name := range []string{"ไก่", "ไก้", "Cafe", "café"} {
+		for _, name := range []string{"ไก่", "ไก้", "Cafe", "café", "cafe\u0301", "cafe", "1", "๑", "กข", "ก\u200bข", "ก", "ก "} {
 			if err := orm.Insert(ctx, db, &charsetShop{Name: name}); err != nil {
 				t.Fatalf("insert %s next to the others: %v", name, err)
 			}

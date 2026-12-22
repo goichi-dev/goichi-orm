@@ -54,6 +54,10 @@ func TestFilterSQL(t *testing.T) {
 		{Postgres, "SELECT * FROM t WHERE @f AND b = @b ORDER BY @s", []any{map[string]any{"f": f, "b": 2, "s": Sort("-id", "name", "id")}}, "SELECT * FROM t WHERE " + fmt.Sprintf(want, "$1", "$2", "$3", "$4", "$5") + ` AND b = $6 ORDER BY "id" DESC`, []any{"10001", "a%", "1", 7, 8, 2}},
 		{MariaDB, "SELECT * FROM t order\n by ?", []any{Sort("name,-p.id", "name", "p.id")}, "SELECT * FROM t order\n by `name`, `p`.`id` DESC", []any{}},
 		{Postgres, "SELECT * FROM t ORDER BY urgent DESC, ?", []any{Sort("", "name", "id")}, `SELECT * FROM t ORDER BY urgent DESC, "name"`, []any{}},
+		{Postgres, "SELECT * FROM t ORDER BY ?", []any{Sort("-p.name,id", "p.name", "id").Thai("p.name")}, `SELECT * FROM t ORDER BY "p"."name" COLLATE "und-x-icu" DESC, "id"`, []any{}},
+		{MySQL, "SELECT * FROM t ORDER BY ?", []any{Sort("-name,id", "name", "id").Thai("name")}, "SELECT * FROM t ORDER BY CONVERT(`name` USING tis620) COLLATE tis620_thai_ci DESC, `name` DESC, `id`", []any{}},
+		{MariaDB, "SELECT * FROM t ORDER BY ?", []any{Sort("", "name", "id").Thai("name")}, "SELECT * FROM t ORDER BY CONVERT(`name` USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs, `name`", []any{}},
+		{MySQL, "SELECT * FROM t ORDER BY ?", []any{Sort("id", "name", "id").Thai("name")}, "SELECT * FROM t ORDER BY `id`", []any{}},
 	}
 	for _, tt := range tests {
 		got, vals, err := bind(tt.d, tt.query, tt.args)
@@ -96,6 +100,10 @@ func TestFilterMisuse(t *testing.T) {
 		{"SELECT 1 GROUP BY ?", []any{"name"}, "does not group"},
 		{"SELECT 1 ORDER BY ?", []any{Order{}}, "comes from orm.Sort"},
 		{"SELECT 1 ORDER BY ?", []any{Sort("a")}, "needs the columns"},
+		{"SELECT 1 ORDER BY ?", []any{Sort("a", "a").Thai()}, "Thai needs the columns"},
+		{"SELECT 1 ORDER BY ?", []any{Sort("a", "a", "b").Thai("nmae")}, "not one of the columns"},
+		{"SELECT 1 ORDER BY ?", []any{Sort("x", "a").Thai("a")}, "cannot sort by this"},
+		{"SELECT 1 ORDER BY ?", []any{Order{}.Thai("a")}, "not one of the columns"},
 	}
 	for _, tt := range tests {
 		if _, _, err := bind(Postgres, tt.query, tt.args); err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -104,6 +112,14 @@ func TestFilterMisuse(t *testing.T) {
 	}
 	if _, _, err := bind(MySQL, "SELECT 1 WHERE ?", []any{with("a = 1 # x")}); err == nil {
 		t.Error("# comment accepted on MySQL")
+	}
+}
+
+func TestThaiLeavesTheOriginal(t *testing.T) {
+	plain := Sort("name", "name")
+	_ = plain.Thai("name")
+	if q, _, err := bind(Postgres, "SELECT 1 ORDER BY ?", []any{plain}); err != nil || q != `SELECT 1 ORDER BY "name"` {
+		t.Errorf("Thai changed the Order it was called on: %q %v", q, err)
 	}
 }
 

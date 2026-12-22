@@ -136,13 +136,15 @@ func (c cond) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 
 // Order is the result of Sort.
 type Order struct {
-	terms []term
-	err   error
+	terms   []term
+	allowed []constSQL
+	err     error
 }
 
 type term struct {
 	column string
 	desc   bool
+	thai   bool
 }
 
 // Sort turns a sort order from a request, such as "name" or
@@ -158,18 +160,62 @@ func Sort(input string, columns ...constSQL) Order {
 		return Order{err: errors.New("orm: Sort needs the columns that may be sorted by")}
 	}
 	if strings.TrimSpace(input) == "" {
-		return Order{terms: []term{{column: string(columns[0])}}}
+		return Order{terms: []term{{column: string(columns[0])}}, allowed: columns}
 	}
-	var o Order
+	o := Order{allowed: columns}
 	for name := range strings.SplitSeq(input, ",") {
 		name, desc := strings.CutPrefix(strings.TrimSpace(name), "-")
 		i := slices.Index(columns, constSQL(name))
 		if i < 0 || slices.ContainsFunc(o.terms, func(t term) bool { return t.column == name }) {
 			return Order{err: fmt.Errorf("%w; use each of these at most once: %s", ErrSort, joinColumns(columns))}
 		}
-		o.terms = append(o.terms, term{string(columns[i]), desc})
+		o.terms = append(o.terms, term{column: string(columns[i]), desc: desc})
 	}
 	return o
+}
+
+// Thai sorts the named columns, which must be text and among those given to
+// Sort, in the order of a Thai dictionary on every database: a vowel written
+// before its consonant sorts after it, so เชียงราย comes between ชุมพร and
+// ไทย and not after ฮ. Without it the order is the column's collation, which on
+// MySQL never does this and on Postgres depends on how the database was made.
+//
+//	orm.Select[Province](ctx, db, "SELECT * FROM provinces ORDER BY ?",
+//		orm.Sort(input, "name", "code").Thai("name"))
+//
+// The database cannot use a plain index on the column for this order.
+func (o Order) Thai(columns ...constSQL) Order {
+	if o.err != nil {
+		return o
+	}
+	if len(columns) == 0 {
+		return Order{err: errors.New("orm: Thai needs the columns to sort in Thai order")}
+	}
+	for _, c := range columns {
+		if !slices.Contains(o.allowed, c) {
+			return Order{err: fmt.Errorf("orm: Thai(%q) is not one of the columns given to Sort: %s", string(c), joinColumns(o.allowed))}
+		}
+	}
+	o.terms = slices.Clone(o.terms)
+	for i := range o.terms {
+		o.terms[i].thai = o.terms[i].thai || slices.Contains(columns, constSQL(o.terms[i].column))
+	}
+	return o
+}
+
+// writeThai writes the Thai order of col. MySQL has no utf8mb4 collation that
+// sorts Thai, so the text is converted to tis620 for the comparison. On MySQL
+// and MariaDB values can compare equal there without being the same, so the
+// column itself follows and the order of the rows is always the same.
+func writeThai(d Dialect, b *strings.Builder, col, dir string) {
+	switch {
+	case d.kind == kindPostgres:
+		b.WriteString(col + ` COLLATE "und-x-icu"` + dir)
+	case d.maria:
+		b.WriteString("CONVERT(" + col + " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs" + dir + ", " + col + dir)
+	default:
+		b.WriteString("CONVERT(" + col + " USING tis620) COLLATE tis620_thai_ci" + dir + ", " + col + dir)
+	}
 }
 
 func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
@@ -183,10 +229,16 @@ func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		b.WriteString(quoteIdent(d, t.column))
+		dir := ""
 		if t.desc {
-			b.WriteString(" DESC")
+			dir = " DESC"
 		}
+		if t.thai {
+			writeThai(d, b, quoteIdent(d, t.column), dir)
+			continue
+		}
+		b.WriteString(quoteIdent(d, t.column))
+		b.WriteString(dir)
 	}
 	return nil
 }

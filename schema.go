@@ -480,7 +480,7 @@ func (m *model) checkCollations(ctx context.Context, db *DB, cols []dbColumn, pr
 			pair = `"ไก่" and "ไก้"`
 		}
 		for _, u := range byCollation[coll] {
-			problems = append(problems, problem{text: fmt.Sprintf("%s compares column %s with collation %s, under which %s are one value, so rows that differ only in accents or tone marks collide; give the column an accent-sensitive collation, such as %s", u.key, u.col, coll, pair, strings.Join(strictCollations[:2], " or "))})
+			problems = append(problems, problem{text: fmt.Sprintf("%s compares column %s with collation %s, under which %s are one value, so rows that differ only in accents or tone marks collide; give the column a collation that compares exactly, %s", u.key, u.col, coll, pair, strings.Join(strictCollations[:2], " or "))})
 		}
 	}
 	return problems, nil

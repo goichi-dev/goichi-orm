@@ -155,6 +155,8 @@ if errors.Is(err, orm.ErrSort) {
 - `Sort` reads `name`, `-created_at` (descending) or both with a comma. Only
   the listed columns are allowed, each once. Empty input sorts by the first
   one; `cmp.Or(input, "-created_at")` sets another default.
+- `Sort(...).Thai("name")` sorts that column as a Thai dictionary does, on
+  every database; see [Thai order](#thai-order).
 - Conditions are joined with `AND`, each in its own parentheses, so one may
   hold an `OR`. A copy of a `Filter` can be added to without changing the
   original.
@@ -164,6 +166,32 @@ if errors.Is(err, orm.ErrSort) {
   empty form cannot change the whole table.
 - A `Filter` or `Sort` in the wrong place is an error, and so is a plain
   value after `ORDER BY`, which databases accept without sorting.
+
+### Thai order
+
+`เ แ โ ใ ไ` are written before their consonant but sort after it: `เชียงราย`
+belongs between `ชุมพร` and `ไทย`. A plain `ORDER BY name` often puts it after
+`ฮ`: no utf8mb4 collation of MySQL sorts Thai, and on Postgres it depends
+on the locale the database was made with. Name the column in `Thai`:
+
+```go
+provinces, err := orm.Select[Province](ctx, db, "SELECT * FROM provinces ORDER BY ?",
+	orm.Sort(input, "name", "code").Thai("name"))
+```
+
+| Database | How it sorts |
+|---|---|
+| Postgres | `COLLATE "und-x-icu"` (a server built with ICU, as the official images are) |
+| MariaDB 10.10 or later | `utf8mb4_uca1400_nopad_as_cs` |
+| MySQL | converted to `tis620` for the comparison only; the rows keep their text |
+
+- Use it on text columns. MySQL and MariaDB would sort a number as text.
+- On MySQL Thai digits sort after `ฮ`, and characters `tis620` does not have,
+  such as `é`, `日` and emoji, sort together among the punctuation.
+- A plain index on the column does not help this order, so a large table needs
+  a `WHERE` that narrows it first.
+- With `SELECT DISTINCT` databases refuse to sort by an expression that is not
+  selected: put the `DISTINCT` in a subquery.
 
 ## Reading rows
 
@@ -789,12 +817,15 @@ a `DEFAULT` of its zero value (`0`, `''`, `FALSE`) so the rows already there
 can take it; a `time.Time` or `[]byte` one gets a TODO instead.
 
 On MySQL and MariaDB a new table is `CHARACTER SET utf8mb4` with a
-collation that tells case and accents apart, the first of
-`utf8mb4_0900_as_cs` (MySQL 8), `utf8mb4_uca1400_as_cs` (MariaDB 11) and
-`utf8mb4_bin` the server has. Text then compares as it does on Postgres, and
-`ไก่` and `ไก้` stay two values; the servers' defaults would make them one,
-and MariaDB before 11.6 makes tables `latin1`, which holds no Thai. A table
-that exists keeps its collation: `Check` reports one a key cannot trust.
+collation that compares text exactly, as Postgres does: `utf8mb4_0900_bin` on
+MySQL, `utf8mb4_nopad_bin` on MariaDB. `ไก่` and `ไก้` stay two values, which
+the servers' defaults make one, and so do `1` and `๑`, or a word with and
+without a zero width space, which even the accent-sensitive collations make one.
+(MySQL before 8.0.17 has only `utf8mb4_bin`, which ignores spaces at the end.)
+MariaDB before 11.6 would make the table `latin1`, which holds no Thai.
+A plain `ORDER BY` then sorts by character code, `A B a b`; for Thai see
+[Thai order](#thai-order). A table that exists keeps its collation: `Check`
+reports one a key cannot trust.
 
 ### AutoMigrate
 
