@@ -10,68 +10,71 @@ import (
 
 func TestZZProbe(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
-		if isPostgres(d) {
+		if d != orm.MariaDB {
 			t.Skip()
 		}
 		ctx := context.Background()
 		db := orm.New(sqlDB, d)
 		dropAll(t, db, "orm_zz")
-		mustExec(t, db, "CREATE TABLE orm_zz (name VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY)")
-		words := []string{"เชียงราย", "ชุมพร", "ไทย", "ฮอด", "ไก่", "ไก้", "a", "A", "b", "", "é", "e", "a b", "1", "๑", "日", "😀", "กา", "ก", "ก่", "ก้"}
-		for _, w := range words {
-			mustExec(t, db, "INSERT INTO orm_zz VALUES (?)", w)
+		words := []string{"เชียงราย", "ไก่", "ไก้", "a", "A", "b", "", "é", "e", "a b", "1", "๑"}
+		type row struct {
+			ID   int64
+			Name string
 		}
-		c := "CONVERT(%s USING tis620) COLLATE tis620_thai_ci"
-		if d == orm.MariaDB {
-			c = "CONVERT(%s USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs"
-		}
-		in := func(x string) string { return replaceS(c, x) }
-		order, err := orm.Select[string](ctx, db, orm.Unsafe("SELECT name FROM orm_zz ORDER BY "+in("name")+", name"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("order %q", order)
-		for vi, form := range [][2]string{
-			{in("name"), in("?")},
-			{in("name"), in("CAST(? AS CHAR CHARACTER SET utf8mb4)")},
-			{"WEIGHT_STRING(" + in("name") + ")", "WEIGHT_STRING(" + in("CAST(? AS CHAR CHARACTER SET utf8mb4)") + ")"},
-			{"WEIGHT_STRING(" + in("name") + ")", "WEIGHT_STRING(" + in("?") + ")"},
-		} {
-			bad := 0
-			for i, w := range order {
-				q := "SELECT name FROM orm_zz WHERE " + form[0] + " > " + form[1] + " OR (" + form[0] + " = " + form[1] + " AND name > ?) ORDER BY " + in("name") + ", name"
-				got, err := orm.Select[string](ctx, db, orm.Unsafe(q), w, w, w)
-				if err != nil {
-					t.Logf("form %d %q: %v", vi, w, err)
-					bad++
-					continue
-				}
-				if want := order[i+1:]; !eqS(got, want) {
-					bad++
-					t.Logf("form %d after %q got %q", vi, w, got)
+		for _, coll := range []string{"utf8mb4_bin", "utf8mb4_nopad_bin"} {
+			mustExec(t, db, "DROP TABLE IF EXISTS orm_zz")
+			mustExec(t, db, "CREATE TABLE orm_zz (id INT PRIMARY KEY, name VARCHAR(50) CHARACTER SET utf8mb4 COLLATE "+coll+" NOT NULL)")
+			for i := range 36 {
+				mustExec(t, db, "INSERT INTO orm_zz VALUES (?, ?)", i, words[i*7%12])
+			}
+			in := func(x string) string { return "CONVERT(" + x + " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs" }
+			w := func(x string) string { return "WEIGHT_STRING(" + in(x) + ")" }
+			by := " ORDER BY " + in("name") + ", name, id"
+			order, err := orm.Select[row](ctx, db, orm.Unsafe("SELECT id, name FROM orm_zz"+by))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for vi, f := range []struct {
+				sql string
+				n   int
+			}{
+				{in("name") + " >= " + in("?") + " AND (" + in("name") + " > " + in("?") + " OR (" + in("name") + " = " + in("?") + " AND (name > ? OR (name = ? AND id > ?))))", 5},
+				{in("name") + " > " + in("?") + " OR (" + in("name") + " = " + in("?") + " AND (name > ? OR (name = ? AND id > ?)))", 4},
+				{w("name") + " >= " + w("?") + " AND (" + w("name") + " > " + w("?") + " OR (" + w("name") + " = " + w("?") + " AND (name > ? OR (name = ? AND id > ?))))", 5},
+				{w("name") + " > " + w("?") + " OR (" + w("name") + " = " + w("?") + " AND (name > ? OR (name = ? AND id > ?)))", 4},
+				{in("name") + " > " + in("?") + " OR (" + in("name") + " = " + in("?") + " AND name > ?) OR (" + in("name") + " = " + in("?") + " AND name = ? AND id > ?)", 5},
+				{in("name") + " > " + in("?") + " OR (" + in("name") + " = " + in("?") + " AND (name > ? OR (BINARY name = ? AND id > ?)))", 4},
+				{in("name") + " > " + in("?") + " OR (" + in("name") + " <=> " + in("?") + " AND (name > ? OR (name <=> ? AND id > ?)))", 4},
+			} {
+				for _, limit := range []string{"", " LIMIT 7"} {
+					bad := 0
+					for i, r := range order {
+						args := []any{}
+						for range f.n {
+							args = append(args, r.Name)
+						}
+						args = append(args, r.ID)
+						got, err := orm.Select[row](ctx, db, orm.Unsafe("SELECT id, name FROM orm_zz WHERE "+f.sql+by+limit), args...)
+						if err != nil {
+							t.Fatal(err)
+						}
+						want := order[i+1:]
+						if limit != "" {
+							want = want[:min(7, len(want))]
+						}
+						same := len(got) == len(want)
+						for j := 0; same && j < len(got); j++ {
+							same = got[j] == want[j]
+						}
+						if !same {
+							if bad++; bad < 3 {
+								t.Logf("%s form %d%s after %v want %v got %v", coll, vi, limit, r, want, got)
+							}
+						}
+					}
+					t.Logf("%s form %d%s: %d of %d wrong", coll, vi, limit, bad, len(order))
 				}
 			}
-			t.Logf("form %d: %d of %d wrong", vi, bad, len(order))
 		}
 	})
-}
-
-func replaceS(f, x string) string {
-	i := 0
-	for f[i] != '%' {
-		i++
-	}
-	return f[:i] + x + f[i+2:]
-}
-
-func eqS(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

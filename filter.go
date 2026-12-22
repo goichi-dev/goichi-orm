@@ -248,7 +248,7 @@ func thaiCompare(d Dialect, col string) (expr, open, end string) {
 	case d.maria:
 		return "CONVERT(" + col + " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs", "CONVERT(", " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs"
 	}
-	return "CONVERT(" + col + " USING tis620) COLLATE tis620_thai_ci", "CONVERT(", " USING tis620) COLLATE tis620_thai_ci"
+	return "CONVERT(" + col + " USING tis620) COLLATE tis620_thai_ci", "CONVERT(CAST(", " AS CHAR CHARACTER SET utf8mb4) USING tis620) COLLATE tis620_thai_ci"
 }
 
 func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
