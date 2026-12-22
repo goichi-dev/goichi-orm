@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"uuid"
 
 	orm "github.com/goichi-dev/goichi-orm"
 )
@@ -131,6 +132,49 @@ func TestList(t *testing.T) {
 			t.Errorf("UpdateWhere: %d %v", n, err)
 		}
 		if n, err := orm.DeleteWhere[listPatient](ctx, db, "?", f); err != nil || n != 5 {
+			t.Errorf("DeleteWhere: %d %v", n, err)
+		}
+	})
+}
+
+type listDay struct {
+	ID  uuid.UUID
+	Day orm.Date
+	At  orm.TimeOfDay
+}
+
+func (listDay) TableName() string { return "orm_list_days" }
+
+func TestListByUUIDAndDate(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_list_days")
+		if err := orm.AutoMigrate(ctx, db, listDay{}); err != nil {
+			t.Fatal(err)
+		}
+		rows := make([]listDay, 4)
+		for i := range rows {
+			rows[i] = listDay{Day: orm.NewDate(2026, time.December, 20+i), At: orm.NewTimeOfDay(8+i, 30, 0)}
+		}
+		if err := orm.InsertAll(ctx, db, rows); err != nil {
+			t.Fatal(err)
+		}
+		all, err := orm.List[listDay](ctx, db, orm.Sort("", "day"), orm.NoLimit)
+		if err != nil || len(all) != 4 {
+			t.Fatalf("%v %v", all, err)
+		}
+		if got, err := orm.FindAll[listDay](ctx, db, []uuid.UUID{all[1].ID, all[3].ID}); err != nil || len(got) != 2 {
+			t.Errorf("FindAll: %v %v", got, err)
+		}
+		if got, err := orm.FindAll[listDay](ctx, db, []string{all[0].ID.String()}); err == nil {
+			t.Errorf("FindAll by text: %v", got)
+		}
+		var f orm.Filter
+		f.Eq("id", all[2].ID)
+		f.Eq("day", "2026-12-22")
+		f.Lte("at", "10:30:00")
+		if n, err := orm.DeleteWhere[listDay](ctx, db, "@f", map[string]any{"f": f}); err != nil || n != 1 {
 			t.Errorf("DeleteWhere: %d %v", n, err)
 		}
 	})

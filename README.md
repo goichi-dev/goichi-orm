@@ -137,6 +137,7 @@ _, err = orm.DeleteWhere[Patient](ctx, db, "?", f)
 
 - The conditions of a `Filter`, and several Filters, must all be met. The same
   one serves a `List`, its `Count` and a `Select` of your own.
+- `Contains` and `StartsWith` with an empty text are an error: every row has it.
 - A nil value is an error, since nothing equals NULL. So is a value of another kind
   than the field, such as `"12abc"` for an `int64`, which MySQL reads as 12.
 - `NotEq` and `NotIn` leave out the rows with NULL in that column, as SQL does.

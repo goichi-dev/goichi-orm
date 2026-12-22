@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
 ### Added
 
 - Reading a table without writing SQL: `orm.List`, `orm.ListPage` (a page and the
@@ -17,6 +19,15 @@ version is bumped for breaking changes.
 - `orm.GroupBy` takes the columns a client picks for a report, from a list you
   allow, for the `SELECT` and the `GROUP BY`; its `Sort` allows the picked columns
   and the totals. Anything else is `orm.ErrGroup`.
+
+### Changed
+
+- A `Sort` in the list of a `SELECT` is an error; it belongs after `ORDER BY`.
+
+### Fixed
+
+- `Find` with a text for an `orm.Date` or `orm.TimeOfDay` key takes only a whole
+  date or time: MySQL and MariaDB read `2026-01-01abc` as the first of January.
 
 ## [0.4.0] - 2026-12-22
 
