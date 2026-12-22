@@ -192,3 +192,55 @@ func TestGroupConcat(t *testing.T) {
 		}
 	})
 }
+
+func TestCutText(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_groups")
+		if err := orm.AutoMigrate(ctx, db, groupVisit{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Insert(ctx, db, &groupVisit{Hosp: "10001", HN: "690012345", Name: "สมชาย"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			got  func() (string, error)
+			name string
+			want string
+		}{
+			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT LEFT(hn, 2) FROM orm_groups") }, "LEFT", "69"},
+			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT LEFT(hn, ?) FROM orm_groups", 2) }, "LEFT ?", "69"},
+			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT RIGHT(hn, ?) FROM orm_groups", 4) }, "RIGHT ?", "2345"},
+			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT LEFT(name, 3) FROM orm_groups") }, "LEFT of Thai", "สมช"},
+			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT SUBSTRING(hn, 3, 4) FROM orm_groups") }, "SUBSTRING", "0012"},
+			{func() (string, error) {
+				return orm.Get[string](ctx, db, "SELECT SUBSTRING(hn, ?, ?) FROM orm_groups", 3, 4)
+			}, "SUBSTRING ?, ?", "0012"},
+			{func() (string, error) {
+				return orm.Get[string](ctx, db, "SELECT SUBSTRING(hn, ?) FROM orm_groups", 3)
+			}, "log: SUBSTRING ?", ""},
+			{func() (string, error) {
+				return orm.Get[string](ctx, db, "SELECT SUBSTRING(hn, 0, 3) FROM orm_groups")
+			}, "log: SUBSTRING from 0", ""},
+			{func() (string, error) { return orm.Get[string](ctx, db, "SELECT LEFT(hn, -2) FROM orm_groups") }, "log: LEFT -2", ""},
+		} {
+			got, err := c.got()
+			if strings.HasPrefix(c.name, "log: ") {
+				t.Logf("%s: %s = %q %v", d, c.name, got, err)
+			} else if err != nil || got != c.want {
+				t.Errorf("%s: got %q %v, want %q", c.name, got, err, c.want)
+			}
+		}
+		var where orm.Filter
+		where.Add("LEFT(hn, 2) = ?", "69")
+		where.Add("SUBSTRING(hosp, 1, 3) IN (?)", []string{"100", "200"})
+		n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_groups a LEFT JOIN orm_groups b ON b.id = a.id WHERE LEFT(a.hn, 2) = ? GROUP BY LEFT(a.hn, 2)", "69")
+		if err != nil || n != 1 {
+			t.Errorf("GROUP BY LEFT: got %d %v", n, err)
+		}
+		if n, err = orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_groups WHERE ?", where); err != nil || n != 1 {
+			t.Errorf("in a Filter: got %d %v", n, err)
+		}
+	})
+}
