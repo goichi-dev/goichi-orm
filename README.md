@@ -467,7 +467,9 @@ if errors.Is(err, orm.ErrGroup) || errors.Is(err, orm.ErrSort) {
 - `by.Sort` allows the columns that were picked and the totals you name. A sort
   by one that was not picked is `ErrSort`: it has no one value in a group.
 - The same `by` goes in the `SELECT` and after `GROUP BY`. Without the second it is
-  an error, where MariaDB would answer with the value of any one row.
+  an error, where MariaDB would answer with the value of any one row. This looks
+  for the `GROUP BY` anywhere in the text, so with a subquery or a `UNION` check
+  yourself that each `SELECT` with a total has its own.
 - To group by a month, name it in a subquery: `FROM (SELECT v.*, TO_CHAR(day,
   'YYYY-MM') AS month FROM visits v) x`, and list `"month"`.
 
