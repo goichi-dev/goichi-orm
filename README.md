@@ -821,7 +821,6 @@ collation that compares text exactly, as Postgres does: `utf8mb4_0900_bin` on
 MySQL, `utf8mb4_nopad_bin` on MariaDB. `ไก่` and `ไก้` stay two values, which
 the servers' defaults make one, and so do `1` and `๑`, or a word with and
 without a zero width space, which even the accent-sensitive collations make one.
-(MySQL before 8.0.17 has only `utf8mb4_bin`, which ignores spaces at the end.)
 MariaDB before 11.6 would make the table `latin1`, which holds no Thai.
 A plain `ORDER BY` then sorts by character code, `A B a b`; for Thai see
 [Thai order](#thai-order). A table that exists keeps its collation: `Check`
