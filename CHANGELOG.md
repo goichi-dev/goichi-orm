@@ -34,6 +34,9 @@ version is bumped for breaking changes.
   text it was first sent with instead of building it again: one more
   allocation less, and a read by primary key now allocates as much as with
   sqlx.
+- `Update` and `Delete` size the SQL they write before writing it instead of
+  growing it as they go: an `Update` of two columns allocates 10 times
+  instead of 13.
 
 ## [0.2.1] - 2026-12-22
 
