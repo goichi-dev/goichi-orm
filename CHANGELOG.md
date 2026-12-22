@@ -13,6 +13,9 @@ version is bumped for breaking changes.
   values with a `CHECK`, and `orm:"enum=opd ipd"` with the database's own
   `ENUM`. `Draft` and `AutoMigrate` write them, `Check` reports a list that is
   not the struct's.
+- `orm:"references=wards.id,ondelete=setnull"` declares a foreign key, of several
+  columns with `references=name:table.column`. `Draft` and `AutoMigrate` add it,
+  `Check` reports one that is missing or has another `ON DELETE`.
 
 ## [0.3.2] - 2026-12-22
 
