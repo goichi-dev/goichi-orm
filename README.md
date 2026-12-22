@@ -305,6 +305,7 @@ A field needs no tag when its column is the name in snake_case.
 | `version` | an integer that stops [lost updates](#two-people-editing-one-row) |
 | `json` | the field is kept as [JSON](#json) |
 | `type=...`, `size=...`, `notnull`, `default=...` | for `Draft` and `AutoMigrate` |
+| `comment=...` | the column's comment, for `Draft` and `AutoMigrate`; `comment='a, b'` when it holds a comma, with a `'` in it written `''`. Written with a new column only: a comment changed later is left to a migration of yours |
 
 - An option that does not exist is an error, so `primary` for `pk` cannot pass
   unseen. Commas inside `( )` and `' '` belong to the value.
@@ -314,7 +315,7 @@ A field needs no tag when its column is the name in snake_case.
   tag: `db:"default"`.
 - A `db` tag (sqlx) takes the same form, and is added to the `orm` one.
   GORM's `column`, `type`, `size`, `not null`, `default`, `primaryKey`,
-  `unique`, `uniqueIndex`, `index`, `serializer:json`, `->` and `-` are read too, so GORM models work
+  `comment`, `unique`, `uniqueIndex`, `index`, `serializer:json`, `->` and `-` are read too, so GORM models work
   unchanged. Where they disagree `orm` wins, then `db`.
 - An index without a name is `<table>_<columns>_idx`. The columns of an index
   named on several fields come in field order. A column given a position,

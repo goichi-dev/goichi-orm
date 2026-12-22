@@ -35,6 +35,7 @@ type fieldTag struct {
 	typ      string
 	size     string
 	def      string
+	comment  string
 	uniques  []uniqueTag
 	indexes  []indexTag
 
@@ -135,6 +136,12 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 	k, v, hasValue := strings.Cut(opt, "=")
 	v = strings.TrimSpace(v)
 	switch k = strings.TrimSpace(k); k {
+	case "comment":
+		if !hasValue {
+			return false, nil
+		}
+		t.comment, err = unquoteComment(v)
+		return true, err
 	case "pk", "readonly", "omitzero", "notnull", "version", "json":
 		if hasValue {
 			return true, fmt.Errorf("tag option %s takes no value", k)
@@ -189,6 +196,25 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 		t.indexes = append(t.indexes, indexTag{group: v, pos: pos, desc: desc, methods: methods})
 	}
 	return true, nil
+}
+
+// unquoteComment reads the value of comment=: the text itself, or the text in
+// single quotes, with a quote in it doubled, when it holds a comma.
+func unquoteComment(v string) (string, error) {
+	if v == "" {
+		return "", errors.New("tag option comment needs a value")
+	}
+	if v[0] != '\'' {
+		return v, nil
+	}
+	inner, closed := strings.CutSuffix(v[1:], "'")
+	if !closed || strings.Contains(strings.ReplaceAll(inner, "''", ""), "'") {
+		return "", fmt.Errorf("tag option comment=%s: write a quote inside the quotes twice", v)
+	}
+	if inner == "" {
+		return "", errors.New("tag option comment needs a value")
+	}
+	return strings.ReplaceAll(inner, "''", "'"), nil
 }
 
 // indexRef reads name[:position][:desc|:asc][:type...], the value of index=
@@ -274,6 +300,10 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 		case "default":
 			if t.def == "" {
 				t.def = v
+			}
+		case "comment":
+			if t.comment == "" {
+				t.comment = v
 			}
 		case "unique":
 			t.uniques = append(t.uniques, uniqueTag{})
