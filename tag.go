@@ -38,6 +38,8 @@ type fieldTag struct {
 	comment  string
 	oneOf    []string
 	enum     []string
+	refs     []refTag
+	onDelete string
 	uniques  []uniqueTag
 	indexes  []indexTag
 
@@ -155,6 +157,21 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 			t.enum = values
 		}
 		return true, err
+	case "references":
+		if !hasValue {
+			return false, nil
+		}
+		ref, err := readReference(v)
+		t.refs = append(t.refs, ref)
+		return true, err
+	case "ondelete":
+		if !hasValue {
+			return false, nil
+		}
+		if t.onDelete = onDeletes[strings.ToLower(v)]; t.onDelete == "" {
+			return true, fmt.Errorf("tag option ondelete=%s is not cascade, setnull or restrict", v)
+		}
+		return true, nil
 	case "pk", "readonly", "omitzero", "notnull", "version", "json":
 		if hasValue {
 			return true, fmt.Errorf("tag option %s takes no value", k)

@@ -308,6 +308,7 @@ A field needs no tag when its column is the name in snake_case.
 | `comment=...` | the column's comment, for `Draft` and `AutoMigrate`; `comment='a, b'` when it holds a comma, with a `'` in it written `''`. Written with a new column only: a comment changed later is left to a migration of yours |
 | `oneof=a b c` | the only values the column takes, kept by a [`CHECK`](#columns-with-fixed-values) |
 | `enum=a b c` | the same as a native [`ENUM`](#columns-with-fixed-values) of the database |
+| `references=table.column`, `ondelete=...` | a [foreign key](#foreign-keys) |
 
 - An option that does not exist is an error, so `primary` for `pk` cannot pass
   unseen. Commas inside `( )` and `' '` belong to the value.
@@ -418,6 +419,33 @@ spaces, one with a space or a comma in quotes (`oneof='in progress' done`), a
   since 10.2 and 8.0.16.
 - A NOT NULL column with a list, added to an existing table, needs a `default=`
   or the zero value in its list.
+
+### Foreign keys
+
+```go
+type Order struct {
+	ID        int64
+	Ward      *int64 `orm:"references=wards.id,ondelete=setnull"`
+	CreatedBy string `orm:"size=20,references=users.id"`
+
+	// one key of two columns: the same name before a colon
+	Hospcode string `orm:"size=5,references=orders_visit_fk:visits.hospcode"`
+	VisitSeq int64  `orm:"references=orders_visit_fk:visits.seq,ondelete=cascade"`
+}
+```
+
+- `ondelete` is `cascade`, `setnull` or `restrict`; without it a row that is
+  still pointed at cannot be deleted. `ErrForeignKey` is the error of both sides.
+- `Draft` and `AutoMigrate` add the keys after every table and index, so the
+  order of the models does not matter and a table may point at itself. Adding one
+  to a table with rows fails if a row points at nothing. Without a name it is
+  `<table>_<column>_fkey`.
+- `Check` finds a key by its columns, under any name, and reports one that is
+  missing or has another `ON DELETE`. Keys the struct does not declare are left
+  alone.
+- Postgres does not index the column that points, and deleting from the table it
+  points at then reads this whole table: give it an `index`. MySQL and MariaDB make
+  that index themselves.
 
 ## Writing rows
 
@@ -739,6 +767,8 @@ Run it at startup or in CI. It reports:
   columns in the same order and direction, and the same type, under any name,
   so the `idx_...` names GORM gave count; an index with GORM's `where` or
   `expression` is looked up by name;
+- a foreign key declared in the struct that is missing or has another
+  `ON DELETE`;
 - a column tagged `oneof` or `enum` that the database does not hold to the same
   values;
 - on MySQL and MariaDB, an `sql_mode` that is not strict: text that is too long is

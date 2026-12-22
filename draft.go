@@ -49,6 +49,7 @@ type draft struct {
 	taken     map[string]bool
 	collation string
 	enums     map[string][]string
+	last      []string
 }
 
 type colSpec struct {
@@ -200,6 +201,7 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
+	dr.stmts = append(dr.stmts, dr.last...)
 	return dr, nil
 }
 
@@ -243,6 +245,8 @@ func (dr *draft) model(m *model, problems []problem) {
 			dr.createIndex(m, p.ref)
 		case fixCheck:
 			dr.addCheck(m, p.ref)
+		case fixForeign:
+			dr.addForeign(m, p.ref)
 		default:
 			dr.todo(m, "%s", p.text)
 		}
@@ -313,6 +317,9 @@ func (dr *draft) createTable(m *model) {
 			continue
 		}
 		dr.createIndex(m, xi)
+	}
+	for ki := range m.foreign {
+		dr.addForeign(m, ki)
 	}
 }
 
