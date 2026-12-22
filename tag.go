@@ -14,9 +14,11 @@ var (
 	// otherwise do nothing.
 	errHidden = errors.New("has an orm tag but is not exported")
 	// indexTypes are the index methods an orm tag takes: those built into
-	// Postgres, MySQL's fulltext and spatial, and those of common Postgres
-	// extensions (bloom, pgvector's hnsw and ivfflat, rum).
-	indexTypes = []string{"btree", "hash", "gin", "gist", "spgist", "brin", "fulltext", "spatial", "bloom", "hnsw", "ivfflat", "rum"}
+	// Postgres, MySQL's fulltext and spatial, ngram (a MySQL fulltext index
+	// that splits text without spaces, such as Thai, into pieces of two
+	// characters), and those of common Postgres extensions (bloom, pgvector's
+	// hnsw and ivfflat, rum).
+	indexTypes = []string{"btree", "hash", "gin", "gist", "spgist", "brin", "fulltext", "ngram", "spatial", "bloom", "hnsw", "ivfflat", "rum"}
 )
 
 // fieldTag is what the orm, db and gorm tags of a field say together.

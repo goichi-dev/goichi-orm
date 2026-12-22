@@ -25,8 +25,25 @@ version is bumped for breaking changes.
   and `Check` looks the index up by name. GORM's `class:FULLTEXT` and
   `class:SPATIAL` are read too. `Check` compares the type of an index with the
   database's on every database, no longer on Postgres only.
+- Index type `ngram`: on MySQL a fulltext index `WITH PARSER ngram`, which
+  finds a Thai word inside a sentence; a plain fulltext index splits only at
+  spaces. MariaDB has no ngram parser: list `fulltext` after it.
+- `Check` on MySQL and MariaDB reports a text column that is not `utf8mb4`,
+  and a primary or unique key over a text column whose collation ignores
+  accents and Thai tone marks, as the servers' defaults do: there `ไก่` and
+  `ไก้` are one value, so a read by key can return the other row and an
+  upsert update it. Each collation is asked, not judged by its name.
 
 ### Changed
+
+- `Draft` and `AutoMigrate` create MySQL and MariaDB tables as
+  `CHARACTER SET utf8mb4` with a collation that tells case and accents apart
+  (`utf8mb4_0900_as_cs`, `utf8mb4_uca1400_as_cs` or `utf8mb4_bin`), so text
+  compares as on Postgres. They were made in the server's default, which
+  ignores accents and Thai tone marks, or is `latin1` on MariaDB before 11.6.
+  A btree key MySQL would refuse, past InnoDB's 3072 bytes or over a `TEXT`
+  column without a prefix length, is a TODO instead of a failed statement.
+  `AutoMigrate` now stops on an existing table whose keys `Check` reports.
 
 - Every query allocates once less: checking an error for a transaction the
   server rolled back no longer allocates when there is no error. A query whose

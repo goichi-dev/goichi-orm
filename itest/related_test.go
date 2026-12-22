@@ -46,6 +46,9 @@ func TestRelated(t *testing.T) {
 		if err := orm.AutoMigrate(ctx, db, relVisit{}, relOrder{}, relPatient{}); err != nil {
 			t.Fatal(err)
 		}
+		if isMySQL(d) {
+			mustExec(t, db, "ALTER TABLE orm_rel_orders MODIFY code VARCHAR(20) NOT NULL COLLATE utf8mb4_general_ci")
+		}
 		people := []relPatient{{uuid.NewV7(), "a"}, {uuid.NewV7(), "b"}}
 		visits := []relVisit{{ID: 1, Code: "V1", Patient: people[0].ID}, {ID: 2, Code: "V2", Patient: people[1].ID}, {ID: 3, Code: "v3", Patient: people[0].ID}}
 		orders := []relOrder{{ID: 1, VisitID: 2, Code: "V2", Status: "paid"}, {ID: 2, VisitID: 1, Code: "V1", Status: "paid"}, {ID: 3, VisitID: 2, Code: "V2", Status: "paid"},

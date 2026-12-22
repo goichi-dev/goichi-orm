@@ -370,8 +370,8 @@ func (m *model) addIndex(ix indexTag, ci int) error {
 // methodIn is the index method d takes for an index of the given types: the
 // first one d has, "" for none given, and false when d has none of them.
 // Postgres has its own methods and those of extensions, but not MySQL's
-// fulltext and spatial; MySQL and MariaDB have btree, fulltext and spatial,
-// and InnoDB makes a hash index a btree.
+// fulltext, ngram and spatial; MySQL and MariaDB have btree, fulltext and
+// spatial, MySQL also ngram, and InnoDB makes a hash index a btree.
 func methodIn(d Dialect, methods []string) (string, bool) {
 	if len(methods) == 0 {
 		return "", true
@@ -379,11 +379,11 @@ func methodIn(d Dialect, methods []string) (string, bool) {
 	for _, m := range methods {
 		switch d.kind {
 		case kindPostgres:
-			if m != "fulltext" && m != "spatial" {
+			if m != "fulltext" && m != "spatial" && m != "ngram" {
 				return m, true
 			}
 		default:
-			if m == "btree" || m == "fulltext" || m == "spatial" {
+			if m == "btree" || m == "fulltext" || m == "spatial" || m == "ngram" && !d.maria {
 				return m, true
 			}
 		}

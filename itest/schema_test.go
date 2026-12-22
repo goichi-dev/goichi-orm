@@ -91,9 +91,9 @@ func TestCheck(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
 		ctx := context.Background()
 		db := orm.New(sqlDB, d)
-		id, text, ts := "BIGSERIAL PRIMARY KEY", "TEXT", "TIMESTAMP(6)"
+		id, text, ts, table := "BIGSERIAL PRIMARY KEY", "TEXT", "TIMESTAMP(6)", ""
 		if isMySQL(d) {
-			id, text = "BIGINT AUTO_INCREMENT PRIMARY KEY", "VARCHAR(100) CHARACTER SET utf8mb4"
+			id, text, table = "BIGINT AUTO_INCREMENT PRIMARY KEY", "VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", " CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
 		}
 		tables := []string{"orm_chk_good", "orm_chk_bad", "orm_chk_tickets"}
 		for _, table := range tables {
@@ -104,9 +104,9 @@ func TestCheck(t *testing.T) {
 				_, _ = db.Exec(context.Background(), orm.Unsafe("DROP TABLE IF EXISTS "+table))
 			}
 		})
-		mustExec(t, db, fmt.Sprintf("CREATE TABLE orm_chk_good (id %s, hospcode VARCHAR(5) NOT NULL, vn VARCHAR(20) NOT NULL, email %s NOT NULL, note %s NULL, score INT NOT NULL, created_at %s NOT NULL)", id, text, text, ts))
+		mustExec(t, db, fmt.Sprintf("CREATE TABLE orm_chk_good (id %s, hospcode VARCHAR(5) NOT NULL, vn VARCHAR(20) NOT NULL, email %s NOT NULL, note %s NULL, score INT NOT NULL, created_at %s NOT NULL)%s", id, text, text, ts, table))
 		mustExec(t, db, "CREATE UNIQUE INDEX chk_visit ON orm_chk_good (vn, hospcode)")
-		mustExec(t, db, fmt.Sprintf("CREATE TABLE orm_chk_bad (id BIGINT NOT NULL PRIMARY KEY, code %s NOT NULL, amount %s NOT NULL, memo %s NULL, required_col INT NOT NULL, small INT NOT NULL, extra_unique VARCHAR(10) NULL UNIQUE)", text, text, text))
+		mustExec(t, db, fmt.Sprintf("CREATE TABLE orm_chk_bad (id BIGINT NOT NULL PRIMARY KEY, code %s NOT NULL, amount %s NOT NULL, memo %s NULL, required_col INT NOT NULL, small INT NOT NULL, extra_unique VARCHAR(10) NULL UNIQUE)%s", text, text, text, table))
 
 		if err := orm.Check(ctx, db, chkGood{}, &chkGood{}); err != nil {
 			t.Fatalf("a struct that matches its table:\n%v", err)

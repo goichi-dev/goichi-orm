@@ -316,6 +316,7 @@ A field needs no tag when its column is the name in snake_case.
   | `gin`, `gist`, `spgist`, `brin` | yes | no |
   | `bloom`, `hnsw`, `ivfflat`, `rum` | with the extension | no |
   | `fulltext`, `spatial` | no: `gin` on `to_tsvector(...)`, `gist` | yes |
+  | `ngram` | no | MySQL: a fulltext index `WITH PARSER ngram`; MariaDB has none |
 
   ```go
   Tags string `orm:"type=jsonb,index=notes_tags_idx:gin"`         // USING gin
@@ -328,11 +329,22 @@ A field needs no tag when its column is the name in snake_case.
   written before `INDEX`, and `BTREE` and `HASH` methods, written in `USING`.
   A fulltext or spatial index takes no `USING`, so one list says both.
 
+  A plain fulltext index splits text at spaces, and Thai has none between
+  words, so `ร้านไก่ทอด` is one word to it. `ngram` cuts text into pieces of
+  two characters instead, so a search for `ไก่ทอด` finds it. MariaDB has no
+  ngram parser: `index=shops_body_idx:ngram:fulltext` gives MySQL ngram and
+  MariaDB a plain fulltext index.
+
   A type the database has none of is never dropped quietly: `Draft` leaves a
   TODO and `Check` looks for the index by name. A type outside the table is
   an error, so a typo cannot pass; GORM's `type:` takes any name, and GORM's
   `class:FULLTEXT` / `class:SPATIAL` are read as `fulltext` / `spatial`.
   The columns of an index share its type, so one field naming it is enough.
+- On MySQL and MariaDB a key is measured in bytes, 4 a character in utf8mb4,
+  and InnoDB takes at most 3072, so four `VARCHAR(255)` columns are too many
+  for one index; a `TEXT`, `BLOB` or `JSON` column takes a prefix length to be
+  indexed at all. `Draft` leaves a TODO for both instead of a statement the
+  server refuses (fulltext and spatial indexes are not measured).
 - GORM's `index:name,unique` is a unique key and `sort:desc` is `desc`. An
   index with GORM's `where`, `expression`, `length` or another `class` is not
   written for you: `Check` looks for it by name (GORM's `idx_<table>_<column>`
@@ -657,11 +669,20 @@ Run it at startup or in CI. It reports:
 - on MySQL and MariaDB, a unique index of the table that the struct does not
   declare, since any unique key starts an upsert's update there;
 - an index declared in the struct that no index of the table covers: the same
-  columns in the same order, and the same method on Postgres, under any name,
+  columns in the same order and direction, and the same type, under any name,
   so the `idx_...` names GORM gave count; an index with GORM's `where` or
   `expression` is looked up by name;
 - on MySQL and MariaDB, an `sql_mode` that is not strict: text that is too long is
-  cut and a number that does not fit is changed, without an error.
+  cut and a number that does not fit is changed, without an error;
+- on MySQL and MariaDB, a text column that is not `utf8mb4`: `utf8mb3` has no
+  emoji and `latin1` no Thai;
+- on MySQL and MariaDB, a primary or unique key over a text column whose
+  collation ignores accents and Thai tone marks, which the servers' default
+  collations (`utf8mb4_0900_ai_ci`, `utf8mb4_general_ci`) do. There
+  `ไก่` and `ไก้`, or `e` and `é`, are one value: the second row fails as a
+  duplicate, a read by key can return the other row, and an upsert updates
+  it. Each collation is asked with those two pairs, not judged by its name.
+  A collation that only ignores case, such as `utf8mb4_0900_as_ci`, passes.
 
 It reads only the catalog otherwise, and inside a transaction it uses
 savepoints, so a failed EXPLAIN does not end the transaction.
@@ -766,6 +787,14 @@ tag options `type`, `size`, `notnull` and `default` change that, so another
 type is `orm:"type=jsonb"`. A NOT NULL column added to an existing table gets
 a `DEFAULT` of its zero value (`0`, `''`, `FALSE`) so the rows already there
 can take it; a `time.Time` or `[]byte` one gets a TODO instead.
+
+On MySQL and MariaDB a new table is `CHARACTER SET utf8mb4` with a
+collation that tells case and accents apart, the first of
+`utf8mb4_0900_as_cs` (MySQL 8), `utf8mb4_uca1400_as_cs` (MariaDB 11) and
+`utf8mb4_bin` the server has. Text then compares as it does on Postgres, and
+`ไก่` and `ไก้` stay two values; the servers' defaults would make them one,
+and MariaDB before 11.6 makes tables `latin1`, which holds no Thai. A table
+that exists keeps its collation: `Check` reports one a key cannot trust.
 
 ### AutoMigrate
 
