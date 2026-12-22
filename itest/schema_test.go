@@ -93,7 +93,7 @@ func TestCheck(t *testing.T) {
 		db := orm.New(sqlDB, d)
 		id, text, ts, table := "BIGSERIAL PRIMARY KEY", "TEXT", "TIMESTAMP(6)", ""
 		if isMySQL(d) {
-			id, text, table = "BIGINT AUTO_INCREMENT PRIMARY KEY", "VARCHAR(100) CHARACTER SET utf8mb4", " CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
+			id, text, table = "BIGINT AUTO_INCREMENT PRIMARY KEY", "VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", " CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
 		}
 		tables := []string{"orm_chk_good", "orm_chk_bad", "orm_chk_tickets"}
 		for _, table := range tables {
