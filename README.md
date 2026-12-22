@@ -328,6 +328,39 @@ visits, err = orm.Select[Visit](ctx, db,
 	"SELECT DISTINCT ON (hn) id, hn, day FROM visits WHERE ? ORDER BY hn, day DESC, id DESC", where)
 ```
 
+Many values in one text is `GROUP_CONCAT` on MySQL and MariaDB and `STRING_AGG`
+on Postgres. As JSON they come back as a list, also when a value holds a comma:
+
+```go
+type HospNames struct {
+	Hosp  string
+	Names string
+}
+
+// MySQL, MariaDB
+rows, err := orm.Select[HospNames](ctx, db, `
+	SELECT hosp, GROUP_CONCAT(DISTINCT name ORDER BY name SEPARATOR ', ') AS names
+	FROM visits WHERE ? GROUP BY hosp`, where)
+
+// Postgres
+rows, err = orm.Select[HospNames](ctx, db, `
+	SELECT hosp, STRING_AGG(DISTINCT name, ', ' ORDER BY name) AS names
+	FROM visits WHERE ? GROUP BY hosp`, where)
+
+type HospList struct {
+	Hosp  string
+	Names orm.JSON[[]string]
+}
+
+// JSON_ARRAYAGG on MySQL and MariaDB, JSON_AGG on Postgres
+lists, err := orm.Select[HospList](ctx, db,
+	"SELECT hosp, JSON_ARRAYAGG(name) AS names FROM visits WHERE ? GROUP BY hosp", where)
+```
+
+- **`GROUP_CONCAT` cuts its text at `group_concat_max_len` without an error**: 1024
+  bytes on MySQL unless the server says otherwise, about 340 Thai letters. Raise
+  it for every connection in the DSN, `?group_concat_max_len=1000000`, or use
+  `JSON_ARRAYAGG`, where a list that was cut is an error and not a short list.
 - Give every total a name with `AS`, the one its field has.
 - `SUM`, `MIN`, `MAX` and `AVG` of no rows are NULL, an error in an `int64`: write
   `COALESCE(SUM(price), 0)`, or read it into a pointer.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 	"testing"
 
 	orm "github.com/goichi-dev/goichi-orm"
@@ -100,6 +101,94 @@ func TestGroupAndDistinct(t *testing.T) {
 		}
 		if n, err := orm.Get[int64](ctx, db, "SELECT COALESCE(SUM(price), 0) FROM orm_groups WHERE day > ?", 9); err != nil || n != 0 {
 			t.Errorf("COALESCE: got %d %v", n, err)
+		}
+	})
+}
+
+type hospNames struct {
+	Hosp  string
+	Names string
+}
+
+type hospList struct {
+	Hosp  string
+	Names orm.JSON[[]string]
+}
+
+func TestGroupConcat(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_groups")
+		if err := orm.AutoMigrate(ctx, db, groupVisit{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.InsertAll(ctx, db, []groupVisit{
+			{Hosp: "10001", HN: "2", Name: "ไก่, ต้ม"}, {Hosp: "10001", HN: "1", Name: "ขาว"}, {Hosp: "10001", HN: "1", Name: "ขาว"}, {Hosp: "10002", HN: "3", Name: "ฮอด"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var where orm.Filter
+		where.Add("hosp <> ?", "10003")
+		var got []hospNames
+		var err error
+		if isPostgres(d) {
+			got, err = orm.Select[hospNames](ctx, db, "SELECT hosp, STRING_AGG(DISTINCT hn, ', ' ORDER BY hn DESC) AS names FROM orm_groups WHERE ? GROUP BY hosp ORDER BY hosp", where)
+		} else {
+			got, err = orm.Select[hospNames](ctx, db, "SELECT hosp, GROUP_CONCAT(DISTINCT hn ORDER BY hn DESC SEPARATOR ', ') AS names FROM orm_groups WHERE ? GROUP BY hosp ORDER BY hosp", where)
+		}
+		if want := []hospNames{{"10001", "2, 1"}, {"10002", "3"}}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("got %+v %v", got, err)
+		}
+
+		var lists []hospList
+		if isPostgres(d) {
+			lists, err = orm.Select[hospList](ctx, db, "SELECT hosp, JSON_AGG(name) AS names FROM orm_groups WHERE ? GROUP BY hosp ORDER BY hosp", where)
+		} else {
+			lists, err = orm.Select[hospList](ctx, db, "SELECT hosp, JSON_ARRAYAGG(name) AS names FROM orm_groups WHERE ? GROUP BY hosp ORDER BY hosp", where)
+		}
+		if err != nil || len(lists) != 2 {
+			t.Fatalf("got %+v %v", lists, err)
+		}
+		slices.Sort(lists[0].Names.V)
+		if want := []string{"ขาว", "ขาว", "ไก่, ต้ม"}; !slices.Equal(lists[0].Names.V, want) {
+			t.Errorf("got %q", lists[0].Names.V)
+		}
+
+		if isPostgres(d) {
+			return
+		}
+		mustExec(t, db, "DELETE FROM orm_groups")
+		var long []groupVisit
+		for range 100 {
+			long = append(long, groupVisit{Hosp: "10001", HN: "1", Name: strings.Repeat("x", 49)})
+		}
+		if err := orm.InsertAll(ctx, db, long); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Tx(ctx, func(tx *orm.DB) error {
+			const q = "SELECT GROUP_CONCAT(name) FROM orm_groups"
+			mustExec(t, tx, "SET SESSION group_concat_max_len = 1024")
+			cut, err := orm.Get[string](ctx, tx, q)
+			if err != nil || len(cut) != 1024 {
+				t.Errorf("cut: got %d bytes %v", len(cut), err)
+			}
+			list, err := orm.Get[orm.JSON[[]string]](ctx, tx, "SELECT JSON_ARRAYAGG(name) FROM orm_groups")
+			t.Logf("%s: a JSON_ARRAYAGG over the limit: %d values %v", d, len(list.V), err)
+			if err == nil && len(list.V) != 100 {
+				t.Errorf("JSON_ARRAYAGG was cut to %d values without an error", len(list.V))
+			}
+			mustExec(t, tx, "SET SESSION group_concat_max_len = 1000000")
+			whole, err := orm.Get[string](ctx, tx, q)
+			if err != nil || len(whole) != 100*50-1 {
+				t.Errorf("whole: got %d bytes %v", len(whole), err)
+			}
+			limit, err := orm.Get[int64](ctx, tx, "SELECT @@global.group_concat_max_len")
+			t.Logf("%s: the server's group_concat_max_len is %d %v", d, limit, err)
+			mustExec(t, tx, "SET SESSION group_concat_max_len = DEFAULT")
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 }
