@@ -254,6 +254,27 @@ func (p *parsed) build(d Dialect, value func(i int, name string) (any, error)) (
 	return b.String(), out, nil
 }
 
+// checkGrouped refuses a GroupBy that is selected but not grouped by. MariaDB
+// would answer with the value of any one row.
+func (p *parsed) checkGrouped(g Group, value func(i int, name string) (any, error)) error {
+	if g.order.err != nil {
+		return g.order.err
+	}
+	for i, prm := range p.params {
+		if prm.pos != posGroup {
+			continue
+		}
+		v, err := value(i, prm.name)
+		if err != nil {
+			return err
+		}
+		if by, ok := asFragment(v); ok && by.kind == groupFragment && g.grouped(Group{by.order}) {
+			return nil
+		}
+	}
+	return errors.New("orm: a GroupBy in a SELECT needs the same one after GROUP BY")
+}
+
 func (p *parsed) write(d Dialect, b *strings.Builder, out *[]any, value func(i int, name string) (any, error)) error {
 	numbers := map[string]int(nil)
 	last, qi := 0, 0
@@ -294,10 +315,15 @@ func (p *parsed) write(d Dialect, b *strings.Builder, out *[]any, value func(i i
 			}
 		}
 		f, isFragment := asFragment(v)
-		if err := checkPosition(prm.pos, f.sort, isFragment); err != nil {
+		if err := checkPosition(prm.pos, f.kind, isFragment); err != nil {
 			return err
 		}
 		if isFragment {
+			if f.kind == groupFragment && prm.pos == posSelect {
+				if err := p.checkGrouped(Group{f.order}, value); err != nil {
+					return err
+				}
+			}
 			if err := f.writeSQL(d, b, out); err != nil {
 				return err
 			}
@@ -355,7 +381,7 @@ func writeNumber(b *strings.Builder, n int) {
 }
 
 // singleValues reports whether every value takes one placeholder: none is a
-// list to expand or a Filter or Sort, which write SQL of their own.
+// list to expand or a Filter, Sort or GroupBy, which write SQL of their own.
 func singleValues(args []any) bool {
 	for _, v := range args {
 		if arr, ok := v.(array); ok {

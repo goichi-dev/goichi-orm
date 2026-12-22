@@ -291,8 +291,7 @@ rows, err := orm.Select[map[string]any](ctx, db, "SELECT hospcode, nhso_token FR
 
 ### Totals and duplicates
 
-There is no `Group` or `Distinct` to learn: write the SQL, and read it into a
-struct of the columns it returns. A `Filter` goes after `HAVING` as it does
+Write the SQL, and read it into a struct of the columns it returns. A `Filter` goes after `HAVING` as it does
 after `WHERE`:
 
 ```go
@@ -367,8 +366,34 @@ lists, err := orm.Select[HospList](ctx, db,
 - Give every total a name with `AS`, the one its field has.
 - `SUM`, `MIN`, `MAX` and `AVG` of no rows are NULL, an error in an `int64`: write
   `COALESCE(SUM(price), 0)`, or read it into a pointer.
-- `GROUP BY ?` is an error: a parameter is a value and would not group. For
-  columns the client picks, write one query for each choice.
+- `GROUP BY ?` with a plain value is an error: it would not group.
+
+#### Columns the client picks
+
+`GroupBy` is to `GROUP BY` what `Sort` is to `ORDER BY`: only the listed columns
+are allowed, each once, and an empty input takes the first.
+
+```go
+type Total struct {
+	Hosp, Ward, Doctor *string // nil when not picked
+	Visits             int64
+}
+
+by := orm.GroupBy(q.Get("by"), "hosp", "ward", "doctor") // ?by=ward,doctor
+totals, err := orm.Select[Total](ctx, db,
+	"SELECT ?, COUNT(*) AS visits FROM visits WHERE ? GROUP BY ? ORDER BY ?",
+	by, where, by, by.Sort(q.Get("sort"), "visits"))
+if errors.Is(err, orm.ErrGroup) || errors.Is(err, orm.ErrSort) {
+	// 400
+}
+```
+
+- `by.Sort` allows the columns that were picked and the totals you name. A sort
+  by one that was not picked is `ErrSort`: it has no one value in a group.
+- The same `by` goes in the `SELECT` and after `GROUP BY`. Without the second it is
+  an error, where MariaDB would answer with the value of any one row.
+- To group by a month, name it in a subquery: `FROM (SELECT v.*, TO_CHAR(day,
+  'YYYY-MM') AS month FROM visits v) x`, and list `"month"`.
 
 ### Functions
 
