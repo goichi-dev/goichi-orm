@@ -23,6 +23,13 @@ version is bumped for breaking changes.
   `OFFSET`, with `Thai`, descending columns and NULL. A cursor it did not make for
   that order is `orm.ErrCursor`.
 
+### Fixed
+
+- `Sort(...).Thai` on MariaDB could put `a` and `A` in another order with a
+  `LIMIT` than without, so pages read with `OFFSET` repeated rows and left others
+  out. It now sorts by a collation the server orders alike in both; words equal in
+  it follow in the order of their characters.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

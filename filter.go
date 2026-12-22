@@ -246,7 +246,7 @@ func thaiCompare(d Dialect, col string) (expr, open, end string) {
 	case d.kind == kindPostgres:
 		return col + ` COLLATE "und-x-icu"`, "", ""
 	case d.maria:
-		return "CONVERT(" + col + " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs", "CONVERT(", " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs"
+		return "CONVERT(" + col + " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_ai_ci", "CONVERT(", " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_ai_ci"
 	}
 	return "CONVERT(" + col + " USING tis620) COLLATE tis620_thai_ci", "CONVERT(CAST(", " AS CHAR CHARACTER SET utf8mb4) USING tis620) COLLATE tis620_thai_ci"
 }

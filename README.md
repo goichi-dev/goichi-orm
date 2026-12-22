@@ -183,7 +183,7 @@ provinces, err := orm.Select[Province](ctx, db, "SELECT * FROM provinces ORDER B
 | Database | How it sorts |
 |---|---|
 | Postgres | `COLLATE "und-x-icu"` (a server built with ICU, as the official images are) |
-| MariaDB 10.10 or later | `utf8mb4_uca1400_nopad_as_cs` |
+| MariaDB 10.10 or later | `utf8mb4_uca1400_nopad_ai_ci` |
 | MySQL | converted to `tis620` for the comparison only; the rows keep their text |
 
 - Use it on text columns. MySQL and MariaDB would sort a number as text.
