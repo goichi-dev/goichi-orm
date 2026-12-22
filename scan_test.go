@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 type audit struct {
@@ -73,5 +74,11 @@ func TestPlan(t *testing.T) {
 	}
 	if !planFor(reflect.TypeFor[clash]()).fields["x"].ambiguous {
 		t.Error("two fields for one column are not ambiguous")
+	}
+}
+
+func TestScannerStaysOneSizeClass(t *testing.T) {
+	if n := unsafe.Sizeof(scanner{}); n > 64 {
+		t.Fatalf("scanner is %d bytes; every query allocates one, so state only map or JSON reads use belongs in scanMore", n)
 	}
 }

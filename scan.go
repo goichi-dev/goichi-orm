@@ -85,9 +85,13 @@ func Get[T any](ctx context.Context, db *DB, query constSQL, args ...any) (T, er
 }
 
 type scanner struct {
-	plan   *typePlan
-	index  [][]int
-	dest   []any
+	plan  *typePlan
+	index [][]int
+	dest  []any
+	more  *scanMore
+}
+
+type scanMore struct {
 	json   []jsonDest
 	cols   []string
 	vals   []any
@@ -129,10 +133,10 @@ func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 		}
 		s.index[i] = ref.index
 		if ref.json {
-			if s.json == nil {
-				s.json = make([]jsonDest, len(cols))
+			if s.more == nil {
+				s.more = &scanMore{json: make([]jsonDest, len(cols))}
 			}
-			s.json[i].json = true
+			s.more.json[i].json = true
 		}
 	}
 	return s, nil
@@ -151,25 +155,25 @@ func (s *scanner) forMap(rows *sql.Rows, cols []string) error {
 	if err != nil {
 		return err
 	}
-	s.cols = cols
-	s.vals = make([]any, len(cols))
-	s.binary = make([]bool, len(cols))
+	m := &scanMore{cols: cols, vals: make([]any, len(cols)), binary: make([]bool, len(cols))}
+	s.more = m
 	for i, ct := range types {
-		s.binary[i] = slices.Contains(binaryTypes, strings.ToUpper(ct.DatabaseTypeName()))
-		s.dest[i] = &s.vals[i]
+		m.binary[i] = slices.Contains(binaryTypes, strings.ToUpper(ct.DatabaseTypeName()))
+		s.dest[i] = &m.vals[i]
 	}
 	return nil
 }
 
 func (s *scanner) scanMap(rows *sql.Rows, out *map[string]any) error {
-	clear(s.vals)
+	sm := s.more
+	clear(sm.vals)
 	if err := rows.Scan(s.dest...); err != nil {
 		return err
 	}
-	m := make(map[string]any, len(s.cols))
-	for i, col := range s.cols {
-		v := s.vals[i]
-		if b, ok := v.([]byte); ok && !s.binary[i] {
+	m := make(map[string]any, len(sm.cols))
+	for i, col := range sm.cols {
+		v := sm.vals[i]
+		if b, ok := v.([]byte); ok && !sm.binary[i] {
 			v = string(b)
 		}
 		m[col] = v
@@ -192,9 +196,9 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 		s.dest[0] = v.Addr().Interface()
 	} else {
 		for i, index := range s.index {
-			if s.json != nil && s.json[i].json {
-				s.json[i].to = v.FieldByIndex(index)
-				s.dest[i] = &s.json[i]
+			if s.more != nil && s.more.json[i].json {
+				s.more.json[i].to = v.FieldByIndex(index)
+				s.dest[i] = &s.more.json[i]
 				continue
 			}
 			s.dest[i] = v.FieldByIndex(index).Addr().Interface()

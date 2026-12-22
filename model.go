@@ -441,10 +441,11 @@ func (m *model) column(name string) (int, error) {
 }
 
 func (c *column) arg(f reflect.Value) any {
+	v := f.Interface()
 	if c.tag.json {
-		return jsonArg{f.Interface()}
+		return jsonArg{v}
 	}
-	return f.Interface()
+	return v
 }
 
 func quoteIdent(d Dialect, name string) string {
