@@ -124,7 +124,7 @@ func TestThaiLeavesTheOriginal(t *testing.T) {
 }
 
 func TestSortInput(t *testing.T) {
-	for _, in := range []string{"cid", "name,cid", "name,name", "name,-name", "-", ",", "name,", "--name", "NAME", "name DESC", "name; DROP TABLE t", `name" DESC, "cid`, "1", "name\x00", "(SELECT 1)"} {
+	for _, in := range []string{"cid", "name,cid", "name,name", "name,-name", "-", ",", "name,", "--name", "NAME", "desc", " asc", "-name desc", "-name asc", "name desc desc", "name descending", "name desc nulls last", "name desc,name", "name desc; DROP TABLE t", "name\ndesc", "cid desc", "name; DROP TABLE t", `name" DESC, "cid`, "1", "name\x00", "(SELECT 1)"} {
 		q, _, err := bind(Postgres, "SELECT 1 ORDER BY ?", []any{Sort(in, "name", "id")})
 		if !errors.Is(err, ErrSort) {
 			t.Errorf("%q: %q %v", in, q, err)
@@ -133,7 +133,8 @@ func TestSortInput(t *testing.T) {
 			t.Errorf("input echoed: %v", err)
 		}
 	}
-	for in, want := range map[string]string{"": `"name"`, " ": `"name"`, "name": `"name"`, "-id": `"id" DESC`, " -id , name ": `"id" DESC, "name"`} {
+	for in, want := range map[string]string{"": `"name"`, " ": `"name"`, "name": `"name"`, "-id": `"id" DESC`, " -id , name ": `"id" DESC, "name"`,
+		"name desc": `"name" DESC`, "name ASC": `"name"`, "id  Desc , name asc": `"id" DESC, "name"`, "-id,name desc": `"id" DESC, "name" DESC`} {
 		q, _, err := bind(Postgres, "SELECT 1 ORDER BY ?", []any{Sort(in, "name", "id")})
 		if err != nil || q != "SELECT 1 ORDER BY "+want {
 			t.Errorf("%q: %q %v", in, q, err)
