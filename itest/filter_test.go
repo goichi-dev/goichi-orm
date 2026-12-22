@@ -55,6 +55,7 @@ func TestFilterAndSort(t *testing.T) {
 			{"nothing", orm.Filter{}, "", []int64{1, 2, 3, 4}},
 			{"nothing, descending", orm.Filter{}, "-created_at", []int64{4, 3, 2, 1}},
 			{"two columns", orm.Filter{}, "name,-id", []int64{3, 1, 2, 4}},
+			{"asc and desc", orm.Filter{}, "name asc,id DESC", []int64{3, 1, 2, 4}},
 			{"one", filter(func(f *orm.Filter) { f.Add("hosp = ?", "10001") }), "-id", []int64{4, 2, 1}},
 			{"or stays inside", filter(func(f *orm.Filter) {
 				f.Add("name = ? OR email = ?", "Anan", mail)

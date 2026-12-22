@@ -147,10 +147,11 @@ type term struct {
 	thai   bool
 }
 
-// Sort turns a sort order from a request, such as "name" or
-// "-created_at,name" (- is descending), into the value of the placeholder
-// after ORDER BY. Only the listed columns are allowed, written as here;
-// anything else is ErrSort. An empty input sorts by the first column; for
+// Sort turns a sort order from a request into the value of the placeholder
+// after ORDER BY: "name" or "name asc", "created_at desc" or "-created_at"
+// (descending too), or several with a comma. asc and desc are read in any case,
+// but not together with -. Only the listed columns are allowed, written as
+// here; anything else is ErrSort. An empty input sorts by the first column; for
 // another default use cmp.Or(input, "-created_at").
 //
 //	orm.Select[Patient](ctx, db, "SELECT * FROM patients ORDER BY ?",
@@ -164,7 +165,7 @@ func Sort(input string, columns ...constSQL) Order {
 	}
 	o := Order{allowed: columns}
 	for name := range strings.SplitSeq(input, ",") {
-		name, desc := strings.CutPrefix(strings.TrimSpace(name), "-")
+		name, desc := sortTerm(strings.TrimSpace(name), columns)
 		i := slices.Index(columns, constSQL(name))
 		if i < 0 || slices.ContainsFunc(o.terms, func(t term) bool { return t.column == name }) {
 			return Order{err: fmt.Errorf("%w; use each of these at most once: %s", ErrSort, joinColumns(columns))}
@@ -172,6 +173,23 @@ func Sort(input string, columns ...constSQL) Order {
 		o.terms = append(o.terms, term{column: string(columns[i]), desc: desc})
 	}
 	return o
+}
+
+// sortTerm splits one part of Sort's input into the column and its direction.
+// Input with both a - and a word keeps the word, so it names no column.
+func sortTerm(s string, columns []constSQL) (name string, desc bool) {
+	if name, ok := strings.CutPrefix(s, "-"); ok {
+		return name, true
+	}
+	if i := strings.LastIndexAny(s, " \t"); i > 0 && !slices.Contains(columns, constSQL(s)) {
+		switch strings.ToLower(s[i+1:]) {
+		case "asc":
+			return strings.TrimSpace(s[:i]), false
+		case "desc":
+			return strings.TrimSpace(s[:i]), true
+		}
+	}
+	return s, false
 }
 
 // Thai sorts the named columns, which must be text and among those given to

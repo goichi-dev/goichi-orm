@@ -7,6 +7,11 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `orm.Sort` reads `name desc` and `name asc`, in any case, next to `-name`.
+  A `-` together with a word is `ErrSort`.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

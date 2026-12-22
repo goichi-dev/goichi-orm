@@ -152,7 +152,8 @@ if errors.Is(err, orm.ErrSort) {
 
 - `EscapeLike` makes the `%` and `_` a client types match only themselves.
   Without it a search for `%` finds every row.
-- `Sort` reads `name`, `-created_at` (descending) or both with a comma. Only
+- `Sort` reads `name`, `name asc`, `created_at desc` or `-created_at`
+  (descending too), and several with a comma. Only
   the listed columns are allowed, each once. Empty input sorts by the first
   one; `cmp.Or(input, "-created_at")` sets another default.
 - `Sort(...).Thai("name")` sorts that column as a Thai dictionary does, on
