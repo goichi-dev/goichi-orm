@@ -13,6 +13,9 @@ version is bumped for breaking changes.
   read as SQL, as the server runs it: `Exec` refuses a `COMMIT` or a `CREATE`
   hidden in one inside `Tx`, a `FOR UPDATE` in one outside a transaction is an
   error, and a `?` in one is a placeholder.
+- Reads into a struct allocate 96 bytes less per query than in v0.2.0, as in
+  v0.1.0: the state of map and JSON reads moved out of the scanner every query
+  makes. Every value of an insert or update is converted inline again.
 
 ## [0.2.0] - 2026-12-21
 
