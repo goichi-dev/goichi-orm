@@ -69,7 +69,7 @@ func TestMySQLCharsetAndCollation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if coll != "utf8mb4_0900_as_cs" && coll != "utf8mb4_uca1400_as_cs" {
+		if coll != "utf8mb4_0900_as_cs" && coll != "utf8mb4_uca1400_as_cs" && coll != "utf8mb4_bin" {
 			t.Errorf("AutoMigrate made the table %s", coll)
 		}
 		for _, name := range []string{"ไก่", "ไก้", "Cafe", "café"} {

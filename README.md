@@ -790,7 +790,7 @@ can take it; a `time.Time` or `[]byte` one gets a TODO instead.
 
 On MySQL and MariaDB a new table is `CHARACTER SET utf8mb4` with a
 collation that tells case and accents apart, the first of
-`utf8mb4_0900_as_cs` (MySQL 8), `utf8mb4_uca1400_as_cs` (MariaDB 10.10) and
+`utf8mb4_0900_as_cs` (MySQL 8), `utf8mb4_uca1400_as_cs` (MariaDB 11) and
 `utf8mb4_bin` the server has. Text then compares as it does on Postgres, and
 `ไก่` and `ไก้` stay two values; the servers' defaults would make them one,
 and MariaDB before 11.6 makes tables `latin1`, which holds no Thai. A table
