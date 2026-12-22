@@ -7,6 +7,12 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `orm.GroupBy` takes the columns a client picks for a report, from a list you
+  allow, for the `SELECT` and the `GROUP BY`; its `Sort` allows the picked columns
+  and the totals. Anything else is `orm.ErrGroup`.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

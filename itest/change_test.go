@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -235,6 +236,64 @@ func TestJSONInSQL(t *testing.T) {
 		kept, err := orm.Get[string](ctx, db, "SELECT JSONB_SET(doc, '{ward}', COALESCE(TO_JSONB(?::text), 'null')) ->> 'age' FROM orm_c_docs WHERE name = 'a'", nil)
 		if err != nil || kept != "9" {
 			t.Errorf("JSONB_SET to a JSON null: got %q %v", kept, err)
+		}
+	})
+}
+
+type pickedTotal struct {
+	Hosp, Ward, Code *string
+	Orders           int64
+	Income           int64
+}
+
+func TestGroupByWhatTheClientPicks(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		changeRows(t, db)
+		read := func(pick, sort string) ([]pickedTotal, error) {
+			by := orm.GroupBy(pick, "hosp", "ward", "code")
+			return orm.Select[pickedTotal](ctx, db, "SELECT ?, COUNT(*) AS orders, SUM(price) AS income FROM orm_c_orders GROUP BY ? ORDER BY ?",
+				by, by, by.Sort(sort, "orders", "income"))
+		}
+		text := func(s *string) string {
+			if s == nil {
+				return "-"
+			}
+			return *s
+		}
+		for _, c := range []struct {
+			pick, sort string
+			want       []string
+		}{
+			{"", "", []string{"10001/-/-=7", "10002/-/-=3"}},
+			{"ward", "-income", []string{"-/opd/-=6", "-/er/-=4"}},
+			{"ward,hosp", "hosp,ward", []string{"10001/er/-=1", "10001/opd/-=6", "10002/er/-=3"}},
+			{"hosp, ward, code", "-orders,-income", []string{"10001/opd/none=4", "10002/er/a=3", "10001/opd/b=2", "10001/er/a=1"}},
+		} {
+			rows, err := read(c.pick, c.sort)
+			var got []string
+			for _, r := range rows {
+				got = append(got, fmt.Sprintf("%s/%s/%s=%d", text(r.Hosp), text(r.Ward), text(r.Code), r.Income))
+			}
+			if err != nil || !slices.Equal(got, c.want) {
+				t.Errorf("%q by %q: got %q %v, want %q", c.pick, c.sort, got, err, c.want)
+			}
+		}
+		if _, err := read("price", ""); !errors.Is(err, orm.ErrGroup) {
+			t.Errorf("a column that is not listed: %v", err)
+		}
+		if _, err := read("ward", "hosp"); !errors.Is(err, orm.ErrSort) {
+			t.Errorf("a sort by a column that was not picked: %v", err)
+		}
+		by := orm.GroupBy("ward", "hosp", "ward")
+		maps, err := orm.Select[map[string]any](ctx, db, "SELECT ?, COUNT(*) AS n FROM orm_c_orders GROUP BY ? ORDER BY ?", by, by, by)
+		if err != nil || len(maps) != 2 || len(maps[0]) != 2 || maps[0]["ward"] != "er" {
+			t.Errorf("into maps: got %v %v", maps, err)
+		}
+		wards, err := orm.Select[string](ctx, db, "SELECT DISTINCT ? FROM orm_c_orders ORDER BY ?", by, by)
+		if err != nil || !slices.Equal(wards, []string{"er", "opd"}) {
+			t.Errorf("DISTINCT: got %q %v", wards, err)
 		}
 	})
 }

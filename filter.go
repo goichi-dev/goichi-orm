@@ -14,6 +14,14 @@ const (
 	posOrder
 	posComma
 	posGroup
+	posSelect
+	posDistinct
+)
+
+const (
+	filterFragment = iota
+	sortFragment
+	groupFragment
 )
 
 const maxLookBack = 4096
@@ -23,22 +31,26 @@ var (
 	// not in its list, or the same one twice. It is the client's mistake: 400.
 	ErrSort = errors.New("orm: cannot sort by this")
 
+	// ErrGroup is returned when the input given to GroupBy names a column that
+	// is not in its list, or the same one twice. It is the client's mistake: 400.
+	ErrGroup = errors.New("orm: cannot group by this")
+
 	conditionWords = []string{"WHERE", "AND", "OR", "NOT", "ON", "HAVING", "WHEN"}
 	clauseWords    = []string{"SELECT", "FROM", "WHERE", "SET", "VALUES", "LIMIT", "OFFSET", "RETURNING"}
 
 	likeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 
-	errFragment = errors.New("orm: a Filter or Sort stands for a ? or @name, not for $1 or an Array")
+	errFragment = errors.New("orm: a Filter, Sort or GroupBy stands for a ? or @name, not for $1 or an Array")
 )
 
 type fragment struct {
 	filter Filter
 	order  Order
-	sort   bool
+	kind   byte
 }
 
 func (f *fragment) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
-	if f.sort {
+	if f.kind != filterFragment {
 		return f.order.writeSQL(d, b)
 	}
 	return f.filter.writeSQL(d, b, out)
@@ -127,7 +139,7 @@ func (c cond) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 	}
 	for _, v := range c.args {
 		if _, ok := asFragment(v); ok {
-			return errors.New("orm: a Filter or Sort cannot go inside a Filter; write an OR in one condition")
+			return errors.New("orm: a Filter, Sort or GroupBy cannot go inside a Filter; write an OR in one condition")
 		}
 	}
 	if len(c.args) != len(p.params) {
@@ -256,7 +268,7 @@ func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
 		return o.err
 	}
 	if len(o.terms) == 0 {
-		return errors.New("orm: an Order comes from orm.Sort")
+		return errors.New("orm: an Order comes from orm.Sort, and a Group from orm.GroupBy")
 	}
 	for i, t := range o.terms {
 		if i > 0 {
@@ -274,6 +286,62 @@ func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
 		b.WriteString(dir)
 	}
 	return nil
+}
+
+// Group is the result of GroupBy.
+type Group struct{ order Order }
+
+// GroupBy turns the columns a client picks for a report into the value of two
+// placeholders, the one in the SELECT and the one after GROUP BY: "hosp", or
+// several with a comma. Only the listed columns are allowed, written as here;
+// anything else is ErrGroup. An empty input groups by the first column.
+//
+//	by := orm.GroupBy(input, "hosp", "ward", "doctor")
+//	orm.Select[Total](ctx, db,
+//		"SELECT ?, COUNT(*) AS visits FROM visits GROUP BY ? ORDER BY ?",
+//		by, by, by.Sort(sort, "visits"))
+//
+// Total has a field for every column in the list; those not picked keep their
+// zero value, so make them pointers where that could be taken for a value.
+func GroupBy(input string, columns ...constSQL) Group {
+	if len(columns) == 0 {
+		return Group{Order{err: errors.New("orm: GroupBy needs the columns that may be grouped by")}}
+	}
+	if strings.TrimSpace(input) == "" {
+		input = string(columns[0])
+	}
+	o := Order{allowed: columns}
+	for name := range strings.SplitSeq(input, ",") {
+		i := slices.Index(columns, constSQL(strings.TrimSpace(name)))
+		if i < 0 || slices.ContainsFunc(o.terms, func(t term) bool { return t.column == string(columns[i]) }) {
+			return Group{Order{err: fmt.Errorf("%w; use each of these at most once: %s", ErrGroup, joinColumns(columns))}}
+		}
+		o.terms = append(o.terms, term{column: string(columns[i])})
+	}
+	return Group{o}
+}
+
+// Sort is the function Sort for the rows of the groups: it allows the columns
+// that were picked and the totals named here. An empty input sorts by the first
+// picked column.
+func (g Group) Sort(input string, totals ...constSQL) Order {
+	if g.order.err != nil || len(g.order.terms) == 0 {
+		return g.order
+	}
+	columns := make([]constSQL, 0, len(g.order.terms)+len(totals))
+	for _, t := range g.order.terms {
+		columns = append(columns, constSQL(t.column))
+	}
+	o := Sort(input, append(columns, totals...)...)
+	o.allowed = slices.Concat(g.order.allowed, totals)
+	return o
+}
+
+// grouped reports whether every column of g is among those of by.
+func (g Group) grouped(by Group) bool {
+	return !slices.ContainsFunc(g.order.terms, func(t term) bool {
+		return !slices.ContainsFunc(by.order.terms, func(u term) bool { return u.column == t.column })
+	})
 }
 
 func joinColumns(columns []constSQL) string {
@@ -296,12 +364,26 @@ func position(before, after string) byte {
 		pos = clauseOf(before[:len(before)-1])
 	case last == "BY":
 		pos = sortClause(rest)
+	case last == "SELECT":
+		pos = posSelect
+	case last == "DISTINCT":
+		pos = posDistinct
+	case strings.HasSuffix(before, "("):
+		if word, _ := lastWord(strings.TrimRight(before[:len(before)-1], asciiSpace)); word == "ROLLUP" {
+			pos = posGroup
+		}
 	case slices.Contains(conditionWords, last):
 		pos = posCondition
 	}
 	if pos == posOrder || pos == posGroup {
 		after = strings.TrimLeft(after, asciiSpace)
 		if after != "" && strings.IndexByte("<>=+-*/|&~!%^@#", after[0]) >= 0 && !strings.HasPrefix(after, "--") && !strings.HasPrefix(after, "/*") {
+			return posValue
+		}
+	}
+	if pos == posSelect || pos == posDistinct {
+		after = strings.TrimLeft(after, asciiSpace)
+		if !strings.HasPrefix(after, ",") && !(len(after) > 4 && strings.EqualFold(after[:4], "FROM") && !isIdent(after[4])) {
 			return posValue
 		}
 	}
@@ -319,7 +401,7 @@ func sortClause(before string) byte {
 }
 
 // clauseOf says whether the list that list ends in belongs to ORDER BY or
-// GROUP BY. It looks back over maxLookBack bytes at most; posComma is a list of
+// GROUP BY, or is what a SELECT returns. It looks back over maxLookBack bytes at most; posComma is a list of
 // anything else.
 func clauseOf(list string) byte {
 	depth := 0
@@ -346,6 +428,12 @@ func clauseOf(list string) byte {
 					return pos
 				}
 			}
+			if word == "DISTINCT" {
+				return posDistinct
+			}
+			if word == "SELECT" {
+				return posSelect
+			}
 			if slices.Contains(clauseWords, word) {
 				return posComma
 			}
@@ -364,21 +452,20 @@ func lastWord(s string) (word, rest string) {
 	return strings.ToUpper(s[i:]), s[:i]
 }
 
-func checkPosition(pos byte, sort, isFragment bool) error {
-	if !isFragment {
-		switch pos {
-		case posOrder:
-			return errors.New("orm: ORDER BY ? with a plain value does not sort; use orm.Sort")
-		case posGroup:
-			return errors.New("orm: GROUP BY ? with a plain value does not group; write the column")
-		}
+func checkPosition(pos, kind byte, isFragment bool) error {
+	switch {
+	case !isFragment && pos == posOrder:
+		return errors.New("orm: ORDER BY ? with a plain value does not sort; use orm.Sort")
+	case !isFragment && pos == posGroup:
+		return errors.New("orm: GROUP BY ? with a plain value does not group; use orm.GroupBy")
+	case !isFragment:
 		return nil
-	}
-	if !sort && pos != posCondition {
+	case kind == filterFragment && pos != posCondition:
 		return errors.New("orm: a Filter goes after WHERE, AND, OR, NOT, ON, HAVING or WHEN")
-	}
-	if sort && pos != posOrder && pos != posComma {
+	case kind == sortFragment && pos != posOrder && pos != posComma && pos != posSelect && pos != posDistinct:
 		return errors.New("orm: a Sort goes after ORDER BY, or after a comma in it")
+	case kind == groupFragment && pos != posSelect && pos != posDistinct && pos != posGroup && pos != posOrder:
+		return errors.New("orm: a GroupBy goes in the list of a SELECT, after GROUP BY or after ORDER BY")
 	}
 	return nil
 }
@@ -393,12 +480,19 @@ func asFragment(v any) (fragment, bool) {
 		}
 		return fragment{filter: *f}, true
 	case Order:
-		return fragment{order: f, sort: true}, true
+		return fragment{order: f, kind: sortFragment}, true
 	case *Order:
 		if f == nil {
-			return fragment{sort: true}, true
+			return fragment{kind: sortFragment}, true
 		}
-		return fragment{order: *f, sort: true}, true
+		return fragment{order: *f, kind: sortFragment}, true
+	case Group:
+		return fragment{order: f.order, kind: groupFragment}, true
+	case *Group:
+		if f == nil {
+			return fragment{kind: groupFragment}, true
+		}
+		return fragment{order: f.order, kind: groupFragment}, true
 	}
 	return fragment{}, false
 }
