@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-22
+
 ### Fixed
 
 - On MySQL and MariaDB the text of a `/*! ... */` or `/*M! ... */` comment is
