@@ -48,6 +48,7 @@ type draft struct {
 	todos     []string
 	taken     map[string]bool
 	collation string
+	enums     map[string][]string
 }
 
 type colSpec struct {
@@ -153,7 +154,7 @@ func (dr *draft) unsettled() error {
 }
 
 func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
-	dr := &draft{d: db.dialect}
+	dr := &draft{d: db.dialect, enums: map[string][]string{}}
 	var errs []error
 	seen := map[string]reflect.Type{}
 	for _, v := range models {
@@ -181,6 +182,10 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 			continue
 		}
 		if dr.taken, err = m.takenIndexNames(ctx, db, problems); err != nil {
+			errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
+			continue
+		}
+		if err = m.enumLabels(ctx, db, dr.enums); err != nil {
 			errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
 			continue
 		}
@@ -236,6 +241,8 @@ func (dr *draft) model(m *model, problems []problem) {
 			dr.createUnique(m, p.ref)
 		case fixIndex:
 			dr.createIndex(m, p.ref)
+		case fixCheck:
+			dr.addCheck(m, p.ref)
 		default:
 			dr.todo(m, "%s", p.text)
 		}
@@ -248,8 +255,18 @@ func (dr *draft) createTable(m *model) {
 	b.WriteString(m.quoted.in(dr.d))
 	b.WriteString(" (\n")
 	ok := true
+	var types, checks []string
 	for ci := range m.cols {
 		spec := dr.column(m, ci)
+		if spec.todo == "" {
+			var create string
+			if create, spec.todo = dr.enumType(m, ci); create != "" {
+				types = append(types, create)
+			}
+		}
+		if m.cols[ci].tag.oneOf != nil {
+			checks = append(checks, "  "+dr.checkSQL(m, ci)+",\n")
+		}
 		if spec.todo != "" {
 			dr.todo(m, "%s", spec.todo)
 			ok = false
@@ -259,6 +276,7 @@ func (dr *draft) createTable(m *model) {
 		b.WriteString(dr.columnSQL(m, ci, spec))
 		b.WriteString(",\n")
 	}
+	b.WriteString(strings.Join(checks, ""))
 	pk := make([]string, len(m.pk))
 	for i, ci := range m.pk {
 		pk[i] = m.cols[ci].quoted.in(dr.d)
@@ -275,7 +293,7 @@ func (dr *draft) createTable(m *model) {
 	if !ok {
 		return
 	}
-	dr.stmts = append(dr.stmts, b.String())
+	dr.stmts = append(append(dr.stmts, types...), b.String())
 	for ci := range m.cols {
 		dr.comment(m, ci)
 	}
@@ -345,15 +363,22 @@ func (dr *draft) keyTooLong(m *model, parts []keyPart) string {
 
 func (dr *draft) addColumn(m *model, ci int) {
 	spec := dr.column(m, ci)
+	create := ""
+	if spec.todo == "" {
+		create, spec.todo = dr.enumType(m, ci)
+	}
 	if spec.todo != "" {
 		dr.todo(m, "%s", spec.todo)
 		return
+	}
+	if create != "" {
+		dr.stmts = append(dr.stmts, create)
 	}
 	if !spec.nullable && spec.def == "" {
 		if ci == m.version {
 			spec.def = "1"
 		} else if !isUUID(m.typ.FieldByIndex(m.cols[ci].index).Type) {
-			spec.def = dr.zeroDefault(spec.typ)
+			spec.def = dr.zeroDefault(m, ci, spec.typ)
 		}
 		if spec.def == "" {
 			dr.todo(m, "column %s is NOT NULL and has no zero default; on a table with rows add it NULL-able, fill it, then set NOT NULL", m.cols[ci].name)
@@ -593,6 +618,11 @@ func (dr *draft) column(m *model, ci int) colSpec {
 		spec.todo = fmt.Sprintf("column %s is tagged omitzero but has no default=...; add its DEFAULT by hand", c.name)
 		return spec
 	}
+	if c.tag.enum != nil {
+		if spec.typ = "ENUM(" + m.valueList(ci, c.tag.enum) + ")"; dr.d.kind == kindPostgres {
+			spec.typ = quoteIdent(dr.d, m.enumName(ci))
+		}
+	}
 	if spec.typ == "" && c.tag.json {
 		spec.typ = "JSON"
 		if dr.d.kind == kindPostgres {
@@ -672,7 +702,17 @@ func (dr *draft) goType(t reflect.Type, size int, auto bool) string {
 	return mysqlTypes[k]
 }
 
-func (dr *draft) zeroDefault(typ string) string {
+func (dr *draft) zeroDefault(m *model, ci int, typ string) string {
+	tag := m.cols[ci].tag
+	if tag.enum != nil {
+		if slices.Contains(tag.enum, "") {
+			return "''"
+		}
+		return ""
+	}
+	if tag.oneOf != nil && !slices.Contains(tag.oneOf, "") && !slices.Contains(tag.oneOf, "0") {
+		return ""
+	}
 	ty := strings.ToUpper(typ)
 	switch {
 	case strings.Contains(ty, "BOOL"):

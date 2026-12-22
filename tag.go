@@ -36,6 +36,8 @@ type fieldTag struct {
 	size     string
 	def      string
 	comment  string
+	oneOf    []string
+	enum     []string
 	uniques  []uniqueTag
 	indexes  []indexTag
 
@@ -141,6 +143,17 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 			return false, nil
 		}
 		t.comment, err = unquoteComment(v)
+		return true, err
+	case "oneof", "enum":
+		if !hasValue {
+			return false, nil
+		}
+		values, err := readValues(k, v)
+		if k == "oneof" {
+			t.oneOf = values
+		} else {
+			t.enum = values
+		}
 		return true, err
 	case "pk", "readonly", "omitzero", "notnull", "version", "json":
 		if hasValue {
