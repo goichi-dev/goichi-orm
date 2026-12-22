@@ -72,6 +72,9 @@ func readValues(opt, v string) ([]string, error) {
 
 // fixedValues checks that a field's type can hold the values of its tag.
 func fixedValues(t reflect.Type, tag *fieldTag) error {
+	if tag.check != "" && tag.oneOf != nil {
+		return errors.New("oneof is a check too; write its values in check= with the rest")
+	}
 	if tag.oneOf == nil && tag.enum == nil {
 		return nil
 	}
@@ -117,6 +120,9 @@ func (m *model) isTextCol(ci int) bool {
 }
 
 func (m *model) checkName(ci int) string {
+	if n := m.cols[ci].tag.chkName; n != "" {
+		return n
+	}
 	return m.table[strings.LastIndexByte(m.table, '.')+1:] + "_" + m.cols[ci].name + "_check"
 }
 
@@ -144,7 +150,7 @@ func (m *model) valueList(ci int, values []string) string {
 func (m *model) checkFixed(ctx context.Context, db *DB, cols []dbColumn, problems []problem, missing map[int]bool, same func(a, b string) bool) ([]problem, error) {
 	oneOf, enum := false, false
 	for ci, c := range m.cols {
-		oneOf = oneOf || c.tag.oneOf != nil
+		oneOf = oneOf || c.tag.oneOf != nil || c.tag.check != ""
 		enum = enum || c.tag.enum != nil && !missing[ci]
 	}
 	var checks []dbCheck
@@ -178,8 +184,16 @@ func (m *model) checkFixed(ctx context.Context, db *DB, cols []dbColumn, problem
 			}
 			if have == nil {
 				problems = append(problems, problem{text: fmt.Sprintf("column %s is %s, not an enum of (%s)", c.name, dc.Type, m.valueList(ci, c.tag.enum))})
+			} else if db.dialect.kind == kindPostgres && len(c.tag.enum) > len(have) && holdsAll(c.tag.enum, have) {
+				problems = append(problems, problem{text: fmt.Sprintf("the enum of column %s has only the values (%s), the struct says (%s)", c.name, m.valueList(ci, have), m.valueList(ci, c.tag.enum)), fix: fixEnum, ref: ci})
 			} else if !sameSet(c.tag.enum, have, equal) {
 				problems = append(problems, problem{text: fmt.Sprintf("the enum of column %s has the values (%s), the struct says (%s)", c.name, m.valueList(ci, have), m.valueList(ci, c.tag.enum))})
+			}
+		case c.tag.check != "":
+			if !slices.ContainsFunc(checks, func(ck dbCheck) bool {
+				return same(ck.name, m.checkName(ci)) || same(ck.name, "chk_"+m.table[strings.LastIndexByte(m.table, '.')+1:]+"_"+c.name)
+			}) {
+				problems = append(problems, problem{text: fmt.Sprintf("constraint %s, CHECK (%s), is missing", m.checkName(ci), c.tag.check), fix: fixCheck, ref: ci})
 			}
 		case c.tag.oneOf != nil:
 			text := m.isTextCol(ci)
@@ -326,10 +340,10 @@ func (m *model) enumLabels(ctx context.Context, db *DB, have map[string][]string
 }
 
 // enumType is the CREATE TYPE a column tagged enum still needs on Postgres.
-func (dr *draft) enumType(m *model, ci int) (stmt, todo string) {
+func (dr *draft) enumType(m *model, ci int) (stmts []string, todo string) {
 	c := m.cols[ci]
 	if c.tag.enum == nil || dr.d.kind != kindPostgres {
-		return "", ""
+		return nil, ""
 	}
 	name := quoteIdent(dr.d, m.enumName(ci))
 	have, ok := dr.enums[name]
@@ -338,16 +352,34 @@ func (dr *draft) enumType(m *model, ci int) (stmt, todo string) {
 			dr.enums = map[string][]string{}
 		}
 		dr.enums[name] = c.tag.enum
-		return "CREATE TYPE " + name + " AS ENUM (" + m.valueList(ci, c.tag.enum) + ")", ""
+		return []string{"CREATE TYPE " + name + " AS ENUM (" + m.valueList(ci, c.tag.enum) + ")"}, ""
 	}
-	if !sameSet(c.tag.enum, have, func(a, b string) bool { return a == b }) {
-		return "", fmt.Sprintf("column %s: type %s has the values (%s), the struct says (%s)", c.name, name, m.valueList(ci, have), m.valueList(ci, c.tag.enum))
+	if !holdsAll(c.tag.enum, have) {
+		return nil, fmt.Sprintf("column %s: type %s has the values (%s), the struct says (%s)", c.name, name, m.valueList(ci, have), m.valueList(ci, c.tag.enum))
 	}
-	return "", ""
+	for i, v := range c.tag.enum {
+		if slices.Contains(have, v) {
+			continue
+		}
+		at := " BEFORE " + quoteText(have[0])
+		if i > 0 {
+			at = " AFTER " + quoteText(c.tag.enum[i-1])
+		}
+		stmts = append(stmts, "ALTER TYPE "+name+" ADD VALUE "+quoteText(v)+at)
+	}
+	dr.enums[name] = c.tag.enum
+	return stmts, ""
+}
+
+func holdsAll(list, values []string) bool {
+	return !slices.ContainsFunc(values, func(v string) bool { return !slices.Contains(list, v) })
 }
 
 func (dr *draft) checkSQL(m *model, ci int) string {
 	c := m.cols[ci]
+	if c.tag.check != "" {
+		return "CONSTRAINT " + quoteIdent(dr.d, m.checkName(ci)) + " CHECK (" + c.tag.check + ")"
+	}
 	return "CONSTRAINT " + quoteIdent(dr.d, m.checkName(ci)) + " CHECK (" + c.quoted.in(dr.d) + " IN (" + m.valueList(ci, c.tag.oneOf) + "))"
 }
 

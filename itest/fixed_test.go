@@ -40,6 +40,66 @@ type fixedDrift struct {
 
 func (fixedDrift) TableName() string { return "orm_fixed" }
 
+type growV1 struct {
+	ID   int64  `orm:"pk"`
+	Kind string `orm:"enum=b d"`
+	Days int    `orm:"check=days >= 0"`
+}
+
+func (growV1) TableName() string { return "orm_grow" }
+
+type growV2 struct {
+	ID   int64  `orm:"pk"`
+	Kind string `orm:"enum=a b c d e"`
+	Days int    `orm:"check=days >= 0"`
+	More int    `gorm:"default:1;check:orm_grow_more_ck,more <> 5"`
+}
+
+func (growV2) TableName() string { return "orm_grow" }
+
+func TestEnumGrowsAndChecks(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		clean := func() {
+			_, _ = db.Exec(ctx, "DROP TABLE IF EXISTS orm_grow")
+			if isPostgres(d) {
+				_, _ = db.Exec(ctx, "DROP TYPE IF EXISTS orm_grow_kind_enum")
+			}
+		}
+		clean()
+		defer clean()
+		if err := orm.AutoMigrate(ctx, db, growV1{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Insert(ctx, db, &growV1{Kind: "b", Days: -1}); err == nil {
+			t.Error("days = -1 was written")
+		}
+		if !isPostgres(d) {
+			if err := orm.AutoMigrate(ctx, db, growV2{}); err == nil {
+				t.Error("an ENUM column was changed")
+			}
+			mustExec(t, db, "ALTER TABLE orm_grow MODIFY kind ENUM('a','b','c','d','e') NOT NULL")
+		}
+		if err := orm.AutoMigrate(ctx, db, growV2{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Check(ctx, db, growV2{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.InsertAll(ctx, db, []growV2{{Kind: "e"}, {Kind: "a"}, {Kind: "c"}, {Kind: "b"}, {Kind: "d"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Insert(ctx, db, &growV2{Kind: "a", More: 5}); err == nil {
+			t.Error("more = 5 was written")
+		}
+		got, err := orm.Select[string](ctx, db, "SELECT kind FROM orm_grow ORDER BY kind")
+		if err != nil || strings.Join(got, "") != "abcde" {
+			t.Errorf("got %q %v", got, err)
+		}
+	})
+}
+
 func TestFixedValues(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
 		ctx := context.Background()

@@ -40,6 +40,8 @@ type fieldTag struct {
 	enum     []string
 	refs     []refTag
 	onDelete string
+	check    string
+	chkName  string
 	uniques  []uniqueTag
 	indexes  []indexTag
 
@@ -164,6 +166,15 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 		ref, err := readReference(v)
 		t.refs = append(t.refs, ref)
 		return true, err
+	case "check":
+		if !hasValue {
+			return false, nil
+		}
+		if v == "" {
+			return true, errors.New("tag option check needs a condition, as in check=days >= 0")
+		}
+		t.check = v
+		return true, nil
 	case "ondelete":
 		if !hasValue {
 			return false, nil
@@ -334,6 +345,14 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 		case "comment":
 			if t.comment == "" {
 				t.comment = v
+			}
+		case "check":
+			if t.check == "" {
+				name, cond, named := strings.Cut(v, ",")
+				if named && isIdentifier(strings.TrimSpace(name)) {
+					t.chkName, v = strings.TrimSpace(name), strings.TrimSpace(cond)
+				}
+				t.check = v
 			}
 		case "unique":
 			t.uniques = append(t.uniques, uniqueTag{})
