@@ -289,6 +289,118 @@ rows, err := orm.Select[map[string]any](ctx, db, "SELECT hospcode, nhso_token FR
 
 `db.Rows` returns `*sql.Rows` to read one by one; `db.Exec` runs anything else.
 
+### Totals and duplicates
+
+There is no `Group` or `Distinct` to learn: write the SQL, and read it into a
+struct of the columns it returns. A `Filter` goes after `HAVING` as it does
+after `WHERE`:
+
+```go
+type HospTotal struct {
+	Hosp     string
+	Visits   int64
+	Patients int64
+}
+
+var where, having orm.Filter
+where.Add("day >= ?", from)
+having.Add("COUNT(*) >= ?", 10)
+
+totals, err := orm.Select[HospTotal](ctx, db, `
+	SELECT hosp, COUNT(*) AS visits, COUNT(DISTINCT hn) AS patients
+	FROM visits WHERE ? GROUP BY hosp HAVING ? ORDER BY ? LIMIT ?`,
+	where, having, orm.Sort(q.Get("sort"), "visits", "hosp"), 20)
+
+hns, err := orm.Select[string](ctx, db, "SELECT DISTINCT hn FROM visits WHERE ? ORDER BY hn", where)
+```
+
+The last visit of each patient, on every database, and the shorter form only
+Postgres has:
+
+```go
+visits, err := orm.Select[Visit](ctx, db, `
+	SELECT id, hn, day FROM (
+		SELECT v.*, ROW_NUMBER() OVER (PARTITION BY hn ORDER BY day DESC, id DESC) AS nth
+		FROM visits v WHERE ?
+	) x WHERE nth = 1`, where)
+
+visits, err = orm.Select[Visit](ctx, db,
+	"SELECT DISTINCT ON (hn) id, hn, day FROM visits WHERE ? ORDER BY hn, day DESC, id DESC", where)
+```
+
+Many values in one text is `GROUP_CONCAT` on MySQL and MariaDB and `STRING_AGG`
+on Postgres. As JSON they come back as a list, also when a value holds a comma:
+
+```go
+type HospNames struct {
+	Hosp  string
+	Names string
+}
+
+// MySQL, MariaDB
+rows, err := orm.Select[HospNames](ctx, db, `
+	SELECT hosp, GROUP_CONCAT(DISTINCT name ORDER BY name SEPARATOR ', ') AS names
+	FROM visits WHERE ? GROUP BY hosp`, where)
+
+// Postgres
+rows, err = orm.Select[HospNames](ctx, db, `
+	SELECT hosp, STRING_AGG(DISTINCT name, ', ' ORDER BY name) AS names
+	FROM visits WHERE ? GROUP BY hosp`, where)
+
+type HospList struct {
+	Hosp  string
+	Names orm.JSON[[]string]
+}
+
+// JSON_ARRAYAGG on MySQL and MariaDB 10.5, JSON_AGG on Postgres
+lists, err := orm.Select[HospList](ctx, db,
+	"SELECT hosp, JSON_ARRAYAGG(name) AS names FROM visits WHERE ? GROUP BY hosp", where)
+```
+
+- **`GROUP_CONCAT` cuts its text at `group_concat_max_len` without an error**: 1024
+  bytes on MySQL unless the server says otherwise, about 340 Thai letters, and
+  1 MB on MariaDB, which cuts the list of `JSON_ARRAYAGG` at it too. Raise it for
+  every connection in the DSN: `?group_concat_max_len=1000000`.
+- Subtotals are `GROUP BY ROLLUP (hosp, ward)` on Postgres and `GROUP BY hosp, ward
+  WITH ROLLUP` on MySQL and MariaDB. The rows that hold them have NULL in the
+  columns they sum over: read those into a `*string`.
+- Give every total a name with `AS`, the one its field has.
+- `SUM`, `MIN`, `MAX` and `AVG` of no rows are NULL, an error in an `int64`: write
+  `COALESCE(SUM(price), 0)`, or read it into a pointer.
+- `GROUP BY ?` is an error: a parameter is a value and would not group. For
+  columns the client picks, write one query for each choice.
+
+### Functions
+
+Every function of the database works, in the `SELECT`, in a condition of a
+`Filter` and in `GROUP BY`. Most are the same everywhere: `COALESCE`, `NULLIF`,
+`CASE`, `CONCAT`, `REPLACE`, `TRIM`, `LOWER`, `LPAD`, `LEFT`, `RIGHT`, `ROUND`,
+`EXTRACT`, `RANK`, `LAG`. These differ:
+
+| | Postgres | MySQL, MariaDB |
+|---|---|---|
+| a part of a text, from `?` | `SUBSTRING(hn, ?::int, ?::int)`; without the types it is an error | `SUBSTRING(hn, ?, ?)` |
+| a value added to a text | `hn \|\| ?` | `CONCAT(hn, ?)` |
+| another value for NULL | `COALESCE(name, ?)` | `COALESCE(name, ?)` or `IFNULL(name, ?)` |
+| where a text is in another | `STRPOS(name, ?)` | `INSTR(name, ?)` |
+| the second part of `a/b/c` | `SPLIT_PART(s, '/', 2)` | `SUBSTRING_INDEX(SUBSTRING_INDEX(s, '/', 2), '/', -1)` |
+| a pattern | `hn ~ ?` | `hn REGEXP ?` |
+| one of two values | `CASE WHEN ... THEN a ELSE b END` | the same, or `IF(..., a, b)` |
+| count on a condition | `COUNT(*) FILTER (WHERE ...)` | `COUNT(IF(..., 1, NULL))` |
+| `1,234,567.50` | `TO_CHAR(n, 'FM9,999,990.00')` | `FORMAT(n, 2)` |
+| a value in JSON | `doc ->> 'a'` | `JSON_UNQUOTE(JSON_EXTRACT(doc, '$.a'))` |
+| SHA-256 in hex | `ENCODE(SHA256(CONVERT_TO(s, 'UTF8')), 'hex')` | `SHA2(s, 256)`; the newest MySQL 9 has no `MD5` |
+| length in characters | `CHAR_LENGTH(name)` or `LENGTH(name)` | `CHAR_LENGTH(name)`; `LENGTH` counts bytes, 3 for a Thai letter |
+| `7 / 2` | 3 | 3.5 |
+| month of a date | `TO_CHAR(day, 'YYYY-MM')` | `DATE_FORMAT(day, '%Y-%m')` |
+| days later | `day + ?::int` | `day + INTERVAL ? DAY` |
+| days between | `a - b` | `DATEDIFF(a, b)` |
+| age in years | `EXTRACT(YEAR FROM AGE(born))` | `TIMESTAMPDIFF(YEAR, born, CURDATE())` |
+
+- `LEFT` and `SUBSTRING` count a Thai vowel or tone mark as a character of its
+  own, so a cut can leave a letter without its mark.
+- `WHERE LEFT(hn, 2) = ?` cannot use an index on `hn`; `hn LIKE '69%'` can.
+
 ### Rows that belong to a list
 
 A page of visits with the orders and the patient of each is three queries, not
@@ -547,6 +659,31 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   failure leaves no rows behind.
 - Table and column names are quoted (`"order"`, `` `order` ``).
 
+### Through another table
+
+The rows to change and the new values can come from another table. In this form
+the statement is the same on every database:
+
+```go
+var where orm.Filter
+where.Add("o.hosp = ?", hosp)
+
+_, err := db.Exec(ctx, `
+	UPDATE orders o SET price = (SELECT p.price FROM prices p WHERE p.code = o.code)
+	WHERE o.code IN (SELECT code FROM prices) AND ?`, where)
+
+_, err = db.Exec(ctx, "DELETE FROM orders WHERE hosp = ? AND code NOT IN (SELECT code FROM prices)", hosp)
+```
+
+- Two prices for one order are an error here. The joined forms take one of them
+  without a word: `UPDATE orders o SET price = p.price FROM prices p WHERE ...`
+  on Postgres, `UPDATE orders o JOIN prices p ON ... SET o.price = p.price` on
+  MySQL and MariaDB.
+- Without the second line every order that has no price gets NULL.
+- `NOT IN` finds nothing when the list holds a NULL: add `WHERE code IS NOT NULL`
+  to a subquery whose column can be NULL.
+- An empty `Filter` is `ErrNoCondition` in these too.
+
 ## orm.Model and who changed a row
 
 ```go
@@ -637,6 +774,23 @@ reads as nil into a pointer, map, slice or interface, and is an error for any
 other type. A key or a version cannot be one, and another GORM serializer
 (`gob`, `unixtime`) is an error.
 
+### JSON in a query
+
+| | Postgres (`JSONB`) | MySQL, MariaDB |
+|---|---|---|
+| holds these values | `doc @> ?` with `{"ward":"er"}` | `JSON_CONTAINS(doc, ?)` |
+| has a key | `doc ?? 'ward'` | `JSON_CONTAINS_PATH(doc, 'one', '$.ward')` |
+| a list in it holds a text | `doc -> 'tags' ?? ?` | `JSON_CONTAINS(doc, JSON_QUOTE(?), '$.tags')` |
+| a value, as text | `doc ->> 'ward' = ?` | `JSON_UNQUOTE(JSON_EXTRACT(doc, '$.ward')) = ?` |
+| a number | `(doc ->> 'age')::int > ?` | `CAST(JSON_UNQUOTE(JSON_EXTRACT(doc, '$.age')) AS SIGNED) > ?` |
+| set one value | `JSONB_SET(doc, '{ward}', TO_JSONB(?::text))` | `JSON_SET(doc, '$.ward', ?)` |
+| remove a key | `doc - 'ward'` | `JSON_REMOVE(doc, '$.ward')` |
+
+- The `?` of Postgres is written `??`, or it would be a placeholder.
+- **`JSONB_SET` with a NULL value makes the whole document NULL**, and a column that
+  takes NULL loses it: `COALESCE(TO_JSONB(?::text), 'null')`.
+- Compare a number as a number: as text `'9'` is more than `'18'`.
+
 ## UUID
 
 ```go
@@ -719,6 +873,57 @@ What each gives back for 08:30:15.123456 in Bangkok (+07:00):
 - Databases keep microseconds and Go nanoseconds. Use
   `t.Truncate(time.Microsecond)` before comparing with a value read back.
 - Postgres `timetz` and `interval` are read into a `string`.
+
+### Dates in a query
+
+The rows of one day in Bangkok, in a way that can use an index on `created_at`
+and gives the same rows whatever the zone of the server:
+
+```go
+bangkok := time.FixedZone("+07", 7*60*60)
+day := orm.DateOf(time.Now().In(bangkok))
+visits, err := orm.Select[Visit](ctx, db,
+	"SELECT * FROM visits WHERE created_at >= ? AND created_at < ?",
+	day.At(orm.TimeOfDay{}, bangkok), day.AddDays(1).At(orm.TimeOfDay{}, bangkok))
+```
+
+- **`CURRENT_DATE` is the day of the session's zone.** On a server in UTC it is
+  still yesterday in Bangkok until 07:00. Pass the day from Go, as above.
+- `BETWEEN '2026-12-01' AND '2026-12-31'` on a moment ends at midnight as the 31st
+  begins, and leaves that day out. Use `>=` the first day and `<` the day after
+  the last.
+
+For `at`, a `TIMESTAMPTZ` on Postgres and a `DATETIME` written with `loc=UTC` on
+MySQL and MariaDB:
+
+| | Postgres | MySQL, MariaDB |
+|---|---|---|
+| in Bangkok | `at AT TIME ZONE 'Asia/Bangkok'` | `CONVERT_TZ(at, '+00:00', '+07:00')` |
+| as text | `TO_CHAR(..., 'YYYY-MM-DD HH24:MI')` | `DATE_FORMAT(..., '%Y-%m-%d %H:%i')` |
+| its day | `(...)::date` | `DATE(...)` |
+| first day of the month | `DATE_TRUNC('month', ...)` | `DATE_FORMAT(..., '%Y-%m-01')` |
+| last day of the month | `DATE_TRUNC('month', d) + INTERVAL '1 month - 1 day'` | `LAST_DAY(d)` |
+| a day from `22/12/2026` | `TO_DATE(?, 'DD/MM/YYYY')` | `STR_TO_DATE(?, '%d/%m/%Y')` |
+| minutes later | `at + MAKE_INTERVAL(mins => ?::int)` | `at + INTERVAL ? MINUTE` |
+| minutes between | `EXTRACT(EPOCH FROM b - a) / 60` | `TIMESTAMPDIFF(MINUTE, a, b)` |
+| weekday, Monday 1 | `EXTRACT(ISODOW FROM d)` | `WEEKDAY(d) + 1` |
+| weekday, Sunday 1 | `EXTRACT(DOW FROM d) + 1` | `DAYOFWEEK(d)` |
+| day of the month, of the year | `EXTRACT(DAY FROM d)`, `EXTRACT(DOY FROM d)` | `DAYOFMONTH(d)`, `DAYOFYEAR(d)` |
+| year, month, hour | `EXTRACT(YEAR FROM d)` | the same, or `YEAR(d)` |
+| ISO week | `EXTRACT(WEEK FROM d)` | `WEEKOFYEAR(d)` |
+| ISO week with its year, to group by | `TO_CHAR(d, 'IYYYIW')` | `YEARWEEK(d, 3)` |
+
+- Group by the day in Bangkok, not by `DATE(at)`, which puts a visit before 07:00
+  on the day before.
+- `CONVERT_TZ` with a zone the server does not know is NULL, not an error, and a
+  server without time zone tables knows no names: write `'+07:00'`.
+- `NOW()`, `CURRENT_TIMESTAMP` and `CURRENT_DATE` exist on every database. **On MySQL
+  and MariaDB `NOW()` is the clock of the session's zone**: on a server set to Bangkok
+  and read with `loc=UTC` it is 7 hours off, without an error. Put the zone in the
+  DSN next to `loc=UTC`, `&time_zone=%27%2B00%3A00%27`, or pass `time.Now()`.
+- 1 January 2027 is in week 53 of 2026: group weeks by the ISO week with its year.
+- A month after 31 January is the last day of February.
+- A year of the Buddhist era is `EXTRACT(YEAR FROM d) + 543`.
 
 ## Upsert
 
