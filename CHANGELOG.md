@@ -7,6 +7,13 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `orm:"oneof=waiting done"` keeps a string or integer column to a list of
+  values with a `CHECK`, and `orm:"enum=opd ipd"` with the database's own
+  `ENUM`. `Draft` and `AutoMigrate` write them, `Check` reports a list that is
+  not the struct's.
+
 ## [0.3.2] - 2026-12-22
 
 ### Added

@@ -279,6 +279,10 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			m.err = fmt.Errorf("orm: %s.%s: a json field is not a key, a version or an orm.JSON", t, f.Name)
 			return
 		}
+		if err := fixedValues(f.Type, &tag); err != nil {
+			m.err = fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
+			return
+		}
 		name := tag.name
 		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero, tag: tag}
 		for _, u := range tag.uniques {

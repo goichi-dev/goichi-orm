@@ -16,6 +16,7 @@ const (
 	fixColumn
 	fixUnique
 	fixIndex
+	fixCheck
 )
 
 var nullableKinds = []reflect.Kind{reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map}
@@ -204,6 +205,9 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		if err == nil {
 			problems, err = m.checkCollations(ctx, db, cols, problems, same)
 		}
+	}
+	if err == nil {
+		problems, err = m.checkFixed(ctx, db, cols, problems, missing, same)
 	}
 	if err != nil || len(m.indexes) == 0 {
 		return problems, err

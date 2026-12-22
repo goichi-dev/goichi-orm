@@ -306,6 +306,8 @@ A field needs no tag when its column is the name in snake_case.
 | `json` | the field is kept as [JSON](#json) |
 | `type=...`, `size=...`, `notnull`, `default=...` | for `Draft` and `AutoMigrate` |
 | `comment=...` | the column's comment, for `Draft` and `AutoMigrate`; `comment='a, b'` when it holds a comma, with a `'` in it written `''`. Written with a new column only: a comment changed later is left to a migration of yours |
+| `oneof=a b c` | the only values the column takes, kept by a [`CHECK`](#columns-with-fixed-values) |
+| `enum=a b c` | the same as a native [`ENUM`](#columns-with-fixed-values) of the database |
 
 - An option that does not exist is an error, so `primary` for `pk` cannot pass
   unseen. Commas inside `( )` and `' '` belong to the value.
@@ -381,6 +383,41 @@ A field needs no tag when its column is the name in snake_case.
   when it has none), and `Draft` leaves a TODO to write it by hand.
 - An index that a unique key or the primary key already gives, the same
   columns in the same order and direction, is not made twice.
+
+### Columns with fixed values
+
+```go
+type Visit struct {
+	ID     int64
+	Status string `orm:"size=20,oneof=waiting called done"`
+	Level  int    `orm:"oneof=1 2 3"`
+	Kind   string `orm:"enum=opd ipd"`
+}
+```
+
+`oneof` takes the same list as `validate:"oneof=..."`: values separated by
+spaces, one with a space or a comma in quotes (`oneof='in progress' done`), a
+`'` in it written `''`. `Draft` and `AutoMigrate` write it as a constraint named
+`<table>_<column>_check`; `enum` uses the database's own type:
+
+| | Postgres | MySQL, MariaDB |
+|---|---|---|
+| `oneof`, on a string or an integer | `VARCHAR(20)` + `CHECK (status IN (...))` | the same |
+| `enum`, on a string | `CREATE TYPE visits_kind_enum AS ENUM (...)`; `type=name` names it, and columns that give the same name share it | `ENUM(...)` |
+
+- Prefer `oneof`. Its column is plain text, sorts as text, and its list is
+  changed by replacing one constraint. An `enum` sorts in the order its values
+  were declared, and Postgres can add a value to one but not remove it.
+- The database refuses any other value. NULL passes, so a `*string` may be nil.
+  The zero value of a field is refused too unless it is in the list.
+- `Check` reports a column whose list is not the struct's, in any order of the
+  values, and `Draft` leaves a TODO for it: a list that changed is a migration
+  of yours. A missing `CHECK` is added, which fails if a row breaks it.
+- On MySQL and MariaDB values are compared by the column's collation, so one
+  that ignores case also takes `WAITING`. MariaDB and MySQL keep the `CHECK`
+  since 10.2 and 8.0.16.
+- A NOT NULL column with a list, added to an existing table, needs a `default=`
+  or the zero value in its list.
 
 ## Writing rows
 
@@ -702,6 +739,8 @@ Run it at startup or in CI. It reports:
   columns in the same order and direction, and the same type, under any name,
   so the `idx_...` names GORM gave count; an index with GORM's `where` or
   `expression` is looked up by name;
+- a column tagged `oneof` or `enum` that the database does not hold to the same
+  values;
 - on MySQL and MariaDB, an `sql_mode` that is not strict: text that is too long is
   cut and a number that does not fit is changed, without an error;
 - on MySQL and MariaDB, a text column that is not `utf8mb4`: `utf8mb3` has no
