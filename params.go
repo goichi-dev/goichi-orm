@@ -327,6 +327,8 @@ func (p *parsed) write(d Dialect, b *strings.Builder, out *[]any, value func(i i
 		if err := checkList(p.query[:prm.at]); err != nil {
 			return err
 		}
+		*out = slices.Grow(*out, len(items))
+		b.Grow(len(items) * (len(", $") + len(strconv.Itoa(len(*out)+len(items)))))
 		for j, item := range items {
 			if j > 0 {
 				b.WriteString(", ")
