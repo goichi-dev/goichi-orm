@@ -32,13 +32,18 @@ var (
 		reflect.Uint8: "TINYINT UNSIGNED", reflect.Uint16: "SMALLINT UNSIGNED", reflect.Uint32: "INT UNSIGNED", reflect.Uint: "BIGINT UNSIGNED",
 		reflect.Uint64: "BIGINT UNSIGNED", reflect.Float32: "FLOAT", reflect.Float64: "DOUBLE",
 	}
+	// strictCollations are the utf8mb4 collations, best first, that tell apart
+	// what a Go string tells apart in practice: letters in another case, and
+	// accents and Thai tone marks, which the servers' default collations ignore.
+	strictCollations = []string{"utf8mb4_0900_as_cs", "utf8mb4_uca1400_as_cs", "utf8mb4_bin"}
 )
 
 type draft struct {
-	d     Dialect
-	stmts []string
-	todos []string
-	taken map[string]bool
+	d         Dialect
+	stmts     []string
+	todos     []string
+	taken     map[string]bool
+	collation string
 }
 
 type colSpec struct {
@@ -173,6 +178,12 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 			errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
 			continue
 		}
+		if dr.d.kind == kindMySQL && dr.collation == "" && slices.ContainsFunc(problems, func(p problem) bool { return p.fix == fixTable }) {
+			if dr.collation, err = strictCollation(ctx, db); err != nil {
+				errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
+				continue
+			}
+		}
 		dr.model(m, problems)
 	}
 	if len(errs) > 0 {
@@ -249,6 +260,12 @@ func (dr *draft) createTable(m *model) {
 	b.WriteString("  PRIMARY KEY (")
 	b.WriteString(strings.Join(pk, ", "))
 	b.WriteString(")\n)")
+	if dr.d.kind == kindMySQL {
+		b.WriteString(" CHARACTER SET utf8mb4")
+		if dr.collation != "" {
+			b.WriteString(" COLLATE " + dr.collation)
+		}
+	}
 	if !ok {
 		return
 	}
@@ -270,6 +287,51 @@ func (dr *draft) createTable(m *model) {
 		}
 		dr.createIndex(m, xi)
 	}
+}
+
+// strictCollation is the first of strictCollations the server has.
+func strictCollation(ctx context.Context, db *DB) (string, error) {
+	have, err := Select[string](ctx, db, "SELECT COLLATION_NAME FROM information_schema.COLLATIONS WHERE COLLATION_NAME IN (?)", strictCollations)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range strictCollations {
+		if slices.Contains(have, c) {
+			return c, nil
+		}
+	}
+	return "", errors.New("the server has no utf8mb4 collation that tells case and accents apart")
+}
+
+// keyTooLong says why MySQL would refuse a btree key over parts: a TEXT,
+// BLOB or JSON column, which it indexes only by a prefix length, or a key
+// past InnoDB's 3072 bytes, counting 4 bytes a character as utf8mb4 does.
+func (dr *draft) keyTooLong(m *model, parts []keyPart) string {
+	if dr.d.kind != kindMySQL {
+		return ""
+	}
+	total := 0
+	for _, p := range parts {
+		c := m.cols[p.col]
+		ty := strings.ToUpper(dr.column(m, p.col).typ)
+		base, args, _ := strings.Cut(ty, "(")
+		base = strings.TrimSpace(base)
+		n, _ := strconv.Atoi(strings.TrimRight(strings.SplitN(args, ",", 2)[0], ") "))
+		switch {
+		case strings.HasSuffix(base, "TEXT") || strings.HasSuffix(base, "BLOB") || base == "JSON":
+			return fmt.Sprintf("covers column %s, a %s, which %s indexes only by a prefix length; give the field a size (size=255) or write the index by hand with %s(100)", c.name, base, dr.d, c.name)
+		case base == "VARCHAR" || base == "CHAR":
+			total += 4 * n
+		case base == "VARBINARY" || base == "BINARY":
+			total += n
+		default:
+			total += 16
+		}
+	}
+	if total > 3072 {
+		return fmt.Sprintf("takes up to %d bytes in utf8mb4 (4 a character), past InnoDB's 3072; give its text columns smaller sizes or index fewer of them", total)
+	}
+	return ""
 }
 
 func (dr *draft) addColumn(m *model, ci int) {
@@ -305,6 +367,10 @@ func (dr *draft) createUnique(m *model, ui int) {
 		dr.todo(m, "%s has a condition, and %s has no partial indexes", m.describe(u), dr.d)
 		return
 	}
+	if why := dr.keyTooLong(m, u.parts); why != "" {
+		dr.todo(m, "unique key %s %s", u.name, why)
+		return
+	}
 	parts := make([]string, len(u.parts))
 	for i, p := range u.parts {
 		col := m.cols[p.col].quoted.in(dr.d)
@@ -338,7 +404,9 @@ func (dr *draft) createIndex(m *model, xi int) {
 		switch {
 		case dr.d.kind == kindMySQL && slices.Contains(ix.methods, "hash"):
 			hint = "InnoDB makes a hash index a btree (a MEMORY or NDB table has hash; write it by hand); " + hint
-		case dr.d.kind == kindPostgres && slices.Contains(ix.methods, "fulltext"):
+		case dr.d.maria && slices.Contains(ix.methods, "ngram"):
+			hint = "MariaDB has no ngram parser, so its fulltext index cannot split Thai and other text without spaces; list fulltext after ngram for words between spaces, or search with LIKE"
+		case dr.d.kind == kindPostgres && (slices.Contains(ix.methods, "fulltext") || slices.Contains(ix.methods, "ngram")):
 			hint = "Postgres searches text with a gin index on to_tsvector(...), written by hand, and spatial data with gist"
 		}
 		dr.todo(m, "index %s is of type %s, which %s does not have; %s", ix.name, strings.Join(ix.methods, " or "), dr.d, hint)
@@ -348,6 +416,12 @@ func (dr *draft) createIndex(m *model, xi int) {
 		dr.todo(m, "index %s already exists but is not %s; drop or rename it by hand, then draft again", ix.name, m.describe(ix))
 		return
 	}
+	if method == "" || method == "btree" {
+		if why := dr.keyTooLong(m, ix.parts); why != "" {
+			dr.todo(m, "index %s %s", ix.name, why)
+			return
+		}
+	}
 	parts := make([]string, len(ix.parts))
 	for i, p := range ix.parts {
 		parts[i] = m.cols[p.col].quoted.in(dr.d)
@@ -356,14 +430,21 @@ func (dr *draft) createIndex(m *model, xi int) {
 		}
 	}
 	s := "CREATE INDEX "
-	if dr.d.kind == kindMySQL && (method == "fulltext" || method == "spatial") {
+	switch {
+	case dr.d.kind == kindMySQL && method == "ngram":
+		s = "CREATE FULLTEXT INDEX "
+	case dr.d.kind == kindMySQL && (method == "fulltext" || method == "spatial"):
 		s = "CREATE " + strings.ToUpper(method) + " INDEX "
 	}
 	s += quoteIdent(dr.d, ix.name) + " ON " + m.quoted.in(dr.d)
 	if dr.d.kind == kindPostgres && method != "" {
 		s += " USING " + method
 	}
-	dr.stmts = append(dr.stmts, s+" ("+strings.Join(parts, ", ")+")")
+	s += " (" + strings.Join(parts, ", ") + ")"
+	if method == "ngram" {
+		s += " WITH PARSER ngram"
+	}
+	dr.stmts = append(dr.stmts, s)
 }
 
 // takenIndexNames reports which unique keys the draft would create under a

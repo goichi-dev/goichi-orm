@@ -21,10 +21,12 @@ const (
 var nullableKinds = []reflect.Kind{reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map}
 
 type dbColumn struct {
-	Name     string `db:"name"`
-	Type     string `db:"type"`
-	Nullable bool   `db:"nullable"`
-	Default  bool   `db:"has_default"`
+	Name      string         `db:"name"`
+	Type      string         `db:"type"`
+	Nullable  bool           `db:"nullable"`
+	Default   bool           `db:"has_default"`
+	Charset   sql.NullString `db:"charset"`
+	Collation sql.NullString `db:"collation"`
 }
 
 type dbIndexPart struct {
@@ -172,6 +174,9 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		if dc.Nullable && !canHoldNull(f.Type) {
 			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s]", c.name, f.Name, f.Type, f.Type, f.Type)
 		}
+		if dc.Charset.Valid && dc.Charset.String != "utf8mb4" && isText(f.Type) {
+			add("column %s is %s, which cannot hold every character a string can (utf8mb3 has no emoji, latin1 no Thai); convert it to utf8mb4", c.name, dc.Charset.String)
+		}
 		if ci == m.autoPK && !dc.Default {
 			add("column %s has no default, but a zero %s is inserted as DEFAULT; give it an identity, serial or AUTO_INCREMENT, or make the field a non-integer type", c.name, f.Name)
 		}
@@ -196,6 +201,9 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		problems, err = m.checkPgUniques(ctx, db, problems, missing)
 	} else {
 		problems = m.checkMySQLUniques(db.dialect, indexes, problems)
+		if err == nil {
+			problems, err = m.checkCollations(ctx, db, cols, problems, same)
+		}
 	}
 	if err != nil || len(m.indexes) == 0 {
 		return problems, err
@@ -255,8 +263,11 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 		for i, p := range ix.parts {
 			want[i], desc[i] = m.cols[p.col].name, p.desc
 		}
-		if method == "" {
+		switch method {
+		case "":
 			method = "btree"
+		case "ngram":
+			method = "fulltext"
 		}
 		if !slices.ContainsFunc(have, func(h dbPlainIndex) bool {
 			return h.usable && (h.method == method || (len(ix.methods) == 0 && h.method == "hash" && db.dialect.kind == kindMySQL)) && slices.EqualFunc(want, h.cols, same) && slices.Equal(desc, h.desc)
@@ -276,7 +287,8 @@ func pgCatalog(ctx context.Context, db *DB, table string) ([]dbColumn, []string,
 		return nil, nil, nil
 	}
 	cols, err := Select[dbColumn](ctx, db, `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type,
-		NOT a.attnotnull AS nullable, (a.atthasdef OR a.attidentity <> '' OR a.attgenerated <> '') AS has_default
+		NOT a.attnotnull AS nullable, (a.atthasdef OR a.attidentity <> '' OR a.attgenerated <> '') AS has_default,
+		NULL AS charset, NULL AS collation
 		FROM pg_attribute a WHERE a.attrelid = ?::oid AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, oid.String)
 	if err != nil {
 		return nil, nil, err
@@ -289,7 +301,8 @@ func pgCatalog(ctx context.Context, db *DB, table string) ([]dbColumn, []string,
 
 func mysqlCatalog(ctx context.Context, db *DB, schema, table string) ([]dbColumn, []string, []dbIndex, error) {
 	cols, err := Select[dbColumn](ctx, db, `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE = 'YES' AS nullable,
-		(COLUMN_DEFAULT IS NOT NULL OR EXTRA LIKE '%auto_increment%' OR EXTRA LIKE '%GENERATED%') AS has_default
+		(COLUMN_DEFAULT IS NOT NULL OR EXTRA LIKE '%auto_increment%' OR EXTRA LIKE '%GENERATED%') AS has_default,
+		CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation
 		FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
 		ORDER BY ORDINAL_POSITION`, schema, table)
 	if err != nil || len(cols) == 0 {
@@ -412,6 +425,76 @@ func (m *model) checkMySQLUniques(d Dialect, indexes []dbIndex, problems []probl
 		}
 	}
 	return problems
+}
+
+// checkCollations reports a key over a text column whose collation takes
+// values a string tells apart for one: "ไก่" and "ไก้", or "e" and "é". The
+// servers' default collations ignore accents and Thai tone marks, so two rows
+// that differ only there collide on a unique key, and a read by key finds the
+// wrong one. Each collation is asked, not judged by its name.
+func (m *model) checkCollations(ctx context.Context, db *DB, cols []dbColumn, problems []problem, same func(a, b string) bool) ([]problem, error) {
+	type use struct{ key, col string }
+	byCollation := map[string][]use{}
+	var order []string
+	for _, u := range m.uniques {
+		if u.opaque {
+			continue
+		}
+		for _, p := range u.parts {
+			c := m.cols[p.col]
+			if !isText(m.typ.FieldByIndex(c.index).Type) {
+				continue
+			}
+			j := slices.IndexFunc(cols, func(dc dbColumn) bool { return same(dc.Name, c.name) })
+			if j < 0 || !cols[j].Collation.Valid {
+				continue
+			}
+			coll := cols[j].Collation.String
+			if _, ok := byCollation[coll]; !ok {
+				order = append(order, coll)
+			}
+			key := "unique key " + u.name
+			if u.pk {
+				key = "the primary key"
+			}
+			byCollation[coll] = append(byCollation[coll], use{key, c.name})
+		}
+	}
+	type equal struct {
+		Tone   bool `db:"tone"`
+		Accent bool `db:"accent"`
+	}
+	for _, coll := range order {
+		if !strings.HasPrefix(coll, "utf8mb4") || !isIdentifier(coll) {
+			continue
+		}
+		eq, err := Get[equal](ctx, db, constSQL("SELECT _utf8mb4'ไก่' COLLATE "+coll+" = _utf8mb4'ไก้' AS tone, _utf8mb4'e' COLLATE "+coll+" = _utf8mb4'é' AS accent"))
+		if err != nil {
+			return nil, fmt.Errorf("asking collation %s: %w", coll, err)
+		}
+		if !eq.Tone && !eq.Accent {
+			continue
+		}
+		pair := `"e" and "é"`
+		if eq.Tone {
+			pair = `"ไก่" and "ไก้"`
+		}
+		for _, u := range byCollation[coll] {
+			problems = append(problems, problem{text: fmt.Sprintf("%s compares column %s with collation %s, under which %s are one value, so rows that differ only in accents or tone marks collide; give the column an accent-sensitive collation, such as %s", u.key, u.col, coll, pair, strings.Join(strictCollations[:2], " or "))})
+		}
+	}
+	return problems, nil
+}
+
+func isText(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Kind() == reflect.String || t == reflect.TypeFor[sql.NullString]()
+}
+
+func isIdentifier(s string) bool {
+	return s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == ""
 }
 
 func sameSet(a, b []string, eq func(a, b string) bool) bool {

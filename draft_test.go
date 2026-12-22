@@ -141,3 +141,67 @@ func TestDraftRefusesTags(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 }
+
+type charsetNote struct {
+	ID   int64
+	Body string `orm:"index=charset_notes_body_idx:ngram"`
+	Tags string `orm:"index=charset_notes_tags_idx:ngram:fulltext"`
+	A    string `orm:"index=charset_notes_wide_idx"`
+	B    string `orm:"index=charset_notes_wide_idx"`
+	C    string `orm:"index=charset_notes_wide_idx"`
+	D    string `orm:"index=charset_notes_wide_idx"`
+	Memo string `orm:"size=20000,index"`
+	Doc  string `orm:"type=text,unique"`
+	Long string `orm:"type=text,index=charset_notes_long_idx:fulltext"`
+	Code string `orm:"size=20,index=charset_notes_code_idx"`
+}
+
+func (charsetNote) TableName() string { return "charset_notes" }
+
+func TestDraftMySQLCharsetAndKeys(t *testing.T) {
+	table := problem{text: "table does not exist", fix: fixTable}
+	m, err := modelOf(reflect.TypeFor[charsetNote]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr := &draft{d: MySQL, collation: "utf8mb4_0900_as_cs"}
+	dr.model(m, []problem{table})
+	my := dr.String()
+	for _, s := range []string{
+		"PRIMARY KEY (`id`)\n) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs;",
+		"CREATE FULLTEXT INDEX `charset_notes_body_idx` ON `charset_notes` (`body`) WITH PARSER ngram",
+		"CREATE FULLTEXT INDEX `charset_notes_tags_idx` ON `charset_notes` (`tags`) WITH PARSER ngram",
+		"-- TODO charset_notes: index charset_notes_wide_idx takes up to 4080 bytes in utf8mb4 (4 a character), past InnoDB's 3072",
+		"-- TODO charset_notes: index charset_notes_memo_idx covers column memo, a LONGTEXT, which mysql indexes only by a prefix length",
+		"-- TODO charset_notes: unique key charset_notes_doc_idx covers column doc, a TEXT",
+		"CREATE FULLTEXT INDEX `charset_notes_long_idx` ON `charset_notes` (`long`)",
+		"CREATE INDEX `charset_notes_code_idx` ON `charset_notes` (`code`)",
+	} {
+		if !strings.Contains(my, s) {
+			t.Errorf("MySQL draft lacks %s:\n%s", s, my)
+		}
+	}
+	maria := draftOf(t, MariaDB, charsetNote{}, table)
+	for _, s := range []string{
+		"PRIMARY KEY (`id`)\n) CHARACTER SET utf8mb4;",
+		"-- TODO charset_notes: index charset_notes_body_idx is of type ngram, which mariadb does not have; MariaDB has no ngram parser",
+		"CREATE FULLTEXT INDEX `charset_notes_tags_idx` ON `charset_notes` (`tags`);",
+	} {
+		if !strings.Contains(maria, s) {
+			t.Errorf("MariaDB draft lacks %s:\n%s", s, maria)
+		}
+	}
+	pg := draftOf(t, Postgres, charsetNote{}, table)
+	for _, s := range []string{
+		`CREATE INDEX "charset_notes_wide_idx" ON "charset_notes" ("a", "b", "c", "d")`,
+		`CREATE INDEX "charset_notes_memo_idx" ON "charset_notes" ("memo")`,
+		`-- TODO charset_notes: index charset_notes_body_idx is of type ngram, which postgres does not have; Postgres searches text with a gin index`,
+	} {
+		if !strings.Contains(pg, s) {
+			t.Errorf("Postgres draft lacks %s:\n%s", s, pg)
+		}
+	}
+	if strings.Contains(pg, "CHARACTER SET") {
+		t.Errorf("a character set on Postgres:\n%s", pg)
+	}
+}
