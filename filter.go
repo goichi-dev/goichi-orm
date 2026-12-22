@@ -2,8 +2,10 @@ package orm
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -24,7 +26,11 @@ const (
 	groupFragment
 )
 
-const maxLookBack = 4096
+const (
+	maxLookBack = 4096
+
+	likeOp = " LIKE ?"
+)
 
 var (
 	// ErrSort is returned when the input given to Sort names a column that is
@@ -71,9 +77,18 @@ func (f *fragment) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 type Filter struct{ conds []cond }
 
 type cond struct {
-	text  constSQL
-	args  []any
-	after *afterRow
+	text   constSQL
+	args   []any
+	column string
+	typed  bool
+	after  *afterRow
+}
+
+// Where returns a Filter of one condition, written as for Add.
+func Where(condition constSQL, args ...any) Filter {
+	var f Filter
+	f.Add(condition, args...)
+	return f
 }
 
 // Add appends a condition; a row must meet all of them. It uses ?
@@ -83,6 +98,91 @@ type cond struct {
 // and each copy added to without changing the others.
 func (f *Filter) Add(condition constSQL, args ...any) {
 	f.conds = append(slices.Clip(f.conds), cond{text: condition, args: slices.Clone(args)})
+}
+
+// Eq keeps the rows whose column is v. Like the methods below it quotes the
+// column, which is a constant, and sends v as a value. A nil v is an error, as
+// nothing equals NULL: use Null. In List and the functions like it, v must also
+// be of the kind the field of that column holds.
+func (f *Filter) Eq(column constSQL, v any) { f.compare(column, " = ?", v) }
+
+// NotEq keeps the rows whose column is another value than v. A row with NULL
+// there is left out, as in SQL.
+func (f *Filter) NotEq(column constSQL, v any) { f.compare(column, " <> ?", v) }
+
+// Gt keeps the rows whose column is greater than v.
+func (f *Filter) Gt(column constSQL, v any) { f.compare(column, " > ?", v) }
+
+// Gte keeps the rows whose column is v or greater.
+func (f *Filter) Gte(column constSQL, v any) { f.compare(column, " >= ?", v) }
+
+// Lt keeps the rows whose column is less than v.
+func (f *Filter) Lt(column constSQL, v any) { f.compare(column, " < ?", v) }
+
+// Lte keeps the rows whose column is v or less.
+func (f *Filter) Lte(column constSQL, v any) { f.compare(column, " <= ?", v) }
+
+// In keeps the rows whose column is one of values, a slice. An empty one is
+// ErrEmptyList, and a nil in it an error.
+func (f *Filter) In(column constSQL, values any) { f.compare(column, " IN (?)", values) }
+
+// NotIn keeps the rows whose column is none of values, a slice. A row with NULL
+// there is left out, as in SQL.
+func (f *Filter) NotIn(column constSQL, values any) { f.compare(column, " NOT IN (?)", values) }
+
+// Null keeps the rows whose column is NULL.
+func (f *Filter) Null(column constSQL) { f.compare(column, " IS NULL") }
+
+// NotNull keeps the rows whose column is not NULL.
+func (f *Filter) NotNull(column constSQL) { f.compare(column, " IS NOT NULL") }
+
+// Contains keeps the rows whose column has text in it; % and _ match only
+// themselves (see EscapeLike). Whether a and A are the same is up to the
+// column's collation. No index helps this search but a full-text or trigram one.
+func (f *Filter) Contains(column constSQL, text string) {
+	f.compare(column, likeOp, "%"+EscapeLike(text)+"%")
+}
+
+// StartsWith keeps the rows whose column begins with text, as Contains does.
+func (f *Filter) StartsWith(column constSQL, text string) {
+	f.compare(column, likeOp, EscapeLike(text)+"%")
+}
+
+func (f *Filter) compare(column, op constSQL, args ...any) {
+	f.conds = append(slices.Clip(f.conds), cond{column: string(column), typed: true, text: op, args: args})
+}
+
+// written is the condition of Eq and the like as Add would take it.
+func (c cond) written(d Dialect) (cond, error) {
+	if strings.TrimSpace(c.column) == "" {
+		return c, errors.New("orm: a condition needs its column")
+	}
+	list := strings.HasSuffix(string(c.text), "(?)")
+	for _, v := range c.args {
+		items, isList := listItems(v)
+		if isList != list {
+			return c, fmt.Errorf("orm: %s takes %s", strings.TrimSpace(c.column+string(c.text)), map[bool]string{true: "a slice", false: "one value"}[list])
+		}
+		if !isList {
+			items = []any{v}
+		}
+		if slices.ContainsFunc(items, isNull) {
+			return c, errNull
+		}
+	}
+	return cond{text: constSQL(quoteIdent(d, c.column)) + c.text, args: c.args}, nil
+}
+
+func isNull(v any) bool {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() || rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return true
+	}
+	if val, ok := v.(driver.Valuer); ok {
+		held, err := val.Value()
+		return err == nil && held == nil
+	}
+	return false
 }
 
 // EscapeLike makes text from a request match only itself in a LIKE: without it a
@@ -113,6 +213,12 @@ func (f Filter) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 				return err
 			}
 			continue
+		}
+		if c.typed {
+			var err error
+			if c, err = c.written(d); err != nil {
+				return fmt.Errorf("%w (in Filter condition on %q)", err, c.column)
+			}
 		}
 		if err := c.writeSQL(d, b, out); err != nil {
 			return fmt.Errorf("%w (in Filter condition %q)", err, string(c.text))

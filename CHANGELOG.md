@@ -9,6 +9,11 @@ version is bumped for breaking changes.
 
 ### Added
 
+- Reading a table without writing SQL: `orm.List`, `orm.ListPage` (a page and the
+  total), `orm.One`, `orm.FindAll`, `orm.Count` and `orm.Exists`, with Filters.
+- `Filter` has `Eq`, `NotEq`, `Gt`, `Gte`, `Lt`, `Lte`, `In`, `NotIn`, `Null`,
+  `NotNull`, `Contains` and `StartsWith`; `orm.Where` is a Filter of one condition.
+  A nil value is an error, and so is one of another kind than the column's field.
 - `orm.GroupBy` takes the columns a client picks for a report, from a list you
   allow, for the `SELECT` and the `GROUP BY`; its `Sort` allows the picked columns
   and the totals. Anything else is `orm.ErrGroup`.

@@ -81,6 +81,75 @@ missing: true
 `orm.Postgres`, `orm.MySQL` and `orm.MariaDB` read SQL the same way except
 for the upsert syntax.
 
+## Without writing SQL
+
+One table at a time needs no SQL:
+
+```go
+type Patient struct {
+	ID    int64
+	Name  string
+	Hosp  string
+	Phone *string
+	Born  orm.Date
+}
+
+func (Patient) TableName() string { return "patients" }
+
+// write
+p := Patient{Name: "สมชาย", Hosp: "10001", Born: orm.NewDate(1990, time.May, 4)}
+err := orm.Insert(ctx, db, &p)             // p.ID is set
+err = orm.InsertAll(ctx, db, []Patient{{Name: "มาลี", Hosp: "10001"}, {Name: "Mary", Hosp: "10002"}})
+p.Name = "สมชาย ใจดี"
+_, err = orm.Update(ctx, db, &p, "name")   // this column only
+_, err = orm.Delete(ctx, db, &p)
+
+// read by key
+p, err = orm.Find[Patient](ctx, db, 7)                     // sql.ErrNoRows when there is none
+some, err := orm.FindAll[Patient](ctx, db, []int64{7, 8})
+
+// read by condition
+var f orm.Filter
+f.Eq("hosp", "10001")
+f.Gte("born", orm.NewDate(1990, time.January, 1))
+f.NotNull("phone")
+if q := r.URL.Query().Get("q"); q != "" {
+	f.Contains("name", q)
+}
+list, err := orm.List[Patient](ctx, db, orm.Sort("-id", "id"), 20, f)           // the newest 20
+page, total, err := orm.ListPage[Patient](ctx, db, orm.Sort("name", "name"), 3, 20, f) // page 3 of 20 rows
+n, err := orm.Count[Patient](ctx, db, f)
+found, err := orm.Exists[Patient](ctx, db, f)
+one, err := orm.One[Patient](ctx, db, orm.Where("phone = ?", phone)) // two rows are orm.ErrManyRows
+
+// change or remove many
+_, err = orm.UpdateWhere[Patient](ctx, db, map[string]any{"hosp": "10002"}, "?", f)
+_, err = orm.DeleteWhere[Patient](ctx, db, "?", f)
+```
+
+| Filter | SQL |
+|---|---|
+| `Eq` `NotEq` `Gt` `Gte` `Lt` `Lte` | `=` `<>` `>` `>=` `<` `<=` |
+| `In` `NotIn` | `IN (...)` `NOT IN (...)`, from a slice; an empty one is `ErrEmptyList` |
+| `Null` `NotNull` | `IS NULL` `IS NOT NULL` |
+| `Contains` `StartsWith` | `LIKE '%x%'` `LIKE 'x%'`; a `%` or `_` in the text matches itself |
+| `Add` | any condition, an `OR` included: `f.Add("hosp = ? OR ward = ?", a, b)` |
+
+- The conditions of a `Filter`, and several Filters, must all be met. The same
+  one serves a `List`, its `Count` and a `Select` of your own.
+- A nil value is an error, since nothing equals NULL. So is a value of another kind
+  than the field, such as `"12abc"` for an `int64`, which MySQL reads as 12.
+- `NotEq` and `NotIn` leave out the rows with NULL in that column, as SQL does.
+- `List` wants a limit; `orm.NoLimit` reads every row. With an empty `Filter` it is
+  every row of the table, while `One`, `UpdateWhere` and `DeleteWhere` are then
+  `ErrNoCondition`.
+- `ListPage` counts from page 1 and runs two queries. For a list that is only
+  scrolled [`Keyset`](#page-by-page) is faster:
+  `orm.List[Patient](ctx, db, p.Order(), 20, f, p.After())`.
+
+A `JOIN`, a `GROUP BY` or a report is written in SQL and read into a struct with
+[`Select`](#reading-rows); there is no builder for those.
+
 ## Placeholders
 
 | You write | Postgres gets | MySQL gets |
@@ -380,14 +449,20 @@ type Total struct {
 }
 
 by := orm.GroupBy(q.Get("by"), "hosp", "ward", "doctor") // ?by=ward,doctor
-totals, err := orm.Select[Total](ctx, db,
-	"SELECT ?, COUNT(*) AS visits FROM visits WHERE ? GROUP BY ? ORDER BY ?",
-	by, where, by, by.Sort(q.Get("sort"), "visits"))
+totals, err := orm.Select[Total](ctx, db, `
+	SELECT @by, COUNT(*) AS visits
+	FROM visits
+	WHERE @where
+	GROUP BY @by
+	ORDER BY @sort`,
+	map[string]any{"by": by, "where": where, "sort": by.Sort(q.Get("sort"), "visits")})
 if errors.Is(err, orm.ErrGroup) || errors.Is(err, orm.ErrSort) {
 	// 400
 }
 ```
 
+- The listed columns are the choices, not what is always read: `?by=ward` runs
+  `SELECT ward, COUNT(*) ... GROUP BY ward`, and `hosp` is not in it.
 - `by.Sort` allows the columns that were picked and the totals you name. A sort
   by one that was not picked is `ErrSort`: it has no one value in a group.
 - The same `by` goes in the `SELECT` and after `GROUP BY`. Without the second it is

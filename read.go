@@ -133,7 +133,7 @@ func (m *model) keyNames() string {
 	return strings.Join(names, ", ")
 }
 
-func (m *model) findSQL(d Dialect) string {
+func (m *model) selectSQL(d Dialect) string {
 	var b strings.Builder
 	b.WriteString("SELECT ")
 	for i, c := range m.cols {
@@ -144,6 +144,12 @@ func (m *model) findSQL(d Dialect) string {
 	}
 	b.WriteString(" FROM ")
 	b.WriteString(m.quoted.in(d))
+	return b.String()
+}
+
+func (m *model) findSQL(d Dialect) string {
+	var b strings.Builder
+	b.WriteString(m.sel.in(d))
 	b.WriteString(" WHERE ")
 	for i, ci := range m.pk {
 		if i > 0 {
