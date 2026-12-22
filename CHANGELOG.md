@@ -7,6 +7,15 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- Every query allocates once less: checking an error for a transaction the
+  server rolled back no longer allocates when there is no error. A query whose
+  `?` values are all single values, not lists, `Filter` or `Sort`, reuses the
+  text it was first sent with instead of building it again: one more
+  allocation less, and a read by primary key now allocates as much as with
+  sqlx.
+
 ## [0.2.1] - 2026-12-22
 
 ### Fixed

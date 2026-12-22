@@ -59,6 +59,9 @@ type parsed struct {
 	quests []int
 	// locks is set for a SELECT that locks the rows it reads.
 	locks bool
+	// text is the query as sent when every value is a single one, built
+	// once: then it does not depend on the values.
+	text atomic.Pointer[string]
 }
 
 type parseKey struct {
@@ -118,7 +121,17 @@ func bindIn(d Dialect, query string, args []any, inTx bool) (string, []any, erro
 		if len(args) != len(p.params) {
 			return "", nil, fmt.Errorf("orm: %d values given for %d placeholders", len(args), len(p.params))
 		}
-		return p.build(d, func(i int, _ string) (any, error) { return args[i], nil })
+		if !singleValues(args) {
+			return p.build(d, func(i int, _ string) (any, error) { return args[i], nil })
+		}
+		if t := p.text.Load(); t != nil {
+			return *t, unwrapArrays(args), nil
+		}
+		q, out, err := p.build(d, func(i int, _ string) (any, error) { return args[i], nil })
+		if err == nil {
+			p.text.Store(&q)
+		}
+		return q, out, err
 	default:
 		values, err := namedValues(args)
 		if err != nil {
@@ -339,21 +352,41 @@ func writeNumber(b *strings.Builder, n int) {
 	b.WriteString(strconv.Itoa(n))
 }
 
-func listItems(v any) ([]any, bool) {
+// singleValues reports whether every value takes one placeholder: none is a
+// list to expand or a Filter or Sort, which write SQL of their own.
+func singleValues(args []any) bool {
+	for _, v := range args {
+		if arr, ok := v.(array); ok {
+			v = arr.v
+			if _, ok := asFragment(v); ok {
+				return false
+			}
+			continue
+		}
+		if _, ok := asFragment(v); ok || isList(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func isList(v any) bool {
 	switch v.(type) {
 	case nil, []byte, array, driver.Valuer:
-		return nil, false
+		return false
 	}
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return false
+	}
+	return !rv.Type().Implements(valuerType) && rv.Type().Elem().Kind() != reflect.Uint8
+}
+
+func listItems(v any) ([]any, bool) {
+	if !isList(v) {
 		return nil, false
 	}
-	if rv.Type().Implements(valuerType) {
-		return nil, false
-	}
-	if rv.Type().Elem().Kind() == reflect.Uint8 {
-		return nil, false
-	}
+	rv := reflect.ValueOf(v)
 	items := make([]any, rv.Len())
 	for i := range items {
 		items[i] = rv.Index(i).Interface()
