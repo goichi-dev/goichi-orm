@@ -1,7 +1,6 @@
 package orm
 
 import (
-	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -138,7 +137,8 @@ func (f *Filter) NotNull(column constSQL) { f.compare(column, " IS NOT NULL") }
 
 // Contains keeps the rows whose column has text in it; % and _ match only
 // themselves (see EscapeLike). Whether a and A are the same is up to the
-// column's collation. No index helps this search but a full-text or trigram one.
+// column's collation. An empty text is an error, as every row has it: leave the
+// condition out. No index helps this search but a full-text or trigram one.
 func (f *Filter) Contains(column constSQL, text string) {
 	f.compare(column, likeOp, "%"+EscapeLike(text)+"%")
 }
@@ -156,6 +156,9 @@ func (f *Filter) compare(column, op constSQL, args ...any) {
 func (c cond) written(d Dialect) (cond, error) {
 	if strings.TrimSpace(c.column) == "" {
 		return c, errors.New("orm: a condition needs its column")
+	}
+	if c.text == likeOp && strings.Trim(c.args[0].(string), "%") == "" {
+		return c, errors.New("orm: a search for no text finds every row; leave the condition out")
 	}
 	list := strings.HasSuffix(string(c.text), "(?)")
 	for _, v := range c.args {
@@ -175,7 +178,7 @@ func (c cond) written(d Dialect) (cond, error) {
 
 func isNull(v any) bool {
 	rv := reflect.ValueOf(v)
-	if !rv.IsValid() || rv.Kind() == reflect.Pointer && rv.IsNil() {
+	if !rv.IsValid() || slices.Contains(nullableKinds, rv.Kind()) && rv.IsNil() {
 		return true
 	}
 	if val, ok := v.(driver.Valuer); ok {
@@ -568,7 +571,7 @@ func checkPosition(pos, kind byte, isFragment bool) error {
 		return nil
 	case kind == filterFragment && pos != posCondition:
 		return errors.New("orm: a Filter goes after WHERE, AND, OR, NOT, ON, HAVING or WHEN")
-	case kind == sortFragment && pos != posOrder && pos != posComma && pos != posSelect && pos != posDistinct:
+	case kind == sortFragment && pos != posOrder && pos != posComma:
 		return errors.New("orm: a Sort goes after ORDER BY, or after a comma in it")
 	case kind == groupFragment && pos != posSelect && pos != posDistinct && pos != posGroup && pos != posOrder:
 		return errors.New("orm: a GroupBy goes in the list of a SELECT, after GROUP BY or after ORDER BY")
@@ -604,18 +607,7 @@ func asFragment(v any) (fragment, bool) {
 }
 
 func checkFilters(query string, args []any, exec bool) error {
-	for _, v := range args {
-		switch a := v.(type) {
-		case sql.NamedArg:
-			v = a.Value
-		case map[string]any:
-			for _, v := range a {
-				if emptyFilter(v) && (exec || changesRows(query)) {
-					return ErrNoCondition
-				}
-			}
-			continue
-		}
+	for v := range argValues(args) {
 		if emptyFilter(v) && (exec || changesRows(query)) {
 			return ErrNoCondition
 		}

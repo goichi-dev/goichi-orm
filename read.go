@@ -119,6 +119,12 @@ func keyFits(f reflect.Type, v any) bool {
 		return isInteger(t.Kind())
 	case f.Kind() == reflect.String:
 		return t.Kind() == reflect.String || isUUID(t)
+	case f == dateType && t.Kind() == reflect.String:
+		_, err := ParseDate(reflect.ValueOf(v).String())
+		return err == nil
+	case f == timeOfDayType && t.Kind() == reflect.String:
+		_, err := ParseTimeOfDay(reflect.ValueOf(v).String())
+		return err == nil
 	}
 	return reflect.PointerTo(f).Implements(scannerType) && (t.Kind() == reflect.String || t.Implements(valuerType))
 }

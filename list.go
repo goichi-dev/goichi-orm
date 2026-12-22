@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"reflect"
 	"slices"
@@ -161,7 +162,7 @@ func tableQuery[T any](db *DB, what string, where []Filter) (string, []any, *mod
 // struct. MySQL would read '12abc' as 12 for an integer column.
 func (m *model) checkFilter(f Filter) error {
 	for _, c := range f.conds {
-		ci, ok := m.byName[c.column]
+		ci, ok := m.byName[strings.ToLower(c.column[strings.LastIndexByte(c.column, '.')+1:])]
 		if !c.typed || !ok {
 			continue
 		}
@@ -189,10 +190,7 @@ func (m *model) checkFilter(f Filter) error {
 
 // checkFilters is checkFilter for the Filters among args.
 func (m *model) checkFilters(args []any) error {
-	for _, v := range args {
-		if na, ok := v.(sql.NamedArg); ok {
-			v = na.Value
-		}
+	for v := range argValues(args) {
 		if f, ok := asFragment(v); ok && f.kind == filterFragment {
 			if err := m.checkFilter(f.filter); err != nil {
 				return err
@@ -200,6 +198,28 @@ func (m *model) checkFilters(args []any) error {
 		}
 	}
 	return nil
+}
+
+// argValues gives the values of args, those with a name included.
+func argValues(args []any) iter.Seq[any] {
+	return func(yield func(any) bool) {
+		for _, v := range args {
+			switch a := v.(type) {
+			case sql.NamedArg:
+				v = a.Value
+			case map[string]any:
+				for _, v := range a {
+					if !yield(v) {
+						return
+					}
+				}
+				continue
+			}
+			if !yield(v) {
+				return
+			}
+		}
+	}
 }
 
 func valueFits(field reflect.Type, v any) bool {

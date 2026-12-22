@@ -255,7 +255,8 @@ func (p *parsed) build(d Dialect, value func(i int, name string) (any, error)) (
 }
 
 // checkGrouped refuses a GroupBy that is selected but not grouped by. MariaDB
-// would answer with the value of any one row.
+// would answer with the value of any one row. It does not see which SELECT the
+// GROUP BY belongs to: one over a grouped subquery needs none.
 func (p *parsed) checkGrouped(g Group, value func(i int, name string) (any, error)) error {
 	if g.order.err != nil {
 		return g.order.err

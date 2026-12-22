@@ -20,11 +20,14 @@ type listRow struct {
 	OK    bool `orm:"ok"`
 	Born  Date
 	Seen  time.Time
+	Hash  []byte
+	Code  string `db:"CODE"`
+	At    *TimeOfDay
 }
 
 func (listRow) TableName() string { return "app.list_rows" }
 
-const listCols = `SELECT "id", "name", "phone", "age", "score", "ok", "born", "seen" FROM "app"."list_rows"`
+const listCols = `SELECT "id", "name", "phone", "age", "score", "ok", "born", "seen", "hash", "CODE", "at" FROM "app"."list_rows"`
 
 func TestListSQL(t *testing.T) {
 	ctx := context.Background()
@@ -89,34 +92,55 @@ func TestListMistakes(t *testing.T) {
 		run  func() error
 		want string
 	}{
-		"limit 0":         {func() error { _, err := List[listRow](ctx, db, order, 0); return err }, "NoLimit"},
-		"no Sort":         {func() error { _, err := List[listRow](ctx, db, Order{}, 1); return err }, "orm.Sort"},
-		"bad sort":        {func() error { _, err := List[listRow](ctx, db, Sort("x", "id"), 1); return err }, "cannot sort"},
-		"page 0":          {func() error { _, _, err := ListPage[listRow](ctx, db, order, 0, 10); return err }, "from 1"},
-		"size 0":          {func() error { _, _, err := ListPage[listRow](ctx, db, order, 1, 0); return err }, "from 1"},
-		"page overflow":   {func() error { _, _, err := ListPage[listRow](ctx, db, order, math.MaxInt, 10); return err }, "from 1"},
-		"page bad sort":   {func() error { _, _, err := ListPage[listRow](ctx, db, Sort("x", "id"), 1, 10); return err }, "cannot sort"},
-		"One of anything": {func() error { _, err := One[listRow](ctx, db); return err }, ErrNoCondition.Error()},
-		"One, empty":      {func() error { _, err := One[listRow](ctx, db, Filter{}); return err }, ErrNoCondition.Error()},
-		"keys of a kind":  {func() error { _, err := FindAll[listRow](ctx, db, []string{"12abc"}); return err }, "convert"},
-		"two part key":    {func() error { _, err := FindAll[pageKey](ctx, db, []int64{1}); return err }, "one column"},
-		"text for int":    {with(func(f *Filter) { f.Eq("id", "12abc") }), "convert"},
-		"text in ints":    {with(func(f *Filter) { f.In("id", []any{1, "2"}) }), "convert"},
-		"int for text":    {with(func(f *Filter) { f.Eq("name", 5) }), "convert"},
-		"text for Null":   {with(func(f *Filter) { f.Gt("age", "x") }), "convert"},
-		"time for Date":   {with(func(f *Filter) { f.Eq("born", time.Now()) }), "convert"},
-		"Date for time":   {with(func(f *Filter) { f.Eq("seen", NewDate(2026, 1, 1)) }), "convert"},
-		"int for bool":    {with(func(f *Filter) { f.Eq("ok", 1) }), "convert"},
-		"search an int":   {with(func(f *Filter) { f.Contains("id", "1") }), "not text"},
-		"nil":             {with(func(f *Filter) { f.Eq("name", nil) }), "NULL"},
-		"nil pointer":     {with(func(f *Filter) { f.NotEq("phone", noText) }), "NULL"},
-		"nil in NotIn":    {with(func(f *Filter) { f.NotIn("phone", []any{"a", nil}) }), "NULL"},
-		"a Null":          {with(func(f *Filter) { f.Eq("other", sql.NullString{}) }), "NULL"},
-		"slice for Eq":    {with(func(f *Filter) { f.Eq("id", []int{1}) }), "one value"},
-		"value for In":    {with(func(f *Filter) { f.In("id", 1) }), "a slice"},
-		"empty In":        {with(func(f *Filter) { f.In("id", []int{}) }), ErrEmptyList.Error()},
-		"no column":       {with(func(f *Filter) { f.Eq(" ", 1) }), "needs its column"},
-		"empty column":    {with(func(f *Filter) { f.Null("") }), "needs its column"},
+		"limit 0":          {func() error { _, err := List[listRow](ctx, db, order, 0); return err }, "NoLimit"},
+		"no Sort":          {func() error { _, err := List[listRow](ctx, db, Order{}, 1); return err }, "orm.Sort"},
+		"bad sort":         {func() error { _, err := List[listRow](ctx, db, Sort("x", "id"), 1); return err }, "cannot sort"},
+		"page 0":           {func() error { _, _, err := ListPage[listRow](ctx, db, order, 0, 10); return err }, "from 1"},
+		"size 0":           {func() error { _, _, err := ListPage[listRow](ctx, db, order, 1, 0); return err }, "from 1"},
+		"page overflow":    {func() error { _, _, err := ListPage[listRow](ctx, db, order, math.MaxInt, 10); return err }, "from 1"},
+		"page bad sort":    {func() error { _, _, err := ListPage[listRow](ctx, db, Sort("x", "id"), 1, 10); return err }, "cannot sort"},
+		"One of anything":  {func() error { _, err := One[listRow](ctx, db); return err }, ErrNoCondition.Error()},
+		"One, empty":       {func() error { _, err := One[listRow](ctx, db, Filter{}); return err }, ErrNoCondition.Error()},
+		"keys of a kind":   {func() error { _, err := FindAll[listRow](ctx, db, []string{"12abc"}); return err }, "convert"},
+		"two part key":     {func() error { _, err := FindAll[pageKey](ctx, db, []int64{1}); return err }, "one column"},
+		"text for int":     {with(func(f *Filter) { f.Eq("id", "12abc") }), "convert"},
+		"text in ints":     {with(func(f *Filter) { f.In("id", []any{1, "2"}) }), "convert"},
+		"int for text":     {with(func(f *Filter) { f.Eq("name", 5) }), "convert"},
+		"text for Null":    {with(func(f *Filter) { f.Gt("age", "x") }), "convert"},
+		"time for Date":    {with(func(f *Filter) { f.Eq("born", time.Now()) }), "convert"},
+		"Date for time":    {with(func(f *Filter) { f.Eq("seen", NewDate(2026, 1, 1)) }), "convert"},
+		"int for bool":     {with(func(f *Filter) { f.Eq("ok", 1) }), "convert"},
+		"search an int":    {with(func(f *Filter) { f.Contains("id", "1") }), "not text"},
+		"nil":              {with(func(f *Filter) { f.Eq("name", nil) }), "NULL"},
+		"nil pointer":      {with(func(f *Filter) { f.NotEq("phone", noText) }), "NULL"},
+		"nil in NotIn":     {with(func(f *Filter) { f.NotIn("phone", []any{"a", nil}) }), "NULL"},
+		"a Null":           {with(func(f *Filter) { f.Eq("other", sql.NullString{}) }), "NULL"},
+		"slice for Eq":     {with(func(f *Filter) { f.Eq("id", []int{1}) }), "one value"},
+		"value for In":     {with(func(f *Filter) { f.In("id", 1) }), "a slice"},
+		"other case":       {with(func(f *Filter) { f.Eq("ID", "12abc") }), "convert"},
+		"upper case":       {with(func(f *Filter) { f.Eq("CODE", 5) }), "convert"},
+		"with the table":   {with(func(f *Filter) { f.Eq("app.list_rows.id", "12abc") }), "convert"},
+		"nil bytes":        {with(func(f *Filter) { f.Eq("hash", []byte(nil)) }), "NULL"},
+		"half a date":      {with(func(f *Filter) { f.Eq("born", "2026-01-01abc") }), "convert"},
+		"half a time":      {with(func(f *Filter) { f.Eq("at", "10:00abc") }), "convert"},
+		"date key":         {func() error { _, err := Find[dayKey](ctx, db, "2026-01-01abc"); return err }, "convert"},
+		"search nothing":   {with(func(f *Filter) { f.Contains("name", "") }), "no text"},
+		"start of nothing": {with(func(f *Filter) { f.StartsWith("name", "") }), "no text"},
+		"DeleteWhere map": {func() error {
+			_, err := DeleteWhere[listRow](ctx, db, "@f", map[string]any{"f": eqFilter("id", "7x")})
+			return err
+		}, "convert"},
+		"UpdateWhere map": {func() error {
+			_, err := UpdateWhere[listRow](ctx, db, map[string]any{"ok": true}, "@f", map[string]any{"f": eqFilter("id", "7x")})
+			return err
+		}, "convert"},
+		"Sort in SELECT": {func() error {
+			_, err := Select[listRow](ctx, db, "SELECT ?, COUNT(*) FROM t GROUP BY id", order)
+			return err
+		}, "ORDER BY"},
+		"empty In":     {with(func(f *Filter) { f.In("id", []int{}) }), ErrEmptyList.Error()},
+		"no column":    {with(func(f *Filter) { f.Eq(" ", 1) }), "needs its column"},
+		"empty column": {with(func(f *Filter) { f.Null("") }), "needs its column"},
 		"UpdateWhere kind": {func() error {
 			_, err := UpdateWhere[listRow](ctx, db, map[string]any{"ok": true}, "?", eqFilter("id", "7x"))
 			return err
@@ -136,6 +160,10 @@ func TestListMistakes(t *testing.T) {
 		"pointer":       with(func(f *Filter) { f.Eq("phone", &phone) }),
 		"int for float": with(func(f *Filter) { f.Gt("score", 1) }),
 		"int for Null":  with(func(f *Filter) { f.Gt("age", 1) }),
+		"date text":     with(func(f *Filter) { f.Eq("born", "2026-01-01") }),
+		"time text":     with(func(f *Filter) { f.Eq("at", "10:00:00") }),
+		"bytes":         with(func(f *Filter) { f.Eq("hash", []byte("x")) }),
+		"search %":      with(func(f *Filter) { f.Contains("name", "%") }),
 		"not a field":   with(func(f *Filter) { f.Eq("deleted", "x") }),
 	} {
 		if err := run(); err == nil || err.Error() != "captured" {
@@ -176,3 +204,9 @@ type pageKey struct {
 }
 
 func (pageKey) TableName() string { return "page_keys" }
+
+type dayKey struct {
+	Day Date `orm:"pk"`
+}
+
+func (dayKey) TableName() string { return "day_keys" }
