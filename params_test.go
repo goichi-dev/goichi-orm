@@ -177,3 +177,36 @@ func FuzzBind(f *testing.F) {
 		}
 	})
 }
+
+func TestBindTextKeptOnlyForSingleValues(t *testing.T) {
+	const q = "SELECT * FROM t WHERE id IN (?) AND x = ?"
+	ids := []int{1, 2, 3}
+	steps := []struct {
+		args    []any
+		want    string
+		wantOut []any
+	}{
+		{[]any{1, 9}, "SELECT * FROM t WHERE id IN ($1) AND x = $2", []any{1, 9}},
+		{[]any{ids, 9}, "SELECT * FROM t WHERE id IN ($1, $2, $3) AND x = $4", []any{1, 2, 3, 9}},
+		{[]any{2, 9}, "SELECT * FROM t WHERE id IN ($1) AND x = $2", []any{2, 9}},
+		{[]any{Array(ids), nil}, "SELECT * FROM t WHERE id IN ($1) AND x = $2", []any{ids, nil}},
+		{[]any{[]string{"a", "b"}, 9}, "SELECT * FROM t WHERE id IN ($1, $2) AND x = $3", []any{"a", "b", 9}},
+		{[]any{[]byte("b"), valuer{}}, "SELECT * FROM t WHERE id IN ($1) AND x = $2", []any{[]byte("b"), valuer{}}},
+	}
+	for round := range 2 {
+		for i, s := range steps {
+			got, out, err := bind(Postgres, q, s.args)
+			if err != nil || got != s.want || !reflect.DeepEqual(out, s.wantOut) {
+				t.Fatalf("round %d step %d: got %q %#v %v, want %q %#v", round, i, got, out, err, s.want, s.wantOut)
+			}
+		}
+	}
+	for range 2 {
+		if _, _, err := bind(Postgres, "SELECT a FROM t ORDER BY ?", []any{"a"}); err == nil {
+			t.Fatal("ORDER BY ? with a plain value was accepted")
+		}
+	}
+	if _, _, err := bind(Postgres, q, []any{Array(Filter{}), 1}); err == nil {
+		t.Fatal("a Filter inside Array was accepted after the text was kept")
+	}
+}

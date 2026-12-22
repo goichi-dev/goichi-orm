@@ -59,8 +59,7 @@ func dbErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	var known *dbError
-	if errors.As(err, &known) {
+	if _, ok := errors.AsType[*dbError](err); ok {
 		return err
 	}
 	if kind := errorKind(err); kind != nil {
@@ -74,9 +73,14 @@ func dbErr(err error) error {
 // its own, so the transaction is marked: nothing more runs in it, and Tx returns
 // the error even when fn does not.
 func (db *DB) failed(err error) error {
+	if err == nil {
+		return nil
+	}
 	err = dbErr(err)
-	var known *dbError
-	if db.ended != nil && db.dialect.kind == kindMySQL && errors.As(err, &known) && known.kind == ErrRetry && endsTx(known.err) {
+	if db.ended == nil || db.dialect.kind != kindMySQL {
+		return err
+	}
+	if known, ok := errors.AsType[*dbError](err); ok && known.kind == ErrRetry && endsTx(known.err) {
 		db.ended.cause.CompareAndSwap(nil, known)
 	}
 	return err
