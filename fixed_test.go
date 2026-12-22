@@ -96,6 +96,45 @@ func TestFixedValuesOfNulls(t *testing.T) {
 	}
 }
 
+type fixedCheck struct {
+	ID   int64 `orm:"pk"`
+	Days int   `orm:"check=days >= 0 AND days IN (1, 2)"`
+	Old  int   `gorm:"check:old_ck,old > 1"`
+	Bare int   `gorm:"check:bare <> 5"`
+}
+
+func (fixedCheck) TableName() string { return "fixed_checks" }
+
+func TestDraftChecks(t *testing.T) {
+	got := draftOf(t, Postgres, fixedCheck{}, problem{fix: fixTable})
+	for _, want := range []string{
+		`CONSTRAINT "fixed_checks_days_check" CHECK (days >= 0 AND days IN (1, 2)),`,
+		`CONSTRAINT "old_ck" CHECK (old > 1),`,
+		`CONSTRAINT "fixed_checks_bare_check" CHECK (bare <> 5),`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in\n%s", want, got)
+		}
+	}
+}
+
+func TestDraftEnumGrows(t *testing.T) {
+	m, err := modelOf(reflect.TypeFor[fixedVisit]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr := &draft{d: Postgres, enums: map[string][]string{`"app"."fixed_visits_kind_enum"`: {"ipd"}}}
+	dr.model(m, []problem{{fix: fixEnum, ref: 4}, {fix: fixEnum, ref: 4}})
+	if want := []string{`ALTER TYPE "app"."fixed_visits_kind_enum" ADD VALUE 'opd' BEFORE 'ipd'`}; !slices.Equal(dr.stmts, want) {
+		t.Errorf("got %q", dr.stmts)
+	}
+	dr = &draft{d: Postgres, enums: map[string][]string{`"app"."fixed_visits_kind_enum"`: {"ipd", "er"}}}
+	dr.model(m, []problem{{fix: fixEnum, ref: 4}})
+	if len(dr.stmts) != 0 || len(dr.todos) != 1 {
+		t.Errorf("got %q %q", dr.stmts, dr.todos)
+	}
+}
+
 func TestReadValues(t *testing.T) {
 	for in, want := range map[string][]string{
 		"a b":        {"a", "b"},

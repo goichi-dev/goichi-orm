@@ -16,6 +16,9 @@ version is bumped for breaking changes.
 - `orm:"references=wards.id,ondelete=setnull"` declares a foreign key, of several
   columns with `references=name:table.column`. `Draft` and `AutoMigrate` add it,
   `Check` reports one that is missing or has another `ON DELETE`.
+- `orm:"check=days >= 0"` and GORM's `check:` put a condition of your own on the
+  table. `Check` now reports a GORM `check:` the table lacks.
+- `Draft` and `AutoMigrate` add the values a Postgres `enum` lacks.
 
 ## [0.3.2] - 2026-12-22
 

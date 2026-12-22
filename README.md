@@ -308,6 +308,7 @@ A field needs no tag when its column is the name in snake_case.
 | `comment=...` | the column's comment, for `Draft` and `AutoMigrate`; `comment='a, b'` when it holds a comma, with a `'` in it written `''`. Written with a new column only: a comment changed later is left to a migration of yours |
 | `oneof=a b c` | the only values the column takes, kept by a [`CHECK`](#columns-with-fixed-values) |
 | `enum=a b c` | the same as a native [`ENUM`](#columns-with-fixed-values) of the database |
+| `check=condition` | a `CHECK` of your own on the table, as in `check=days >= 0`; the condition is SQL and names the column |
 | `references=table.column`, `ondelete=...` | a [foreign key](#foreign-keys) |
 
 - An option that does not exist is an error, so `primary` for `pk` cannot pass
@@ -413,10 +414,14 @@ spaces, one with a space or a comma in quotes (`oneof='in progress' done`), a
   The zero value of a field is refused too unless it is in the list.
 - `Check` reports a column whose list is not the struct's, in any order of the
   values, and `Draft` leaves a TODO for it: a list that changed is a migration
-  of yours. A missing `CHECK` is added, which fails if a row breaks it.
+  of yours. Only an `enum` on Postgres that lacks values is given them
+  (`ALTER TYPE ... ADD VALUE`). A missing `CHECK` is added, which fails if a row breaks it.
 - On MySQL and MariaDB values are compared by the column's collation, so one
   that ignores case also takes `WAITING`. MariaDB and MySQL keep the `CHECK`
   since 10.2 and 8.0.16.
+- `check=` takes any condition. Databases print one in words of their own, so
+  `Check` looks for it by name, `<table>_<column>_check`, and not by what it
+  says. GORM's `check:name,condition` and its `chk_<table>_<column>` are read.
 - A NOT NULL column with a list, added to an existing table, needs a `default=`
   or the zero value in its list.
 

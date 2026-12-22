@@ -18,6 +18,7 @@ const (
 	fixIndex
 	fixCheck
 	fixForeign
+	fixEnum
 )
 
 var nullableKinds = []reflect.Kind{reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map}
