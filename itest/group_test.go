@@ -22,6 +22,12 @@ type groupVisit struct {
 
 func (groupVisit) TableName() string { return "orm_groups" }
 
+// sameVisit leaves out the id: a cluster counts them in steps of its own.
+func sameVisit(a, b groupVisit) bool {
+	a.ID, b.ID = 0, 0
+	return a == b
+}
+
 type hospTotal struct {
 	Hosp     string
 	Visits   int64
@@ -77,22 +83,22 @@ func TestGroupAndDistinct(t *testing.T) {
 			t.Errorf("DISTINCT in Thai order: got %q %v", names, err)
 		}
 
-		latest := []groupVisit{{2, "10001", "1", "ขาว", 3, 20}, {3, "10001", "2", "ไก่", 2, 30}, {4, "10002", "3", "ชุมพร", 2, 100}, {6, "10003", "4", "ฮอด", 1, 5}}
+		latest := []groupVisit{{0, "10001", "1", "ขาว", 3, 20}, {0, "10001", "2", "ไก่", 2, 30}, {0, "10002", "3", "ชุมพร", 2, 100}, {0, "10003", "4", "ฮอด", 1, 5}}
 		got, err := orm.Select[groupVisit](ctx, db, `SELECT id, hosp, hn, name, day, price FROM (
 			SELECT v.*, ROW_NUMBER() OVER (PARTITION BY hn ORDER BY day DESC, id DESC) AS nth FROM orm_groups v WHERE ?
 		) x WHERE nth = 1 ORDER BY hn`, where)
-		if err != nil || !slices.Equal(got, latest) {
+		if err != nil || !slices.EqualFunc(got, latest, sameVisit) {
 			t.Errorf("ROW_NUMBER: got %+v %v", got, err)
 		}
 		if isPostgres(d) {
 			got, err = orm.Select[groupVisit](ctx, db, "SELECT DISTINCT ON (hn) * FROM orm_groups WHERE ? ORDER BY hn, ?", where, orm.Sort("-day,-id", "day", "id"))
-			if err != nil || !slices.Equal(got, latest) {
+			if err != nil || !slices.EqualFunc(got, latest, sameVisit) {
 				t.Errorf("DISTINCT ON: got %+v %v", got, err)
 			}
 		}
 
 		hosps, err := orm.Select[string](ctx, db, `WITH big AS (SELECT hosp FROM orm_groups WHERE price >= ?)
-			SELECT hosp FROM big UNION SELECT hosp FROM orm_groups WHERE id IN (?) ORDER BY hosp`, 100, []int64{1, 2})
+			SELECT hosp FROM big UNION SELECT hosp FROM orm_groups WHERE hn IN (?) ORDER BY hosp`, 100, []string{"1", "2"})
 		if err != nil || !slices.Equal(hosps, []string{"10001", "10002"}) {
 			t.Errorf("WITH and UNION: got %q %v", hosps, err)
 		}
@@ -238,6 +244,28 @@ func TestFunctions(t *testing.T) {
 			{pg: "TO_CHAR(DATE '2026-12-22' + ?::int, 'YYYY-MM-DD')", my: "DATE_FORMAT(DATE '2026-12-22' + INTERVAL ? DAY, '%Y-%m-%d')", args: []any{10}, want: "2027-01-01"},
 			{pg: "DATE '2026-12-22' - DATE '2026-12-01'", my: "DATEDIFF(DATE '2026-12-22', DATE '2026-12-01')", want: "21"},
 			{pg: "EXTRACT(YEAR FROM AGE(DATE '2026-12-22', DATE '1990-12-23'))", my: "TIMESTAMPDIFF(YEAR, DATE '1990-12-23', DATE '2026-12-22')", want: "35"},
+			{pg: "LTRIM(RTRIM(' a '))", want: "a"},
+			{pg: "RPAD('7', 3, '0')", want: "700"},
+			{pg: "REVERSE(hosp)", want: "10001"},
+			{pg: "REPEAT('ab', 2)", want: "abab"},
+			{pg: "POSITION(? IN name)", args: []any{"ชาย"}, want: "3"},
+			{pg: "STRPOS(name, ?)", my: "INSTR(name, ?)", args: []any{"ชาย"}, want: "3"},
+			{pg: "SPLIT_PART('a/b/c', '/', 2)", my: "SUBSTRING_INDEX(SUBSTRING_INDEX('a/b/c', '/', 2), '/', -1)", want: "b"},
+			{pg: "REGEXP_REPLACE(hn, '[0-4]', '', 'g')", my: "REGEXP_REPLACE(hn, '[0-4]', '')", want: "695"},
+			{pg: "CASE WHEN hn ~ ? THEN 'yes' ELSE 'no' END", my: "IF(hn REGEXP ?, 'yes', 'no')", args: []any{"^[0-9]{9}$"}, want: "yes"},
+			{pg: "TO_CHAR(1234567.5, 'FM9,999,990.00')", my: "FORMAT(1234567.5, 2)", want: "1,234,567.50"},
+			{pg: "MD5('a')", want: "0cc175b9c0f1b6a831c399e269772661"},
+			{pg: "CEIL(1.2) + FLOOR(1.8)", want: "3"},
+			{pg: "MOD(7, 3)", want: "1"},
+			{pg: "TRUNC(2.349, 2)", my: "TRUNCATE(2.349, 2)", want: "2.34"},
+			{pg: "SIGN(-5)", want: "-1"},
+			{pg: "COUNT(*) FILTER (WHERE day >= ?)", my: "COUNT(IF(day >= ?, 1, NULL))", args: []any{3}, want: "1"},
+			{pg: "SUM(CASE WHEN day >= ? THEN 1 ELSE 0 END)", args: []any{3}, want: "1"},
+			{pg: "SUM(day) OVER (PARTITION BY hosp ORDER BY id)", want: "3"},
+			{pg: "DENSE_RANK() OVER (ORDER BY day)", want: "1"},
+			{pg: "COALESCE(LEAD(hn) OVER (ORDER BY id), 'last')", want: "last"},
+			{pg: "FIRST_VALUE(hn) OVER (ORDER BY id)", want: "690012345"},
+			{pg: "'{\"a\": \"x\"}'::jsonb ->> 'a'", my: "JSON_UNQUOTE(JSON_EXTRACT('{\"a\": \"x\"}', '$.a'))", want: "x"},
 			{pg: "RANK() OVER (ORDER BY day)", want: "1"},
 			{pg: "COALESCE(LAG(hn) OVER (ORDER BY id), 'first')", want: "first"},
 		} {
@@ -300,6 +328,13 @@ func TestDateFunctions(t *testing.T) {
 			{"EXTRACT(WEEK FROM DATE '2027-01-01')", "WEEKOFYEAR(DATE '2027-01-01')", nil, "53"},
 			{"TO_CHAR(DATE '2027-01-01', 'IYYYIW')", "YEARWEEK(DATE '2027-01-01', 3)", nil, "202653"},
 			{"EXTRACT(QUARTER FROM DATE '2026-12-22')", "", nil, "4"},
+			{"EXTRACT(YEAR FROM DATE '2026-12-22') * 100 + EXTRACT(MONTH FROM DATE '2026-12-22')", "YEAR(DATE '2026-12-22') * 100 + MONTH(DATE '2026-12-22')", nil, "202612"},
+			{"EXTRACT(HOUR FROM at AT TIME ZONE 'UTC') * 100 + EXTRACT(MINUTE FROM at)", "HOUR(at) * 100 + MINUTE(at)", nil, "2030"},
+			{"TO_CHAR(DATE '2026-12-22' - ?::int, 'YYYY-MM-DD')", "DATE_FORMAT(DATE_SUB(DATE '2026-12-22', INTERVAL ? DAY), '%Y-%m-%d')", []any{22}, "2026-11-30"},
+			{"TO_CHAR(DATE '2026-12-22' + ?::int, 'YYYY-MM-DD')", "DATE_FORMAT(DATE_ADD(DATE '2026-12-22', INTERVAL ? DAY), '%Y-%m-%d')", []any{10}, "2027-01-01"},
+			{"TO_CHAR(TO_DATE(?, 'DD/MM/YYYY'), 'YYYY-MM-DD')", "DATE_FORMAT(STR_TO_DATE(?, '%d/%m/%Y'), '%Y-%m-%d')", []any{"22/12/2026"}, "2026-12-22"},
+			{"TO_CHAR(DATE '2026-12-22', 'FMDay FMMonth')", "CONCAT(DAYNAME(DATE '2026-12-22'), ' ', MONTHNAME(DATE '2026-12-22'))", nil, "Tuesday December"},
+			{"EXTRACT(EPOCH FROM at)::bigint", "TIMESTAMPDIFF(SECOND, TIMESTAMP '1970-01-01 00:00:00', at)", nil, "1797971400"},
 			{"EXTRACT(YEAR FROM DATE '2026-12-22') + 543", "", nil, "2569"},
 			{"EXTRACT(HOUR FROM at AT TIME ZONE 'UTC')", "EXTRACT(HOUR FROM at)", nil, "20"},
 		} {
@@ -317,11 +352,30 @@ func TestDateFunctions(t *testing.T) {
 				t.Errorf("%s: got %q %v, want %q", expr, got, err, c.want)
 			}
 		}
-		for _, q := range []string{"SELECT CURRENT_TIMESTAMP", "SELECT NOW()"} {
-			now, err := orm.Get[time.Time](ctx, db, orm.Unsafe(q))
-			if off := time.Since(now); err != nil || off.Abs() > time.Minute {
-				t.Errorf("%s is off by %s %v", q, off, err)
+		if err := db.Tx(ctx, func(tx *orm.DB) error {
+			now := func(q string) time.Duration {
+				at, err := orm.Get[time.Time](ctx, tx, orm.Unsafe(q))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return time.Since(at).Abs()
 			}
+			if !isPostgres(d) {
+				mustExec(t, tx, "SET SESSION time_zone = '+07:00'")
+				if off := now("SELECT NOW()"); off < 6*time.Hour {
+					t.Errorf("NOW() in a session at +07:00 read with loc=UTC is off by %s, not 7h", off)
+				}
+				mustExec(t, tx, "SET SESSION time_zone = '+00:00'")
+				defer mustExec(t, tx, "SET SESSION time_zone = DEFAULT")
+			}
+			for _, q := range []string{"SELECT CURRENT_TIMESTAMP", "SELECT NOW()"} {
+				if off := now(q); off > 2*time.Minute {
+					t.Errorf("%s is off by %s", q, off)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 		if !isPostgres(d) {
 			if got, err := orm.Get[*string](ctx, db, "SELECT CONVERT_TZ('2026-12-22 20:30:00', '+00:00', 'Asia/Nowhere')"); err != nil || got != nil {

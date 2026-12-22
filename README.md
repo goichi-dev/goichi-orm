@@ -352,7 +352,7 @@ type HospList struct {
 	Names orm.JSON[[]string]
 }
 
-// JSON_ARRAYAGG on MySQL and MariaDB, JSON_AGG on Postgres
+// JSON_ARRAYAGG on MySQL and MariaDB 10.5, JSON_AGG on Postgres
 lists, err := orm.Select[HospList](ctx, db,
 	"SELECT hosp, JSON_ARRAYAGG(name) AS names FROM visits WHERE ? GROUP BY hosp", where)
 ```
@@ -379,6 +379,13 @@ Every function of the database works, in the `SELECT`, in a condition of a
 | a part of a text, from `?` | `SUBSTRING(hn, ?::int, ?::int)`; without the types it is an error | `SUBSTRING(hn, ?, ?)` |
 | a value added to a text | `hn \|\| ?` | `CONCAT(hn, ?)` |
 | another value for NULL | `COALESCE(name, ?)` | `COALESCE(name, ?)` or `IFNULL(name, ?)` |
+| where a text is in another | `STRPOS(name, ?)` | `INSTR(name, ?)` |
+| the second part of `a/b/c` | `SPLIT_PART(s, '/', 2)` | `SUBSTRING_INDEX(SUBSTRING_INDEX(s, '/', 2), '/', -1)` |
+| a pattern | `hn ~ ?` | `hn REGEXP ?` |
+| one of two values | `CASE WHEN ... THEN a ELSE b END` | the same, or `IF(..., a, b)` |
+| count on a condition | `COUNT(*) FILTER (WHERE ...)` | `COUNT(IF(..., 1, NULL))` |
+| `1,234,567.50` | `TO_CHAR(n, 'FM9,999,990.00')` | `FORMAT(n, 2)` |
+| a value in JSON | `doc ->> 'a'` | `JSON_UNQUOTE(JSON_EXTRACT(doc, '$.a'))` |
 | length in characters | `CHAR_LENGTH(name)` or `LENGTH(name)` | `CHAR_LENGTH(name)`; `LENGTH` counts bytes, 3 for a Thai letter |
 | `7 / 2` | 3 | 3.5 |
 | month of a date | `TO_CHAR(day, 'YYYY-MM')` | `DATE_FORMAT(day, '%Y-%m')` |
@@ -850,11 +857,13 @@ MySQL and MariaDB:
 | its day | `(...)::date` | `DATE(...)` |
 | first day of the month | `DATE_TRUNC('month', ...)` | `DATE_FORMAT(..., '%Y-%m-01')` |
 | last day of the month | `DATE_TRUNC('month', d) + INTERVAL '1 month - 1 day'` | `LAST_DAY(d)` |
+| a day from `22/12/2026` | `TO_DATE(?, 'DD/MM/YYYY')` | `STR_TO_DATE(?, '%d/%m/%Y')` |
 | minutes later | `at + MAKE_INTERVAL(mins => ?::int)` | `at + INTERVAL ? MINUTE` |
 | minutes between | `EXTRACT(EPOCH FROM b - a) / 60` | `TIMESTAMPDIFF(MINUTE, a, b)` |
 | weekday, Monday 1 | `EXTRACT(ISODOW FROM d)` | `WEEKDAY(d) + 1` |
 | weekday, Sunday 1 | `EXTRACT(DOW FROM d) + 1` | `DAYOFWEEK(d)` |
 | day of the month, of the year | `EXTRACT(DAY FROM d)`, `EXTRACT(DOY FROM d)` | `DAYOFMONTH(d)`, `DAYOFYEAR(d)` |
+| year, month, hour | `EXTRACT(YEAR FROM d)` | the same, or `YEAR(d)` |
 | ISO week | `EXTRACT(WEEK FROM d)` | `WEEKOFYEAR(d)` |
 | ISO week with its year, to group by | `TO_CHAR(d, 'IYYYIW')` | `YEARWEEK(d, 3)` |
 
@@ -862,8 +871,10 @@ MySQL and MariaDB:
   on the day before.
 - `CONVERT_TZ` with a zone the server does not know is NULL, not an error, and a
   server without time zone tables knows no names: write `'+07:00'`.
-- `NOW()` and `CURRENT_TIMESTAMP` are the same on every database, and
-  `CURRENT_DATE` is `CURDATE()` on MySQL and MariaDB.
+- `NOW()`, `CURRENT_TIMESTAMP` and `CURRENT_DATE` exist on every database. **On MySQL
+  and MariaDB `NOW()` is the clock of the session's zone**: on a server set to Bangkok
+  and read with `loc=UTC` it is 7 hours off, without an error. Put the zone in the
+  DSN next to `loc=UTC`, `&time_zone=%27%2B00%3A00%27`, or pass `time.Now()`.
 - 1 January 2027 is in week 53 of 2026: group weeks by the ISO week with its year.
 - A month after 31 January is the last day of February.
 - A year of the Buddhist era is `EXTRACT(YEAR FROM d) + 543`.
