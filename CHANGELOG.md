@@ -18,6 +18,9 @@ version is bumped for breaking changes.
 - `Update` and `Delete` size the SQL they write before writing it instead of
   growing it as they go: an `Update` of two columns allocates 10 times
   instead of 13.
+- A list expanded into `IN (?)` grows the arguments and the SQL once for its
+  length instead of doubling them as it goes: a list of ten allocates three
+  times less.
 
 ## [0.2.1] - 2026-12-22
 
