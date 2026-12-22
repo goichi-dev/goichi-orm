@@ -13,6 +13,12 @@ version is bumped for breaking changes.
   values with a `CHECK`, and `orm:"enum=opd ipd"` with the database's own
   `ENUM`. `Draft` and `AutoMigrate` write them, `Check` reports a list that is
   not the struct's.
+- `orm:"references=wards.id,ondelete=setnull"` declares a foreign key, of several
+  columns with `references=name:table.column`. `Draft` and `AutoMigrate` add it,
+  `Check` reports one that is missing or has another `ON DELETE`.
+- `orm:"check=days >= 0"` and GORM's `check:` put a condition of your own on the
+  table. `Check` now reports a GORM `check:` the table lacks.
+- `Draft` and `AutoMigrate` add the values a Postgres `enum` lacks.
 - `orm.Keyset` reads a sorted list page by page after the last row and not by
   `OFFSET`, with `Thai`, descending columns and NULL. A cursor it did not make for
   that order is `orm.ErrCursor`.

@@ -116,6 +116,7 @@ type model struct {
 	groups    map[string]int
 	indexes   []uniqueKey
 	igroups   map[string]int
+	foreign   []foreignKey
 	writes    []int
 	quoted    ident
 	head      ident
@@ -198,6 +199,9 @@ func buildModel(t reflect.Type) *model {
 	m.uniques = append([]uniqueKey{pkKey}, m.uniques...)
 	if err := m.declaredIndexes(t); err != nil {
 		m.err = err
+		return m
+	}
+	if m.err = m.addForeign(); m.err != nil {
 		return m
 	}
 	for i, c := range m.cols {

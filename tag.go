@@ -38,6 +38,10 @@ type fieldTag struct {
 	comment  string
 	oneOf    []string
 	enum     []string
+	refs     []refTag
+	onDelete string
+	check    string
+	chkName  string
 	uniques  []uniqueTag
 	indexes  []indexTag
 
@@ -155,6 +159,30 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 			t.enum = values
 		}
 		return true, err
+	case "references":
+		if !hasValue {
+			return false, nil
+		}
+		ref, err := readReference(v)
+		t.refs = append(t.refs, ref)
+		return true, err
+	case "check":
+		if !hasValue {
+			return false, nil
+		}
+		if v == "" {
+			return true, errors.New("tag option check needs a condition, as in check=days >= 0")
+		}
+		t.check = v
+		return true, nil
+	case "ondelete":
+		if !hasValue {
+			return false, nil
+		}
+		if t.onDelete = onDeletes[strings.ToLower(v)]; t.onDelete == "" {
+			return true, fmt.Errorf("tag option ondelete=%s is not cascade, setnull or restrict", v)
+		}
+		return true, nil
 	case "pk", "readonly", "omitzero", "notnull", "version", "json":
 		if hasValue {
 			return true, fmt.Errorf("tag option %s takes no value", k)
@@ -317,6 +345,14 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 		case "comment":
 			if t.comment == "" {
 				t.comment = v
+			}
+		case "check":
+			if t.check == "" {
+				name, cond, named := strings.Cut(v, ",")
+				if named && isIdentifier(strings.TrimSpace(name)) {
+					t.chkName, v = strings.TrimSpace(name), strings.TrimSpace(cond)
+				}
+				t.check = v
 			}
 		case "unique":
 			t.uniques = append(t.uniques, uniqueTag{})

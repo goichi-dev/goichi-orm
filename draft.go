@@ -49,6 +49,7 @@ type draft struct {
 	taken     map[string]bool
 	collation string
 	enums     map[string][]string
+	last      []string
 }
 
 type colSpec struct {
@@ -200,6 +201,7 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
+	dr.stmts = append(dr.stmts, dr.last...)
 	return dr, nil
 }
 
@@ -243,6 +245,14 @@ func (dr *draft) model(m *model, problems []problem) {
 			dr.createIndex(m, p.ref)
 		case fixCheck:
 			dr.addCheck(m, p.ref)
+		case fixEnum:
+			add, todo := dr.enumType(m, p.ref)
+			if todo != "" {
+				dr.todo(m, "%s", todo)
+			}
+			dr.stmts = append(dr.stmts, add...)
+		case fixForeign:
+			dr.addForeign(m, p.ref)
 		default:
 			dr.todo(m, "%s", p.text)
 		}
@@ -259,12 +269,11 @@ func (dr *draft) createTable(m *model) {
 	for ci := range m.cols {
 		spec := dr.column(m, ci)
 		if spec.todo == "" {
-			var create string
-			if create, spec.todo = dr.enumType(m, ci); create != "" {
-				types = append(types, create)
-			}
+			var create []string
+			create, spec.todo = dr.enumType(m, ci)
+			types = append(types, create...)
 		}
-		if m.cols[ci].tag.oneOf != nil {
+		if m.cols[ci].tag.oneOf != nil || m.cols[ci].tag.check != "" {
 			checks = append(checks, "  "+dr.checkSQL(m, ci)+",\n")
 		}
 		if spec.todo != "" {
@@ -313,6 +322,9 @@ func (dr *draft) createTable(m *model) {
 			continue
 		}
 		dr.createIndex(m, xi)
+	}
+	for ki := range m.foreign {
+		dr.addForeign(m, ki)
 	}
 }
 
@@ -363,7 +375,7 @@ func (dr *draft) keyTooLong(m *model, parts []keyPart) string {
 
 func (dr *draft) addColumn(m *model, ci int) {
 	spec := dr.column(m, ci)
-	create := ""
+	var create []string
 	if spec.todo == "" {
 		create, spec.todo = dr.enumType(m, ci)
 	}
@@ -371,9 +383,7 @@ func (dr *draft) addColumn(m *model, ci int) {
 		dr.todo(m, "%s", spec.todo)
 		return
 	}
-	if create != "" {
-		dr.stmts = append(dr.stmts, create)
-	}
+	dr.stmts = append(dr.stmts, create...)
 	if !spec.nullable && spec.def == "" {
 		if ci == m.version {
 			spec.def = "1"
