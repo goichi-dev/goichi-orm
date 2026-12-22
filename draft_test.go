@@ -164,11 +164,11 @@ func TestDraftMySQLCharsetAndKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dr := &draft{d: MySQL, collation: "utf8mb4_0900_as_cs"}
+	dr := &draft{d: MySQL, collation: "utf8mb4_0900_bin"}
 	dr.model(m, []problem{table})
 	my := dr.String()
 	for _, s := range []string{
-		"PRIMARY KEY (`id`)\n) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs;",
+		"PRIMARY KEY (`id`)\n) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;",
 		"CREATE FULLTEXT INDEX `charset_notes_body_idx` ON `charset_notes` (`body`) WITH PARSER ngram",
 		"CREATE FULLTEXT INDEX `charset_notes_tags_idx` ON `charset_notes` (`tags`) WITH PARSER ngram",
 		"-- TODO charset_notes: index charset_notes_wide_idx takes up to 4080 bytes in utf8mb4 (4 a character), past InnoDB's 3072",

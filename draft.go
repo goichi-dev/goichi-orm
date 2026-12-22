@@ -33,9 +33,11 @@ var (
 		reflect.Uint64: "BIGINT UNSIGNED", reflect.Float32: "FLOAT", reflect.Float64: "DOUBLE",
 	}
 	// strictCollations are the utf8mb4 collations, best first, that tell apart
-	// what a Go string tells apart in practice: letters in another case, and
-	// accents and Thai tone marks, which the servers' default collations ignore.
-	strictCollations = []string{"utf8mb4_0900_as_cs", "utf8mb4_uca1400_as_cs", "utf8mb4_bin"}
+	// what a Go string tells apart. Even the accent- and case-sensitive ones
+	// take "1" and "๑", or a zero width space and none, for one value. The
+	// first is MariaDB's, the second MySQL's; utf8mb4_bin, for a MySQL before
+	// 8.0.17, ignores spaces at the end. MariaDB 11.8 lists MySQL's names too.
+	strictCollations = []string{"utf8mb4_nopad_bin", "utf8mb4_0900_bin", "utf8mb4_bin"}
 )
 
 type draft struct {
@@ -300,7 +302,7 @@ func strictCollation(ctx context.Context, db *DB) (string, error) {
 			return c, nil
 		}
 	}
-	return "", errors.New("the server has no utf8mb4 collation that tells case and accents apart")
+	return "", errors.New("the server has no utf8mb4 collation that compares text exactly")
 }
 
 // keyTooLong says why MySQL would refuse a btree key over parts: a TEXT,
