@@ -10,71 +10,55 @@ import (
 
 func TestZZProbe(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
-		if d != orm.MariaDB {
+		if isPostgres(d) {
 			t.Skip()
 		}
 		ctx := context.Background()
 		db := orm.New(sqlDB, d)
 		dropAll(t, db, "orm_zz")
-		words := []string{"เชียงราย", "ไก่", "ไก้", "a", "A", "b", "", "é", "e", "a b", "1", "๑"}
+		words := []string{"เชียงราย", "ไก่", "ไก้", "ไก่ข", "ไก้ก", "ไกข", "a", "A", "b", "", "é", "e", "éa", "eb", "Ab", "aa", "ab", "AB", "a b", "ab ", "1", "๑", "11", "๑๑", "เก่า", "เก้า", "เกา", "แก", "แก่", "ก็", "กฺ", "บ้าน", "บาน", "บ่าน", "日", "😀", "ก่า", "ก้า", "กำ", "กํา"}
+		mustExec(t, db, "CREATE TABLE orm_zz (id INT PRIMARY KEY, name VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL)")
+		for i := range 120 {
+			mustExec(t, db, "INSERT INTO orm_zz VALUES (?, ?)", i, words[i*7%40])
+		}
+		exprs := []string{"CONVERT(name USING tis620) COLLATE tis620_thai_ci"}
+		if d == orm.MariaDB {
+			exprs = nil
+			for _, c := range []string{"as_cs", "as_ci", "ai_ci"} {
+				e := "CONVERT(name USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_" + c
+				exprs = append(exprs, e, "WEIGHT_STRING("+e+")")
+			}
+		}
 		type row struct {
 			ID   int64
 			Name string
 		}
-		for _, coll := range []string{"utf8mb4_bin", "utf8mb4_nopad_bin"} {
-			mustExec(t, db, "DROP TABLE IF EXISTS orm_zz")
-			mustExec(t, db, "CREATE TABLE orm_zz (id INT PRIMARY KEY, name VARCHAR(50) CHARACTER SET utf8mb4 COLLATE "+coll+" NOT NULL)")
-			for i := range 36 {
-				mustExec(t, db, "INSERT INTO orm_zz VALUES (?, ?)", i, words[i*7%12])
-			}
-			in := func(x string) string { return "CONVERT(" + x + " USING utf8mb4) COLLATE utf8mb4_uca1400_nopad_as_cs" }
-			w := func(x string) string { return "WEIGHT_STRING(" + in(x) + ")" }
-			by := " ORDER BY " + in("name") + ", name, id"
-			order, err := orm.Select[row](ctx, db, orm.Unsafe("SELECT id, name FROM orm_zz"+by))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for vi, f := range []struct {
-				sql string
-				n   int
-			}{
-				{in("name") + " >= " + in("?") + " AND (" + in("name") + " > " + in("?") + " OR (" + in("name") + " = " + in("?") + " AND (name > ? OR (name = ? AND id > ?))))", 5},
-				{in("name") + " > " + in("?") + " OR (" + in("name") + " = " + in("?") + " AND (name > ? OR (name = ? AND id > ?)))", 4},
-				{w("name") + " >= " + w("?") + " AND (" + w("name") + " > " + w("?") + " OR (" + w("name") + " = " + w("?") + " AND (name > ? OR (name = ? AND id > ?))))", 5},
-				{w("name") + " > " + w("?") + " OR (" + w("name") + " = " + w("?") + " AND (name > ? OR (name = ? AND id > ?)))", 4},
-				{in("name") + " > " + in("?") + " OR (" + in("name") + " = " + in("?") + " AND name > ?) OR (" + in("name") + " = " + in("?") + " AND name = ? AND id > ?)", 5},
-				{in("name") + " > " + in("?") + " OR (" + in("name") + " = " + in("?") + " AND (name > ? OR (BINARY name = ? AND id > ?)))", 4},
-				{in("name") + " > " + in("?") + " OR (" + in("name") + " <=> " + in("?") + " AND (name > ? OR (name <=> ? AND id > ?)))", 4},
-			} {
-				for _, limit := range []string{"", " LIMIT 7"} {
-					bad := 0
-					for i, r := range order {
-						args := []any{}
-						for range f.n {
-							args = append(args, r.Name)
-						}
-						args = append(args, r.ID)
-						got, err := orm.Select[row](ctx, db, orm.Unsafe("SELECT id, name FROM orm_zz WHERE "+f.sql+by+limit), args...)
-						if err != nil {
-							t.Fatal(err)
-						}
-						want := order[i+1:]
-						if limit != "" {
-							want = want[:min(7, len(want))]
-						}
-						same := len(got) == len(want)
-						for j := 0; same && j < len(got); j++ {
-							same = got[j] == want[j]
-						}
-						if !same {
+		for _, e := range exprs {
+			for _, dir := range []string{"", " DESC"} {
+				by := " ORDER BY " + e + dir + ", name" + dir + ", id" + dir
+				full, err := orm.Select[row](ctx, db, orm.Unsafe("SELECT id, name FROM orm_zz"+by))
+				if err != nil {
+					t.Fatal(err)
+				}
+				bad := 0
+				for n := 1; n < 120; n += 3 {
+					got, err := orm.Select[row](ctx, db, orm.Unsafe("SELECT id, name FROM orm_zz"+by+" LIMIT ?"), n)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for i := range got {
+						if got[i] != full[i] {
 							if bad++; bad < 3 {
-								t.Logf("%s form %d%s after %v want %v got %v", coll, vi, limit, r, want, got)
+								t.Logf("%s limit %d row %d full %q got %q", e, n, i, full[i].Name, got[i].Name)
 							}
+							break
 						}
 					}
-					t.Logf("%s form %d%s: %d of %d wrong", coll, vi, limit, bad, len(order))
 				}
+				t.Logf("%s%s: %d of 40 limits wrong", e, dir, bad)
 			}
+			names, err := orm.Select[string](ctx, db, orm.Unsafe("SELECT name FROM orm_zz GROUP BY name ORDER BY "+e+", name"))
+			t.Logf("order %q %v", names, err)
 		}
 	})
 }
