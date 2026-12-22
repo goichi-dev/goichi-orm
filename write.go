@@ -201,6 +201,7 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 	}
 	d := db.dialect
 	var b strings.Builder
+	b.Grow(m.sqlSize(d, len(set)+len(m.pk)))
 	values := make([]any, 0, len(set)+len(m.pk))
 	b.WriteString("UPDATE ")
 	b.WriteString(m.quoted.in(d))
@@ -413,6 +414,7 @@ func Delete[T any](ctx context.Context, db *DB, v *T) (int64, error) {
 		return 0, err
 	}
 	var b strings.Builder
+	b.Grow(m.sqlSize(db.dialect, len(m.pk)))
 	values := make([]any, 0, len(m.pk))
 	b.WriteString("DELETE FROM ")
 	b.WriteString(m.quoted.in(db.dialect))
@@ -610,6 +612,17 @@ func writeRow(d Dialect, b *strings.Builder, m *model, rv reflect.Value, values 
 		writePlaceholder(d, b, len(*values))
 	}
 	b.WriteByte(')')
+}
+
+// sqlSize is room for an UPDATE or DELETE of n columns written as
+// "col = $n": the table, each column at the widest name with its placeholder
+// and separator, the version and the keywords.
+func (m *model) sqlSize(d Dialect, n int) int {
+	size := len(m.quoted.in(d)) + 32 + n*(m.widest+12)
+	if m.version >= 0 {
+		size += 3*m.widest + 24
+	}
+	return size
 }
 
 func (m *model) whereKey(d Dialect, b *strings.Builder, rv reflect.Value, values *[]any) {
