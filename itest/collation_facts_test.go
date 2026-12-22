@@ -3,6 +3,8 @@ package itest
 import (
 	"context"
 	"database/sql"
+	"slices"
+	"strings"
 	"testing"
 
 	orm "github.com/goichi-dev/goichi-orm"
@@ -12,47 +14,62 @@ func TestCollationFacts(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
 		ctx := context.Background()
 		db := orm.New(sqlDB, d)
-		pairs := []struct{ what, a, b string }{
-			{"trailing space", "ก", "ก "},
-			{"zero width space", "กข", "ก\u200bข"},
-			{"composed/decomposed", "\u00e9", "e\u0301"},
-			{"sara am/nikhahit+aa", "\u0e33", "\u0e4d\u0e32"},
-			{"control char", "ab", "a\u0001b"},
-			{"thai digit", "1", "\u0e51"},
-			{"full width", "A", "\uff21"},
-			{"tab", "a", "a\t"},
+		want := []string{"กะ", "กา", "กำ", "กิ", "เก", "แก", "โก", "ไก่", "ไก้", "ขา", "เขา"}
+		pairs := [][2]string{{"1", "๑"}, {"กข", "ก\u200bข"}, {"é", "e\u0301"}, {"ก", "ก "}, {"a", "A"}, {"ไก่", "ไก้"}, {"e", "é"}}
+		names := []string{"digit", "zwsp", "nfd", "space", "case", "tone", "accent"}
+		ver, _ := orm.Get[string](ctx, db, "SELECT VERSION()")
+		t.Logf("FACT %s version %s", d, ver)
+		mustExec(t, db, "DROP TABLE IF EXISTS orm_facts")
+		mustExec(t, db, "CREATE TABLE orm_facts (v VARCHAR(50) NOT NULL)")
+		if d != orm.Postgres {
+			mustExec(t, db, "ALTER TABLE orm_facts CONVERT TO CHARACTER SET utf8mb4")
 		}
+		for i := range want {
+			mustExec(t, db, "INSERT INTO orm_facts (v) VALUES (?)", want[len(want)-1-i])
+		}
+		q := "SELECT COLLATION_NAME FROM information_schema.COLLATIONS WHERE COLLATION_NAME LIKE 'utf8mb4%' OR COLLATION_NAME LIKE 'uca1400%' ORDER BY 1"
 		if d == orm.Postgres {
-			for _, p := range pairs {
-				eq, err := orm.Get[bool](ctx, db, "SELECT CAST(? AS text) = CAST(? AS text)", p.a, p.b)
-				t.Logf("postgres: %s equal=%v %v", p.what, eq, err)
-			}
-			return
+			q = `SELECT collname::text FROM pg_collation WHERE collname IN ('C', 'POSIX', 'und-x-icu', 'th-x-icu', 'th-TH-x-icu', 'en-x-icu', 'unicode', 'en_US.utf8', 'default') ORDER BY 1`
 		}
-		for _, coll := range []string{"utf8mb4_0900_as_cs", "utf8mb4_0900_bin", "utf8mb4_uca1400_as_cs", "utf8mb4_uca1400_nopad_as_cs", "utf8mb4_bin", "utf8mb4_nopad_bin"} {
-			if _, err := db.Exec(ctx, orm.Unsafe("CREATE TABLE orm_facts (v VARCHAR(50) NOT NULL, UNIQUE KEY orm_facts_v_idx (v)) CHARACTER SET utf8mb4 COLLATE "+coll)); err != nil {
-				t.Logf("%s: not on this server", coll)
+		colls, err := orm.Select[string](ctx, db, orm.Unsafe(q))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var good, bad []string
+		for _, c := range colls {
+			ref, lit := c, "_utf8mb4"
+			if strings.HasPrefix(c, "uca1400") {
+				ref = "utf8mb4_" + c
+			}
+			if d == orm.Postgres {
+				ref, lit = `"`+c+`"`, ""
+			}
+			got, err := orm.Select[string](ctx, db, orm.Unsafe("SELECT v FROM orm_facts ORDER BY v COLLATE "+ref))
+			if err != nil {
+				t.Logf("FACT %s %s error", d, c)
 				continue
 			}
-			for _, p := range pairs {
-				if _, err := db.Exec(ctx, "DELETE FROM orm_facts"); err != nil {
-					t.Fatal(err)
+			if !slices.Equal(got, want) {
+				bad = append(bad, c)
+				if c == "C" || c == "default" || strings.Contains(c, "0900_a") || strings.HasSuffix(c, "_bin") {
+					t.Logf("FACT %s WRONG %s %v", d, c, got)
 				}
-				_, e1 := db.Exec(ctx, "INSERT INTO orm_facts (v) VALUES (?)", p.a)
-				_, e2 := db.Exec(ctx, "INSERT INTO orm_facts (v) VALUES (?)", p.b)
-				t.Logf("%s: %s collide=%v (%v)", coll, p.what, e2 != nil, e1)
+				continue
 			}
-			if _, err := db.Exec(ctx, "DELETE FROM orm_facts"); err != nil {
-				t.Fatal(err)
-			}
-			for _, v := range []string{"เก", "ข", "กา", "b", "A", "a", "B"} {
-				if _, err := db.Exec(ctx, "INSERT INTO orm_facts (v) VALUES (?)", v); err != nil {
-					t.Fatal(err)
+			var same []string
+			for i, p := range pairs {
+				eq, err := orm.Get[bool](ctx, db, orm.Unsafe("SELECT "+lit+"'"+p[0]+"' COLLATE "+ref+" = "+lit+"'"+p[1]+"'"))
+				if err != nil {
+					t.Logf("FACT %s %s %v", d, c, err)
+				}
+				if eq {
+					same = append(same, names[i])
 				}
 			}
-			got, err := orm.Select[string](ctx, db, "SELECT v FROM orm_facts ORDER BY v")
-			t.Logf("%s: order %v %v", coll, got, err)
-			mustExec(t, db, "DROP TABLE orm_facts")
+			good = append(good, c+"[one value: "+strings.Join(same, " ")+"]")
 		}
+		t.Logf("FACT %s THAI ORDER OK %d: %s", d, len(good), strings.Join(good, "; "))
+		t.Logf("FACT %s THAI ORDER WRONG %d: %s", d, len(bad), strings.Join(bad, " "))
+		mustExec(t, db, "DROP TABLE orm_facts")
 	})
 }
