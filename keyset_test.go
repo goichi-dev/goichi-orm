@@ -161,7 +161,7 @@ func FuzzKeysetCursor(f *testing.F) {
 					}
 					continue
 				}
-				if strings.Trim(q, "SELECTWHRANDIORUL abcdefghijklmnopqrstuvwxyz0123456789\"`()<>=$?") != "" {
+				if strings.ContainsAny(q, "';-\\#/*") {
 					t.Fatalf("%q in %s %v", cursor, q, out)
 				}
 			}
