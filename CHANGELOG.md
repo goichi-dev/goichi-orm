@@ -7,6 +7,12 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `orm:"comment=..."` and GORM's `comment:` give a column its comment when
+  `Draft` or `AutoMigrate` creates it. Comments of existing columns are neither
+  compared nor changed.
+
 ## [0.3.1] - 2026-12-22
 
 ### Added

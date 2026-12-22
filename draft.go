@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -68,7 +70,9 @@ type colSpec struct {
 // Column types come from the Go types (*T and sql.Null types are NULL-able,
 // everything else NOT NULL), or from the tag options type, size, notnull and
 // default, as in `orm:"price,type=numeric(10,2),default=0"`, or GORM's. A column added to an existing table gets a DEFAULT of its zero
-// value when it is NOT NULL, so rows already there can take it.
+// value when it is NOT NULL, so rows already there can take it. A comment is
+// written with a new column; the comment of an existing one is left alone, and
+// neither Draft nor Check reports that it differs.
 func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 	dr, err := buildDraft(ctx, db, models)
 	if err != nil {
@@ -272,6 +276,9 @@ func (dr *draft) createTable(m *model) {
 		return
 	}
 	dr.stmts = append(dr.stmts, b.String())
+	for ci := range m.cols {
+		dr.comment(m, ci)
+	}
 	for ui, u := range m.uniques {
 		if u.pk {
 			continue
@@ -353,6 +360,7 @@ func (dr *draft) addColumn(m *model, ci int) {
 		}
 	}
 	dr.stmts = append(dr.stmts, "ALTER TABLE "+m.quoted.in(dr.d)+" ADD COLUMN "+dr.columnSQL(m, ci, spec))
+	dr.comment(m, ci)
 }
 
 func (dr *draft) createUnique(m *model, ui int) {
@@ -492,6 +500,41 @@ func (m *model) takenIndexNames(ctx context.Context, db *DB, problems []problem)
 }
 
 func (dr *draft) columnSQL(m *model, ci int, spec colSpec) string {
+	s := dr.columnType(m, ci, spec)
+	if c := m.cols[ci].tag.comment; c != "" && dr.d.kind == kindMySQL {
+		s += " COMMENT " + quoteText(c)
+	}
+	return s
+}
+
+// comment writes the comment of a new column on Postgres, where it is a
+// statement of its own.
+func (dr *draft) comment(m *model, ci int) {
+	c := m.cols[ci]
+	if c.tag.comment == "" || dr.d.kind != kindPostgres {
+		return
+	}
+	dr.stmts = append(dr.stmts, "COMMENT ON COLUMN "+m.quoted.in(dr.d)+"."+c.quoted.in(dr.d)+" IS "+quoteText(c.tag.comment))
+}
+
+// quoteText writes a comment badComment passed as an SQL string.
+func quoteText(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// badComment says why s cannot be a column comment. A backslash is an escape
+// or not depending on the sql_mode of whoever runs the draft.
+func (dr *draft) badComment(s string) string {
+	switch {
+	case !utf8.ValidString(s):
+		return "is not UTF-8"
+	case strings.ContainsRune(s, '\\') || strings.ContainsFunc(s, unicode.IsControl):
+		return "holds a backslash or a control character"
+	case dr.d.kind == kindMySQL && utf8.RuneCountInString(s) > 1024:
+		return "is longer than the 1024 characters " + dr.d.String() + " takes"
+	}
+	return ""
+}
+
+func (dr *draft) columnType(m *model, ci int, spec colSpec) string {
 	s := m.cols[ci].quoted.in(dr.d) + " " + spec.typ
 	switch {
 	case ci == m.autoPK && dr.d.kind == kindPostgres:
@@ -529,6 +572,10 @@ func (dr *draft) column(m *model, ci int) colSpec {
 			spec.todo = fmt.Sprintf("column %s: type or default %q holds ; or a comment", c.name, s)
 			return spec
 		}
+	}
+	if why := dr.badComment(c.tag.comment); why != "" {
+		spec.todo = fmt.Sprintf("column %s: its comment %s", c.name, why)
+		return spec
 	}
 	t := f.Type
 	if t.Kind() == reflect.Pointer {
