@@ -319,6 +319,9 @@ func (dr *draft) createUnique(m *model, ui int) {
 		default:
 			parts[i] = p.fn + "(" + col + ")"
 		}
+		if p.desc {
+			parts[i] += " DESC"
+		}
 	}
 	s := "CREATE UNIQUE INDEX " + quoteIdent(dr.d, u.name) + " ON " + m.quoted.in(dr.d) + " (" + strings.Join(parts, ", ") + ")"
 	if u.where != "" {
@@ -329,8 +332,16 @@ func (dr *draft) createUnique(m *model, ui int) {
 
 func (dr *draft) createIndex(m *model, xi int) {
 	ix := m.indexes[xi]
-	if ix.method != "" && dr.d.kind == kindMySQL {
-		dr.todo(m, "index %s is of type %s, which this package writes on Postgres only; write it by hand", ix.name, ix.method)
+	method, ok := methodIn(dr.d, ix.methods)
+	if !ok {
+		hint := fmt.Sprintf("list a type it has after it, as in index=%s:%s:btree, or write it by hand", ix.name, strings.Join(ix.methods, ":"))
+		switch {
+		case dr.d.kind == kindMySQL && slices.Contains(ix.methods, "hash"):
+			hint = "InnoDB makes a hash index a btree (a MEMORY or NDB table has hash; write it by hand); " + hint
+		case dr.d.kind == kindPostgres && slices.Contains(ix.methods, "fulltext"):
+			hint = "Postgres searches text with a gin index on to_tsvector(...), written by hand, and spatial data with gist"
+		}
+		dr.todo(m, "index %s is of type %s, which %s does not have; %s", ix.name, strings.Join(ix.methods, " or "), dr.d, hint)
 		return
 	}
 	if dr.taken[ix.name] {
@@ -340,10 +351,17 @@ func (dr *draft) createIndex(m *model, xi int) {
 	parts := make([]string, len(ix.parts))
 	for i, p := range ix.parts {
 		parts[i] = m.cols[p.col].quoted.in(dr.d)
+		if p.desc {
+			parts[i] += " DESC"
+		}
 	}
-	s := "CREATE INDEX " + quoteIdent(dr.d, ix.name) + " ON " + m.quoted.in(dr.d)
-	if ix.method != "" {
-		s += " USING " + ix.method
+	s := "CREATE INDEX "
+	if dr.d.kind == kindMySQL && (method == "fulltext" || method == "spatial") {
+		s = "CREATE " + strings.ToUpper(method) + " INDEX "
+	}
+	s += quoteIdent(dr.d, ix.name) + " ON " + m.quoted.in(dr.d)
+	if dr.d.kind == kindPostgres && method != "" {
+		s += " USING " + method
 	}
 	dr.stmts = append(dr.stmts, s+" ("+strings.Join(parts, ", ")+")")
 }

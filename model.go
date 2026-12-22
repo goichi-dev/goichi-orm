@@ -31,8 +31,9 @@ type Index struct {
 
 // Part is one key part of an Index: a column, or LOWER / UPPER of one.
 type Part struct {
-	col string
-	fn  string
+	col  string
+	fn   string
+	desc bool
 }
 
 // Col is a plain column of an Index.
@@ -43,6 +44,12 @@ func Lower(name string) Part { return Part{col: name, fn: "lower"} }
 
 // Upper is UPPER(column) in an Index.
 func Upper(name string) Part { return Part{col: name, fn: "upper"} }
+
+// Desc sorts the part in descending order in the index.
+func (p Part) Desc() Part {
+	p.desc = true
+	return p
+}
 
 // UniqueIndex declares a unique index named name over parts.
 func UniqueIndex(name string, parts ...Part) Index {
@@ -57,18 +64,20 @@ func (ix Index) Where(predicate constSQL) Index {
 }
 
 type uniqueKey struct {
-	name   string
-	parts  []keyPart
-	where  string
-	method string
-	pk     bool
-	opaque bool
+	name    string
+	parts   []keyPart
+	where   string
+	methods []string
+	pk      bool
+	opaque  bool
 }
 
 type keyPart struct {
 	col  int
 	fn   string
 	prio int
+	pos  int
+	desc bool
 }
 
 // Model is the usual start of a table, to embed in a struct: a key the
@@ -271,7 +280,7 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 		name := tag.name
 		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero, tag: tag}
 		for _, u := range tag.uniques {
-			m.addUnique(u.group, len(m.cols), u.opaque, u.priority)
+			m.addUnique(u, len(m.cols))
 		}
 		for _, ix := range tag.indexes {
 			if err := m.addIndex(ix, len(m.cols)); err != nil {
@@ -304,8 +313,9 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 	}
 }
 
-func (m *model) addUnique(group string, ci int, opaque bool, prio int) {
-	part := keyPart{col: ci, prio: prio}
+func (m *model) addUnique(u uniqueTag, ci int) {
+	group, opaque := u.group, u.opaque
+	part := keyPart{col: ci, prio: u.priority, pos: u.pos, desc: u.desc}
 	if group == "" {
 		for _, u := range m.uniques {
 			if !opaque && !u.opaque && u.name == "" && len(u.parts) == 1 && u.parts[0].col == ci {
@@ -326,33 +336,94 @@ func (m *model) addUnique(group string, ci int, opaque bool, prio int) {
 }
 
 func (m *model) addIndex(ix indexTag, ci int) error {
-	part := keyPart{col: ci, prio: ix.priority}
+	part := keyPart{col: ci, prio: ix.priority, pos: ix.pos, desc: ix.desc}
 	if ix.group == "" {
 		for _, u := range m.indexes {
-			if !ix.opaque && !u.opaque && u.name == "" && u.method == ix.method && len(u.parts) == 1 && u.parts[0].col == ci {
+			if !ix.opaque && !u.opaque && u.name == "" && slices.Equal(u.methods, ix.methods) && len(u.parts) == 1 && u.parts[0].col == ci {
 				return nil
 			}
 		}
-		m.indexes = append(m.indexes, uniqueKey{parts: []keyPart{part}, method: ix.method, opaque: ix.opaque})
+		m.indexes = append(m.indexes, uniqueKey{parts: []keyPart{part}, methods: ix.methods, opaque: ix.opaque})
 		return nil
 	}
 	key := strings.ToLower(ix.group)
 	if i, ok := m.igroups[key]; ok {
 		u := &m.indexes[i]
-		if u.method != ix.method {
-			return fmt.Errorf("index %s is given two methods, %q and %q", ix.group, u.method, ix.method)
+		switch {
+		case len(ix.methods) == 0:
+		case len(u.methods) == 0:
+			u.methods = ix.methods
+		case !slices.Equal(u.methods, ix.methods):
+			return fmt.Errorf("index %s is given two types, %s and %s", ix.group, strings.Join(u.methods, ":"), strings.Join(ix.methods, ":"))
 		}
 		u.parts = append(u.parts, part)
 		u.opaque = u.opaque || ix.opaque
 		return nil
 	}
 	m.igroups[key] = len(m.indexes)
-	m.indexes = append(m.indexes, uniqueKey{name: ix.group, parts: []keyPart{part}, method: ix.method, opaque: ix.opaque})
+	m.indexes = append(m.indexes, uniqueKey{name: ix.group, parts: []keyPart{part}, methods: ix.methods, opaque: ix.opaque})
 	return nil
 }
 
+// methodIn is the index method d takes for an index of the given types: the
+// first one d has, "" for none given, and false when d has none of them.
+// Postgres has its own methods and those of extensions, but not MySQL's
+// fulltext and spatial; MySQL and MariaDB have btree, fulltext and spatial,
+// and InnoDB makes a hash index a btree.
+func methodIn(d Dialect, methods []string) (string, bool) {
+	if len(methods) == 0 {
+		return "", true
+	}
+	for _, m := range methods {
+		switch d.kind {
+		case kindPostgres:
+			if m != "fulltext" && m != "spatial" {
+				return m, true
+			}
+		default:
+			if m == "btree" || m == "fulltext" || m == "spatial" {
+				return m, true
+			}
+		}
+	}
+	return "", false
+}
+
 func sameColumns(a, b []keyPart) bool {
-	return slices.EqualFunc(a, b, func(x, y keyPart) bool { return x.col == y.col && x.fn == y.fn })
+	return slices.EqualFunc(a, b, func(x, y keyPart) bool { return x.col == y.col && x.fn == y.fn && x.desc == y.desc })
+}
+
+// placeParts puts each part that has a position at that place and the others
+// in the places left, in the order they came.
+func placeParts(name string, parts []keyPart) error {
+	if !slices.ContainsFunc(parts, func(p keyPart) bool { return p.pos > 0 }) {
+		return nil
+	}
+	placed := make([]keyPart, len(parts))
+	taken := make([]bool, len(parts))
+	for _, p := range parts {
+		switch {
+		case p.pos == 0:
+		case p.pos > len(parts):
+			return fmt.Errorf("index %s has %d columns, so it has no position %d", name, len(parts), p.pos)
+		case taken[p.pos-1]:
+			return fmt.Errorf("index %s has two columns at position %d", name, p.pos)
+		default:
+			placed[p.pos-1], taken[p.pos-1] = p, true
+		}
+	}
+	next := 0
+	for _, p := range parts {
+		if p.pos > 0 {
+			continue
+		}
+		for taken[next] {
+			next++
+		}
+		placed[next], taken[next] = p, true
+	}
+	copy(parts, placed)
+	return nil
 }
 
 func (m *model) declaredIndexes(t reflect.Type) error {
@@ -364,10 +435,13 @@ func (m *model) declaredIndexes(t reflect.Type) error {
 		list = reflect.New(t).Interface().(indexer).Indexes()
 	}
 	table := m.table[strings.LastIndexByte(m.table, '.')+1:]
-	name := func(u *uniqueKey) {
+	name := func(u *uniqueKey) error {
 		slices.SortStableFunc(u.parts, func(a, b keyPart) int { return a.prio - b.prio })
+		if err := placeParts(u.name, u.parts); err != nil {
+			return fmt.Errorf("orm: %s: %w", t, err)
+		}
 		if u.name != "" || u.pk {
-			return
+			return nil
 		}
 		names := make([]string, len(u.parts))
 		for j, p := range u.parts {
@@ -377,14 +451,19 @@ func (m *model) declaredIndexes(t reflect.Type) error {
 		if u.opaque {
 			u.name = "idx_" + table + "_" + strings.Join(names, "_")
 		}
+		return nil
 	}
 	for i := range m.uniques {
-		name(&m.uniques[i])
+		if err := name(&m.uniques[i]); err != nil {
+			return err
+		}
 	}
 	plain := m.indexes[:0]
 	for _, ix := range m.indexes {
-		name(&ix)
-		if !ix.opaque && ix.method == "" && slices.ContainsFunc(m.uniques, func(u uniqueKey) bool { return !u.opaque && sameColumns(u.parts, ix.parts) }) {
+		if err := name(&ix); err != nil {
+			return err
+		}
+		if !ix.opaque && len(ix.methods) == 0 && slices.ContainsFunc(m.uniques, func(u uniqueKey) bool { return !u.opaque && sameColumns(u.parts, ix.parts) }) {
 			continue
 		}
 		for _, u := range slices.Concat(m.uniques, plain) {
@@ -395,6 +474,11 @@ func (m *model) declaredIndexes(t reflect.Type) error {
 		plain = append(plain, ix)
 	}
 	m.indexes = plain
+	for _, ix := range m.indexes {
+		if slices.ContainsFunc(ix.parts, func(p keyPart) bool { return p.desc }) && slices.ContainsFunc(ix.methods, func(m string) bool { return m != "btree" }) {
+			return fmt.Errorf("orm: %s: index %s is %s and has a desc column; only a btree index has an order", t, ix.name, strings.Join(ix.methods, " or "))
+		}
+	}
 	for _, ix := range list {
 		if ix.name == "" || len(ix.parts) == 0 {
 			return fmt.Errorf("orm: %s.Indexes(): an index needs a name and columns", t)
@@ -410,7 +494,7 @@ func (m *model) declaredIndexes(t reflect.Type) error {
 			if err != nil {
 				return fmt.Errorf("orm: %s.Indexes() %s: %w", t, ix.name, err)
 			}
-			u.parts = append(u.parts, keyPart{col: ci, fn: p.fn})
+			u.parts = append(u.parts, keyPart{col: ci, fn: p.fn, desc: p.desc})
 		}
 		m.uniques = append(m.uniques, u)
 	}
@@ -423,6 +507,9 @@ func (m *model) describe(u uniqueKey) string {
 		parts[i] = m.cols[p.col].name
 		if p.fn != "" {
 			parts[i] = strings.ToUpper(p.fn) + "(" + parts[i] + ")"
+		}
+		if p.desc {
+			parts[i] += " DESC"
 		}
 	}
 	s := u.name + " (" + strings.Join(parts, ", ") + ")"

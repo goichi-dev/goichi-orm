@@ -7,6 +7,25 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- The columns of an index can be put in order and sorted down:
+  `orm:"index=visits_list_idx:2"` puts the column second, the columns without
+  a position fill the places left in field order, and `:desc` sorts it
+  descending; `unique=` takes both too, and `orm.Col("day").Desc()` in
+  `Indexes()`. GORM's `sort:desc` is read as well. `Draft` and `AutoMigrate`
+  write the order and direction, and `Check` compares the direction of an
+  index with the database's.
+- Index types in the `orm` tag: `index=notes_tags_idx:gin`. Postgres takes
+  `btree`, `hash`, `gin`, `gist`, `spgist`, `brin` and the extension types
+  `bloom`, `hnsw`, `ivfflat`, `rum`; MySQL and MariaDB take `btree`,
+  `fulltext` and `spatial`, written as `CREATE FULLTEXT INDEX` and
+  `CREATE SPATIAL INDEX`. An index can list several, `:gist:spatial`, and each
+  database takes the first it has; with none of them, `Draft` leaves a TODO
+  and `Check` looks the index up by name. GORM's `class:FULLTEXT` and
+  `class:SPATIAL` are read too. `Check` compares the type of an index with the
+  database's on every database, no longer on Postgres only.
+
 ### Changed
 
 - Every query allocates once less: checking an error for a transaction the

@@ -4,8 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+)
+
+var (
+	// errHidden is for an orm tag on a field reflection cannot set, which would
+	// otherwise do nothing.
+	errHidden = errors.New("has an orm tag but is not exported")
+	// indexTypes are the index methods an orm tag takes: those built into
+	// Postgres, MySQL's fulltext and spatial, and those of common Postgres
+	// extensions (bloom, pgvector's hnsw and ivfflat, rum).
+	indexTypes = []string{"btree", "hash", "gin", "gist", "spgist", "brin", "fulltext", "spatial", "bloom", "hnsw", "ivfflat", "rum"}
 )
 
 // fieldTag is what the orm, db and gorm tags of a field say together.
@@ -32,12 +43,16 @@ type uniqueTag struct {
 	group    string
 	opaque   bool
 	priority int
+	pos      int
+	desc     bool
 }
 
 type indexTag struct {
 	group    string
 	priority int
-	method   string
+	pos      int
+	desc     bool
+	methods  []string
 	opaque   bool
 }
 
@@ -110,6 +125,11 @@ func (t *fieldTag) options(tag string, opts []string) error {
 }
 
 func (t *fieldTag) option(opt string) (known bool, err error) {
+	var (
+		pos     int
+		desc    bool
+		methods []string
+	)
 	k, v, hasValue := strings.Cut(opt, "=")
 	v = strings.TrimSpace(v)
 	switch k = strings.TrimSpace(k); k {
@@ -127,6 +147,14 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 	case "unique", "index":
 		if hasValue && v == "" {
 			return true, fmt.Errorf("tag option %s= needs the name of the index", k)
+		}
+		if hasValue {
+			if v, pos, desc, methods, err = indexRef(k, v); err != nil {
+				return true, err
+			}
+			if k == "unique" && slices.ContainsFunc(methods, func(m string) bool { return m != "btree" }) {
+				return true, fmt.Errorf("tag option unique=%s: a unique index is a btree; %s indexes cannot be unique", v, strings.Join(methods, ", "))
+			}
 		}
 	default:
 		return false, nil
@@ -154,11 +182,58 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 	case "default":
 		t.def = v
 	case "unique":
-		t.uniques = append(t.uniques, uniqueTag{group: v})
+		t.uniques = append(t.uniques, uniqueTag{group: v, pos: pos, desc: desc})
 	case "index":
-		t.indexes = append(t.indexes, indexTag{group: v})
+		t.indexes = append(t.indexes, indexTag{group: v, pos: pos, desc: desc, methods: methods})
 	}
 	return true, nil
+}
+
+// indexRef reads name[:position][:desc|:asc][:type...], the value of index=
+// and unique=. The position is where the column goes in the index, from 1;
+// columns without one fill the places left in field order. Each type, such as
+// gin or fulltext, is an index method; a database takes the first one it has.
+// Only known types are taken, so a typo is an error; GORM's type: takes any.
+func indexRef(k, v string) (name string, pos int, desc bool, methods []string, err error) {
+	fail := func(format string, args ...any) (string, int, bool, []string, error) {
+		return "", 0, false, nil, fmt.Errorf("tag option %s=%s: "+format, append([]any{k, v}, args...)...)
+	}
+	name, rest, more := strings.Cut(v, ":")
+	if name = strings.TrimSpace(name); name == "" {
+		return fail("needs the name of the index before the colon")
+	}
+	seenDir := false
+	for more {
+		var part string
+		part, rest, more = strings.Cut(rest, ":")
+		part = strings.ToLower(strings.TrimSpace(part))
+		switch {
+		case part == "desc" || part == "asc":
+			if seenDir {
+				return fail("gives the direction twice")
+			}
+			seenDir, desc = true, part == "desc"
+		case slices.Contains(indexTypes, part):
+			if slices.Contains(methods, part) {
+				return fail("gives type %s twice", part)
+			}
+			methods = append(methods, part)
+		default:
+			n, err := strconv.Atoi(part)
+			switch {
+			case err != nil || n < 1:
+				return fail("%q is not a position from 1, asc, desc or an index type (%s)", part, strings.Join(indexTypes, ", "))
+			case pos != 0:
+				return fail("gives the position twice")
+			}
+			pos = n
+		}
+	}
+	return name, pos, desc, methods, nil
+}
+
+func isMethodName(s string) bool {
+	return s != "" && s[0] >= 'a' && s[0] <= 'z' && strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
 }
 
 func (t *fieldTag) readGORM(f reflect.StructField) {
@@ -210,9 +285,10 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 
 // readGORMIndex reads GORM's index:name,option:value,... An index with
 // unique is a unique key. priority orders the columns of a composite index
-// (GORM's default is 10); type is the index method. Anything else, such as
-// where, expression, class, sort or length, makes the index one this package
-// only checks by name.
+// (GORM's default is 10); sort is asc or desc; type is the index method and
+// class FULLTEXT or SPATIAL the MySQL kind of index. Anything else, such as
+// where, expression, another class or length, makes the index one this
+// package only checks by name.
 func (t *fieldTag) readGORMIndex(v string) {
 	group, rest, _ := strings.Cut(v, ",")
 	ix := indexTag{group: strings.TrimSpace(group), priority: 10}
@@ -231,9 +307,25 @@ func (t *fieldTag) readGORMIndex(v string) {
 				continue
 			}
 			ix.priority = n
+		case "sort":
+			switch strings.ToLower(val) {
+			case "asc":
+			case "desc":
+				ix.desc = true
+			default:
+				ix.opaque = true
+			}
 		case "type":
-			ix.method = strings.ToLower(val)
-			if ix.method == "" || strings.Trim(ix.method, "abcdefghijklmnopqrstuvwxyz_") != "" {
+			if m := strings.ToLower(val); isMethodName(m) {
+				ix.methods = append(ix.methods, m)
+			} else {
+				ix.opaque = true
+			}
+		case "class":
+			switch m := strings.ToLower(val); m {
+			case "fulltext", "spatial":
+				ix.methods = append(ix.methods, m)
+			default:
 				ix.opaque = true
 			}
 		default:
@@ -241,15 +333,11 @@ func (t *fieldTag) readGORMIndex(v string) {
 		}
 	}
 	if unique {
-		t.uniques = append(t.uniques, uniqueTag{group: ix.group, opaque: ix.opaque || ix.method != "", priority: ix.priority})
+		t.uniques = append(t.uniques, uniqueTag{group: ix.group, opaque: ix.opaque || len(ix.methods) > 0, priority: ix.priority, desc: ix.desc})
 		return
 	}
 	t.indexes = append(t.indexes, ix)
 }
-
-// errHidden is for an orm tag on a field reflection cannot set, which would
-// otherwise do nothing.
-var errHidden = errors.New("has an orm tag but is not exported")
 
 // splitTag splits at commas outside parentheses and quotes, so numeric(10,2)
 // and 'a,b' stay whole.

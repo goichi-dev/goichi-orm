@@ -38,12 +38,14 @@ type dbIndexColumn struct {
 	Method string         `db:"method"`
 	Whole  bool           `db:"whole"`
 	Col    sql.NullString `db:"col"`
+	Desc   bool           `db:"descending"`
 }
 
 type dbPlainIndex struct {
 	name   string
 	method string
 	cols   []string
+	desc   []bool
 	usable bool
 }
 
@@ -74,7 +76,7 @@ type dbIndex struct {
 // column without a default that the struct does not write, a primary key
 // that differs, a database-numbered key without a default, a declared unique
 // key the table does not have, a declared index no index of the table covers
-// (the same columns in the same order and method, under any name; one with
+// (the same columns in the same order, direction and method, under any name; one with
 // GORM options such as where or expression is looked up by name), and on
 // MySQL and MariaDB a unique key of the
 // table the struct does not declare, since there any unique key starts an
@@ -207,13 +209,15 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 		err  error
 	)
 	if db.dialect.kind == kindPostgres {
-		rows, err = Select[dbIndexColumn](ctx, db, `SELECT c.relname AS index_name, am.amname AS method, i.indpred IS NULL AS whole, a.attname AS col
+		rows, err = Select[dbIndexColumn](ctx, db, `SELECT c.relname AS index_name, am.amname AS method, i.indpred IS NULL AS whole, a.attname AS col,
+			(i.indoption[k.n - 1] & 1) = 1 AS descending
 			FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam
 			CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, n)
 			LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
 			WHERE i.indrelid = to_regclass(?) AND i.indisvalid AND k.n <= i.indnkeyatts ORDER BY c.relname, k.n`, m.quoted.ansi)
 	} else {
-		rows, err = Select[dbIndexColumn](ctx, db, `SELECT INDEX_NAME AS index_name, LOWER(INDEX_TYPE) AS method, TRUE AS whole, COLUMN_NAME AS col
+		rows, err = Select[dbIndexColumn](ctx, db, `SELECT INDEX_NAME AS index_name, LOWER(INDEX_TYPE) AS method, TRUE AS whole, COLUMN_NAME AS col,
+			COALESCE(COLLATION = 'D', FALSE) AS descending
 			FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
 			ORDER BY INDEX_NAME, SEQ_IN_INDEX`, schema, table)
 	}
@@ -227,12 +231,18 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 		}
 		ix := &have[len(have)-1]
 		ix.cols = append(ix.cols, r.Col.String)
+		ix.desc = append(ix.desc, r.Desc)
 		ix.usable = ix.usable && r.Col.Valid
 	}
 	for xi, ix := range m.indexes {
-		if ix.opaque || (ix.method != "" && db.dialect.kind == kindMySQL) {
+		method, ok := methodIn(db.dialect, ix.methods)
+		if ix.opaque || !ok {
 			if !slices.ContainsFunc(have, func(h dbPlainIndex) bool { return same(h.name, ix.name) }) {
-				problems = append(problems, problem{text: fmt.Sprintf("index %s is missing; its GORM options (where, expression, a method on %s and the like) are not written by this package, so create it by hand", ix.name, db.dialect)})
+				why := "its GORM options (where, expression and the like) are not written by this package"
+				if !ok {
+					why = fmt.Sprintf("%s has no %s index, so this package does not write it", db.dialect, strings.Join(ix.methods, " or "))
+				}
+				problems = append(problems, problem{text: fmt.Sprintf("index %s is missing; %s, so create it by hand", ix.name, why)})
 			}
 			continue
 		}
@@ -241,15 +251,15 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 			continue
 		}
 		want := make([]string, len(ix.parts))
+		desc := make([]bool, len(ix.parts))
 		for i, p := range ix.parts {
-			want[i] = m.cols[p.col].name
+			want[i], desc[i] = m.cols[p.col].name, p.desc
 		}
-		method := ix.method
 		if method == "" {
 			method = "btree"
 		}
 		if !slices.ContainsFunc(have, func(h dbPlainIndex) bool {
-			return h.usable && (h.method == method || (ix.method == "" && h.method == "hash" && db.dialect.kind == kindMySQL)) && slices.EqualFunc(want, h.cols, same)
+			return h.usable && (h.method == method || (len(ix.methods) == 0 && h.method == "hash" && db.dialect.kind == kindMySQL)) && slices.EqualFunc(want, h.cols, same) && slices.Equal(desc, h.desc)
 		}) {
 			problems = append(problems, problem{text: fmt.Sprintf("no index on %s", m.describe(ix)), fix: fixIndex, ref: xi})
 		}
