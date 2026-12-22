@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Added
 
 - The columns of an index can be put in order and sorted down:
@@ -33,7 +35,6 @@ version is bumped for breaking changes.
   accents and Thai tone marks, as the servers' defaults do: there `ไก่` and
   `ไก้` are one value, so a read by key can return the other row and an
   upsert update it. Each collation is asked, not judged by its name.
-
 - `orm.Sort(input, "name", "code").Thai("name")` sorts a text column as a
   Thai dictionary does on every database, `เชียงราย` between `ชุมพร` and
   `ไทย`. No utf8mb4 collation of MySQL does, and Postgres only in some
@@ -50,7 +51,6 @@ version is bumped for breaking changes.
   A btree key MySQL would refuse, past InnoDB's 3072 bytes or over a `TEXT`
   column without a prefix length, is a TODO instead of a failed statement.
   `AutoMigrate` now stops on an existing table whose keys `Check` reports.
-
 - Every query allocates once less: checking an error for a transaction the
   server rolled back no longer allocates when there is no error. A query whose
   `?` values are all single values, not lists, `Filter` or `Sort`, reuses the
