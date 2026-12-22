@@ -55,6 +55,14 @@ type fkBadNull struct {
 
 func (fkBadNull) TableName() string { return "fk_bad" }
 
+type fkBadPartner struct {
+	ID   int64
+	Hosp string `orm:"references=k:visits.hosp"`
+	Seq  *int64 `orm:"references=k:visits.seq,ondelete=setnull"`
+}
+
+func (fkBadPartner) TableName() string { return "fk_bad" }
+
 type fkBadAlone struct {
 	ID int64
 	A  string `orm:"ondelete=cascade"`
@@ -78,7 +86,7 @@ type fkBadGroup struct {
 func (fkBadGroup) TableName() string { return "fk_bad" }
 
 func TestForeignKeysRefused(t *testing.T) {
-	for _, ty := range []reflect.Type{reflect.TypeFor[fkBadNull](), reflect.TypeFor[fkBadAlone](), reflect.TypeFor[fkBadRule](), reflect.TypeFor[fkBadGroup]()} {
+	for _, ty := range []reflect.Type{reflect.TypeFor[fkBadNull](), reflect.TypeFor[fkBadPartner](), reflect.TypeFor[fkBadAlone](), reflect.TypeFor[fkBadRule](), reflect.TypeFor[fkBadGroup]()} {
 		if m := buildModel(ty); m.err == nil {
 			t.Errorf("%s passed", ty)
 		}

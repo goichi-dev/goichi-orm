@@ -100,6 +100,92 @@ func TestEnumGrowsAndChecks(t *testing.T) {
 	})
 }
 
+type listLong struct {
+	ID int64  `orm:"pk"`
+	S  string `orm:"size=9,oneof=a b"`
+	N  int    `orm:"oneof=1 3"`
+}
+
+func (listLong) TableName() string { return "orm_lists" }
+
+func TestChecksWrittenByHand(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		for _, c := range []struct {
+			s, n string
+			ok   bool
+		}{
+			{"s IN ('a','b')", "n IN (1,3)", true},
+			{"s IS NULL OR s = 'a' OR s = 'b'", "n = 3 OR n = 1", true},
+			{"s IS NOT NULL AND s IN ('b','a')", "n IS NOT NULL AND n IN (3,1)", true},
+			{"s NOT IN ('a','b')", "n IN (1,3)", false},
+			{"s IN ('a','b')", "n BETWEEN 1 AND 3", false},
+			{"s IN ('a','b')", "n >= 1 AND n <= 3", false},
+			{"s = 'a' OR (n = 1 AND s = 'b')", "n IN (1,3)", false},
+		} {
+			dropAll(t, db, "orm_lists")
+			if err := orm.AutoMigrate(ctx, db, listLong{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := orm.Check(ctx, db, listLong{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := orm.AutoMigrate(ctx, db, listLong{}); err != nil {
+				t.Fatal(err)
+			}
+			for col, cond := range map[string]string{"s": c.s, "n": c.n} {
+				mustExec(t, db, "ALTER TABLE orm_lists DROP CONSTRAINT orm_lists_"+col+"_check")
+				mustExec(t, db, "ALTER TABLE orm_lists ADD CONSTRAINT hand_"+col+" CHECK ("+cond+")")
+			}
+			if err := orm.Check(ctx, db, listLong{}); (err == nil) != c.ok {
+				t.Errorf("%s; %s: got %v", c.s, c.n, err)
+			}
+		}
+	})
+}
+
+type longName struct {
+	ID int64 `orm:"pk"`
+	N  int   `orm:"a_column_with_a_name_so_long_that_postgres_cuts_it,check=id < 9"`
+}
+
+func (longName) TableName() string { return "orm_long_names" }
+
+type notEnforced struct {
+	ID int64 `orm:"pk"`
+	N  int   `orm:"check=n < 9"`
+}
+
+func (notEnforced) TableName() string { return "orm_not_enforced" }
+
+func TestCheckNames(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_long_names", "orm_not_enforced")
+		if isPostgres(d) {
+			for range 2 {
+				if err := orm.AutoMigrate(ctx, db, longName{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := orm.Check(ctx, db, longName{}); err != nil {
+				t.Error(err)
+			}
+		}
+		if d == orm.MySQL {
+			if err := orm.AutoMigrate(ctx, db, notEnforced{}); err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, db, "ALTER TABLE orm_not_enforced ALTER CHECK orm_not_enforced_n_check NOT ENFORCED")
+			if err := orm.Check(ctx, db, notEnforced{}); err == nil || !strings.Contains(err.Error(), "NOT ENFORCED") {
+				t.Errorf("got %v", err)
+			}
+		}
+	})
+}
+
 func TestFixedValues(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
 		ctx := context.Background()

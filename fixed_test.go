@@ -193,6 +193,72 @@ func TestFixedValuesRefused(t *testing.T) {
 	}
 }
 
+func TestLimitsTo(t *testing.T) {
+	same := func(a, b string) bool { return a == b }
+	for def, want := range map[string]bool{
+		`CHECK (((s)::text = ANY ((ARRAY['a'::character varying, 'it''s < b'::character varying])::text[])))`: true,
+		`CHECK (((s)::text = 'a'::text)) NOT VALID`:                                                           true,
+		`CHECK (((s IS NULL) OR (s = ANY (ARRAY['a'::text, 'b'::text]))))`:                                    true,
+		"CHECK (((`s` is not null) and (`s` in (_utf8mb4'a',_utf8mb4'b'))))":                                  true,
+		`CHECK ((s = ANY (ARRAY['-1'::integer, 0, 1])))`:                                                      true,
+		"CHECK ((`s` in (-(1),0,1)))":                                                                         true,
+		`CHECK ((s <> ALL (ARRAY['a'::text, 'b'::text])))`:                                                    false,
+		"CHECK ((`s` not in (_utf8mb4'a',_utf8mb4'b')))":                                                      false,
+		"CHECK (((`s` = 'a') or (`kind` = 'b')))":                                                             false,
+		`CHECK (((s = 'a'::text) OR (kind = 'b'::text)))`:                                                     false,
+		`CHECK (((s >= 0) AND (s <= 1)))`:                                                                     false,
+		"CHECK ((`s` between 0 and 1))":                                                                       false,
+		`CHECK ((length(s) = 2))`:                                                                             false,
+		`CHECK (((s % 2) = 0))`:                                                                               false,
+		`CHECK ((kind = 's'::text))`:                                                                          false,
+		"CHECK ((`s` in (1,2))) /*!80016 NOT ENFORCED */":                                                     false,
+		`CHECK ((s = 1)) NOT ENFORCED`:                                                                        false,
+	} {
+		if got := limitsTo(def, "s", same); got != want {
+			t.Errorf("%s: got %t", def, got)
+		}
+	}
+	if !limitsTo("CHECK (`สถานะ` in ('a'))", "สถานะ", same) {
+		t.Error("a Thai column name")
+	}
+}
+
+type fixedZero struct {
+	ID int64  `orm:"pk"`
+	A  string `orm:"size=1,oneof=0 1"`
+	B  string `orm:"size=1,oneof='' 1"`
+	C  int    `orm:"oneof=1 2"`
+	D  int    `orm:"oneof=0 1"`
+}
+
+func (fixedZero) TableName() string { return "fixed_zero" }
+
+func TestZeroDefaultOfList(t *testing.T) {
+	m, err := modelOf(reflect.TypeFor[fixedZero]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr := &draft{d: Postgres}
+	for ci, want := range []string{1: "", 2: "''", 3: "", 4: "0"} {
+		if ci == 0 {
+			continue
+		}
+		if got := dr.zeroDefault(m, ci, dr.column(m, ci).typ); got != want {
+			t.Errorf("%s: got %q, want %q", m.cols[ci].name, got, want)
+		}
+	}
+}
+
+func TestStoredName(t *testing.T) {
+	long := strings.Repeat("a", 62) + "กข"
+	if got := storedName(Postgres, long); got != strings.Repeat("a", 62) {
+		t.Errorf("got %q", got)
+	}
+	if got := storedName(MySQL, long); got != long {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestLiterals(t *testing.T) {
 	for _, c := range []struct {
 		def  string

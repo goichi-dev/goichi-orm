@@ -226,8 +226,9 @@ next, err := p.Next(rows, 20) // for ?after=, "" after the last page
   does not see aliases. A column that can be NULL needs a field that can (`*T`,
   `sql.Null[T]`), or its NULL rows are left out; `orm.Check` reports one.
 - Text, integers, `bool`, times and UUIDs can be sorted by. A float is an error,
-  as is an `enum` column on MySQL and MariaDB, which sort it by position and
-  compare it as text.
+  as is a field tagged `enum` on MySQL and MariaDB, which sort it by position and
+  compare it as text. An `ENUM` column whose field has no such tag cannot be seen
+  from here and would lose rows: tag it.
 - An index on the sort columns and the key, `(hosp, name, id)`, is what makes it
   fast.
 
@@ -476,7 +477,8 @@ type Order struct {
 }
 ```
 
-- `ondelete` is `cascade`, `setnull` or `restrict`; without it a row that is
+- `ondelete` is `cascade`, `setnull` or `restrict`; `setnull` empties every column
+  of the key, so all of them must take NULL; without it a row that is
   still pointed at cannot be deleted. `ErrForeignKey` is the error of both sides.
 - `Draft` and `AutoMigrate` add the keys after every table and index, so the
   order of the models does not matter and a table may point at itself. Adding one
