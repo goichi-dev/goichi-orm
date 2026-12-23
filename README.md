@@ -197,6 +197,7 @@ GORM's struct tags are [read as they are](#tags), so a model only needs its `Tab
 | `db.Preload("Orders")` | [`orm.Related`](#rows-that-belong-to-a-list) |
 | `db.Transaction(func(tx *gorm.DB) error {...})` | `db.Tx(ctx, func(tx *orm.DB) error {...})` |
 | `gorm.ErrRecordNotFound` | `sql.ErrNoRows` |
+| `sqlDB, _ := db.DB()`, then `sqlDB.SetMaxOpenConns(25)` | the same on the `*sql.DB` given to `orm.New`; see [Connections](#connections) |
 
 What works otherwise than in GORM:
 
@@ -1373,6 +1374,27 @@ table are refused.
 
 Use it for development and tests; for databases that matter, keep migration
 files (`Draft` writes them for you) so every change is reviewed and recorded.
+
+## Connections
+
+The pool is `database/sql`'s, so its settings are too. Set them on the `*sql.DB` before or
+after `orm.New`:
+
+```go
+sqlDB, err := sql.Open("pgx", dsn)
+sqlDB.SetMaxOpenConns(25)                  // without it there is no limit
+sqlDB.SetMaxIdleConns(10)                  // kept open for the next query; 2 without it
+sqlDB.SetConnMaxIdleTime(5 * time.Minute)  // closed after this long unused
+sqlDB.SetConnMaxLifetime(30 * time.Minute) // closed at this age
+db := orm.New(sqlDB, orm.Postgres)
+```
+
+- The numbers are a start to measure from. What the server sees is `SetMaxOpenConns` times the
+  copies of the program, times the databases each one opens.
+- On MySQL and MariaDB keep `SetConnMaxLifetime` under the server's `wait_timeout`.
+- A `Tx` holds one connection until it ends. A query on `db` inside it needs another one, and
+  with the pool used up both wait for ever: use `tx`.
+- For a limit on one query pass a `context.WithTimeout`.
 
 ## Transactions
 
