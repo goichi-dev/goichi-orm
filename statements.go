@@ -320,16 +320,25 @@ func textKind[T string | []byte](s T) byte {
 	if len(s) == 0 {
 		return 'e'
 	}
-	digits := 0
-	for i := range len(s) {
-		if isDigit(s[i]) {
+	digits, dots, first := 0, 0, 0
+	if s[0] == '-' || s[0] == '+' {
+		first = 1
+	}
+	for i := first; i < len(s); i++ {
+		switch {
+		case isDigit(s[i]):
 			digits++
+		case s[i] == '.':
+			dots++
 		}
 	}
+	number := digits > 0 && digits+dots+first == len(s)
 	switch c := s[0]; {
-	case digits == len(s) && digits <= 18:
+	case number && dots == 0 && digits <= 18:
 		return 'd'
-	case isDigit(c), c == '-', c == '+', c == '.', c <= ' ':
+	case number && dots <= 1:
+		return 'm'
+	case isDigit(c), first == 1, c == '.', c <= ' ':
 		return 'p'
 	}
 	return 's'

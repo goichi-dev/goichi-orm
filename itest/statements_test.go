@@ -189,7 +189,7 @@ func TestCacheStatementsKinds(t *testing.T) {
 						want, e1 := orm.Select[map[string]any](ctx, plain, orm.Unsafe(q), v)
 						got, e2 := orm.Select[map[string]any](ctx, kept, orm.Unsafe(q), v)
 						if fmt.Sprint(e1) != fmt.Sprint(e2) || !reflect.DeepEqual(got, want) {
-							t.Fatalf("%s with %v (%d.%d): got %v %v, want %v %v", q, v, i, j, got, e2, want, e1)
+							t.Errorf("%s with %v (%d.%d): got %v %v, want %v %v", q, v, i, j, got, e2, want, e1)
 						}
 					}
 				}
