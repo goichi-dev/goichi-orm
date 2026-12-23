@@ -224,7 +224,7 @@ What works otherwise than in GORM:
 - `?` inside strings, quoted names, comments and Postgres dollar quotes is
   left alone; the reader follows each database's rules (`E'..'` and `$tag$`
   on Postgres, backslash escapes, backticks and `#` comments on MySQL).
-  A test sends random queries to real Postgres, MySQL and MariaDB servers
+  A test sends random queries to real Postgres, MySQL and MariaDB servers and to SQLite
   and checks that every value lands where goichi-orm saw a placeholder.
 - Errors before anything is sent: a count of values that does not match the
   placeholders, `?` mixed with `$1` or `@name`, a named value missing or
@@ -410,9 +410,9 @@ rows, err := orm.Select[map[string]any](ctx, db, "SELECT hospcode, nhso_token FR
 - Numbers are what the driver returns: `int64`, `float64` (`float32` for a
   MySQL `FLOAT`), and `DECIMAL` / `NUMERIC`, or a `BIGINT UNSIGNED` above the
   `int64` range, as a string, so no digit is lost. `BOOLEAN` is a `bool` on
-  Postgres and `int64` 0 or 1 on MySQL and MariaDB, where it is `TINYINT(1)`.
+  Postgres and `int64` 0 or 1 on MySQL and MariaDB, where it is `TINYINT(1)`, and on SQLite.
   Dates are `time.Time`, on MySQL when the DSN has `parseTime=true` (a string
-  otherwise). JSON is its text.
+  otherwise); on SQLite they are the text that is stored. JSON is its text.
 - A column returned twice is an error, as for a struct, where sqlx and GORM
   keep the last one. So is a column with no name (MySQL's `SELECT ''`).
 
@@ -457,7 +457,7 @@ visits, err = orm.Select[Visit](ctx, db,
 ```
 
 Many values in one text is `GROUP_CONCAT` on MySQL and MariaDB and `STRING_AGG`
-on Postgres. As JSON they come back as a list, also when a value holds a comma:
+on Postgres ([SQLite](#sql-on-sqlite)). As JSON they come back as a list, also when a value holds a comma:
 
 ```go
 type HospNames struct {
@@ -480,7 +480,7 @@ type HospList struct {
 	Names orm.JSON[[]string]
 }
 
-// JSON_ARRAYAGG on MySQL and MariaDB 10.5, JSON_AGG on Postgres
+// JSON_ARRAYAGG on MySQL and MariaDB 10.5, JSON_AGG on Postgres, JSON_GROUP_ARRAY on SQLite
 lists, err := orm.Select[HospList](ctx, db,
 	"SELECT hosp, JSON_ARRAYAGG(name) AS names FROM visits WHERE ? GROUP BY hosp", where)
 ```
@@ -490,7 +490,7 @@ lists, err := orm.Select[HospList](ctx, db,
   1 MB on MariaDB, which cuts the list of `JSON_ARRAYAGG` at it too. Raise it for
   every connection in the DSN: `?group_concat_max_len=1000000`.
 - Subtotals are `GROUP BY ROLLUP (hosp, ward)` on Postgres and `GROUP BY hosp, ward
-  WITH ROLLUP` on MySQL and MariaDB. The rows that hold them have NULL in the
+  WITH ROLLUP` on MySQL and MariaDB; SQLite has none. The rows that hold them have NULL in the
   columns they sum over: read those into a `*string`.
 - Give every total a name with `AS`, the one its field has.
 - `SUM`, `MIN`, `MAX` and `AVG` of no rows are NULL, an error in an `int64`: write
@@ -537,7 +537,8 @@ if errors.Is(err, orm.ErrGroup) || errors.Is(err, orm.ErrSort) {
 Every function of the database works, in the `SELECT`, in a condition of a
 `Filter` and in `GROUP BY`. Most are the same everywhere: `COALESCE`, `NULLIF`,
 `CASE`, `CONCAT`, `REPLACE`, `TRIM`, `LOWER`, `LPAD`, `LEFT`, `RIGHT`, `ROUND`,
-`EXTRACT`, `RANK`, `LAG`. These differ:
+`EXTRACT`, `RANK`, `LAG`. These differ, and SQLite, which has no `LPAD`, `LEFT`, `RIGHT` or
+`EXTRACT`, has [a table of its own](#sql-on-sqlite):
 
 | | Postgres | MySQL, MariaDB |
 |---|---|---|
@@ -564,6 +565,8 @@ Every function of the database works, in the `SELECT`, in a condition of a
 - `WHERE LEFT(hn, 2) = ?` cannot use an index on `hn`; `hn LIKE '69%'` can.
 
 ### Full-text search
+
+On SQLite it is an FTS5 table; see [SQL on SQLite](#sql-on-sqlite).
 
 | Rows with | Postgres | MySQL, MariaDB |
 |---|---|---|
@@ -945,7 +948,7 @@ if errors.Is(err, orm.ErrStale) {
 ```go
 type Visit struct {
 	ID     int64
-	Vitals orm.JSON[Vitals]          // JSONB on Postgres, JSON on MySQL and MariaDB
+	Vitals orm.JSON[Vitals]          // JSONB on Postgres, JSON on MySQL and MariaDB, TEXT on SQLite
 	Extra  *orm.JSON[map[string]any] // NULL-able
 }
 
@@ -1011,7 +1014,7 @@ id, err := uuid.Parse("0198c5a2-7b1e-7c3d-9f10-2a4b6c8d0e1f")
 - Keys made by `Insert` are `uuid.NewV7()`: they start with the time, so new rows
   go to the end of the index. They also show when they were made, so they are
   not for secrets.
-- `Draft` makes it `UUID` on Postgres and `CHAR(36)` on MySQL and MariaDB.
+- `Draft` makes it `UUID` on Postgres, `CHAR(36)` on MySQL and MariaDB and `TEXT` on SQLite.
 - A UUID never set is an error to write or search with, not `00000000-...`.
 - A `string` field tagged `orm:"pk,type=uuid"` (or `gorm:"type:uuid"`) gets a
   key from `Insert` too. So does a `UUID` type of another package that reads
@@ -1095,7 +1098,7 @@ visits, err := orm.Select[Visit](ctx, db,
   the last.
 
 For `at`, a `TIMESTAMPTZ` on Postgres and a `DATETIME` written with `loc=UTC` on
-MySQL and MariaDB:
+MySQL and MariaDB (SQLite is [further down](#sql-on-sqlite)):
 
 | | Postgres | MySQL, MariaDB |
 |---|---|---|
@@ -1118,12 +1121,12 @@ MySQL and MariaDB:
   on the day before.
 - `CONVERT_TZ` with a zone the server does not know is NULL, not an error, and a
   server without time zone tables knows no names: write `'+07:00'`.
-- `NOW()`, `CURRENT_TIMESTAMP` and `CURRENT_DATE` exist on every database. **On MySQL
+- `CURRENT_TIMESTAMP` and `CURRENT_DATE` exist on every database, `NOW()` on all but SQLite. **On MySQL
   and MariaDB `NOW()` is the clock of the session's zone**: on a server set to Bangkok
   and read with `loc=UTC` it is 7 hours off, without an error. Put the zone in the
   DSN next to `loc=UTC`, `&time_zone=%27%2B00%3A00%27`, or pass `time.Now()`.
 - 1 January 2027 is in week 53 of 2026: group weeks by the ISO week with its year.
-- A month after 31 January is the last day of February.
+- A month after 31 January is the last day of February; on [SQLite](#sql-on-sqlite) it is 3 March.
 - A year of the Buddhist era is `EXTRACT(YEAR FROM d) + 543`.
 
 ## Upsert
@@ -1539,6 +1542,46 @@ which has no round trip to save, and what this list says.
   `-- orm:no-transaction`. Instances do not wait for each other during such a file:
   another one that starts meanwhile finds it dirty and stops with an error.
 - `Constraint` gives the columns, such as `users.email`, and `""` for a foreign key.
+
+### SQL on SQLite
+
+| | SQLite |
+|---|---|
+| a value added to a text | `hn \|\| ?` |
+| a part of a text, the last two characters | `SUBSTR(hn, ?, ?)`, `SUBSTR(hn, -2)` |
+| length in characters | `LENGTH(name)` |
+| where a text is in another | `INSTR(name, ?)` |
+| zeros in front, `1,234,567.50` | `PRINTF('%03d', n)`, `PRINTF('%,.2f', n)` |
+| `7 / 2` | 3; `7 / 2.0` is 3.5, and `7 / 0` is NULL without an error |
+| the larger of two | `MAX(a, b)` |
+| count on a condition | `COUNT(*) FILTER (WHERE ...)` |
+| many values in one text | `GROUP_CONCAT(name, ', ' ORDER BY name)`; with `DISTINCT` it takes no separator |
+| many values as JSON | `JSON_GROUP_ARRAY(name ORDER BY name)` |
+| a value in JSON | `doc ->> 'a'` |
+| now in Bangkok, its day | `DATETIME('now', '+7 hours')`, `DATE('now', '+7 hours')` |
+| `at` in Bangkok, as text | `STRFTIME('%Y-%m-%d %H:%M', at, '+7 hours')` |
+| its day | `DATE(at, '+7 hours')` |
+| month of a date | `STRFTIME('%Y-%m', day)` |
+| first and last day of the month | `DATE(d, 'start of month')`, `DATE(d, 'start of month', '+1 month', '-1 day')` |
+| days later | `DATE(day, ? \|\| ' days')` |
+| days between | `CAST(JULIANDAY(a) - JULIANDAY(b) AS INTEGER)`, for two days |
+| minutes between | `(UNIXEPOCH(b) - UNIXEPOCH(a)) / 60` |
+| age in years | `CAST(STRFTIME('%Y%m%d', ?) - STRFTIME('%Y%m%d', born) AS INTEGER) / 10000` |
+| weekday, Monday 1; ISO week with its year | `STRFTIME('%u', d)`; `STRFTIME('%G%V', d)` |
+
+- `Contains`, `StartsWith` and `LIKE` do not tell `a` from `A`, but only for these 26
+  letters: `é` does not find `É`. `Eq` and `=` do tell them apart.
+- **Do not compare a time with `DATETIME(...)`.** That text has no decimals, so
+  `at <= DATETIME(?)` misses the row of that very second. Pass a `time.Time`.
+- A date that is none moves on without an error: `DATE('2026-02-31')` and a month after
+  31 January are 3 March. A text it cannot read, such as `22/12/2026`, is NULL.
+- NULL sorts first, as on MySQL. There is no `FOR UPDATE`, `DISTINCT ON`, `ILIKE` or
+  `ROLLUP`, and `REGEXP` only if the driver brings it.
+- Full-text search is an FTS5 table, made by hand in a migration:
+  `CREATE VIRTUAL TABLE notes_fts USING fts5(body)`, then `WHERE notes_fts MATCH ?
+  ORDER BY rank` with `fever cough`, `fever OR cough`, `"high fever"` or `fev*`. What a
+  person typed can be a syntax error there too, and it does not find a Thai word inside a
+  text without spaces: use `Contains`.
 
 ## Cloudflare D1
 
