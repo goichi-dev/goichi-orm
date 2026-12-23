@@ -75,6 +75,9 @@ type config struct {
 	onRepeat    func(Repeat)
 	repeatLimit int
 	readOnly    bool
+
+	cacheStatements bool
+	statementLimit  int
 }
 
 // OnQuery calls fn after every statement, for logs and metrics. fn runs on the
@@ -93,6 +96,7 @@ type DB struct {
 	depth   int
 	// ended is shared by a transaction and the savepoints in it.
 	ended *endedTx
+	stmts *statements
 }
 
 // New returns a DB over q, usually a *sql.DB, for the dialect d.
@@ -108,7 +112,11 @@ func New(q Querier, d Dialect, opts ...Option) *DB {
 		o(cfg)
 	}
 	_, canBegin := q.(beginner)
-	return newDB(q, d, cfg, !canBegin)
+	db := newDB(q, d, cfg, !canBegin)
+	if cfg.cacheStatements {
+		db.stmts = newStatements(q, d, cfg.statementLimit)
+	}
+	return db
 }
 
 func newDB(q Querier, d Dialect, cfg *config, inTx bool) *DB {
@@ -131,7 +139,11 @@ func (db *DB) With(q Querier) *DB {
 		panic("orm: With needs a database")
 	}
 	_, canBegin := q.(beginner)
-	return newDB(q, db.dialect, db.cfg, !canBegin)
+	other := newDB(q, db.dialect, db.cfg, !canBegin)
+	if sqlDB, ok := q.(*sql.DB); ok && db.stmts != nil && sqlDB == db.stmts.db {
+		other.stmts = db.stmts
+	}
+	return other
 }
 
 // Querier returns what db runs statements on, to hand to other code.
@@ -194,7 +206,7 @@ func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, err
 		return nil, err
 	}
 	start := time.Now()
-	res, err := db.q.ExecContext(ctx, q, values...)
+	res, err := db.execContext(ctx, q, values)
 	db.report(q, len(values), start, err)
 	return res, db.failed(err)
 }
@@ -212,7 +224,7 @@ func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, err
 		return nil, err
 	}
 	start := time.Now()
-	rows, err := db.q.QueryContext(ctx, q, values...)
+	rows, err := db.queryContext(ctx, q, values)
 	db.report(q, len(values), start, err)
 	return rows, db.failed(err)
 }
@@ -255,6 +267,7 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 		return err
 	}
 	tx := newDB(sqlTx, db.dialect, db.cfg, true)
+	tx.stmts = db.stmts
 	done := false
 	defer func() {
 		if !done {
@@ -280,7 +293,7 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	if _, err := db.send(ctx, "SAVEPOINT "+name, nil); err != nil {
 		return err
 	}
-	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1, ended: db.ended}
+	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1, ended: db.ended, stmts: db.stmts}
 	done := false
 	defer func() {
 		if !done {

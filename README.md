@@ -1386,6 +1386,30 @@ works as is, and `db.With(tx)` runs on a `*sql.Tx` or `*sqlx.Tx` begun
 elsewhere. Both libraries then work inside the same transaction; `Tx` on such
 a DB uses savepoints. goichi-orm does not import sqlx.
 
+## Fewer round trips on MySQL and MariaDB
+
+```go
+db := orm.New(sqlDB, orm.MySQL, orm.CacheStatements(100))
+```
+
+Every statement with values takes two round trips there, one to prepare it and one
+to run it. With `CacheStatements` the statements that come again stay prepared, and
+take one. Values are still sent apart from the SQL, unlike with the driver's
+`interpolateParams=true`, which writes them into it. On Postgres pgx keeps statements
+itself, so `New` panics there.
+
+- **Mind the server's limit.** Each connection prepares its own, so the server holds
+  up to `CacheStatements` times the open connections, added up over every pool of
+  every process. Keep that well under `max_prepared_stmt_count`, 16382 by default:
+  at the limit the server refuses statements of every client. goichi-orm gives up its
+  own when it meets that error, which does not help the others in time.
+- A statement is prepared when it comes a second time, so a list `IN (?)` of a new
+  length each time, or a report built once, takes no place.
+- In a transaction only statements already prepared outside one are used, as preparing
+  one there would wait for a second connection.
+- A statement keeps the database and `sql_mode` its connection had when it was
+  prepared: do not use it with `USE` or `SET sql_mode` on connections of the pool.
+
 ## Seeing the SQL
 
 `orm.OnQuery(fn)` gets every statement as sent (with placeholders), the number

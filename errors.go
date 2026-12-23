@@ -39,7 +39,10 @@ var (
 )
 
 // endedTx remembers that the database rolled a whole transaction back by itself.
-type endedTx struct{ cause atomic.Pointer[dbError] }
+type endedTx struct {
+	cause atomic.Pointer[dbError]
+	stmts txStatements
+}
 
 type dbError struct {
 	err  error
@@ -93,6 +96,17 @@ func endsTx(err error) bool {
 	}
 	n, ok := ownField(v, "Number")
 	return ok && n.CanUint() && (n.Uint() == 1213 || n.Uint() == 1020)
+}
+
+func mysqlNumber(err error) uint64 {
+	v, ok := driverError(err)
+	if !ok {
+		return 0
+	}
+	if n, ok := ownField(v, "Number"); ok && n.CanUint() {
+		return n.Uint()
+	}
+	return 0
 }
 
 func (db *DB) endedErr() error {
