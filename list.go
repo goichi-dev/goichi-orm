@@ -37,6 +37,9 @@ func List[T any](ctx context.Context, db *DB, sort Order, limit int, where ...Fi
 	query += " ORDER BY ?"
 	args = append(args, sort)
 	if limit != NoLimit {
+		if err := checkAfter(sort, where); err != nil {
+			return nil, err
+		}
 		query += " LIMIT ?"
 		args = append(args, limit)
 	}
@@ -65,6 +68,9 @@ func ListPage[T any](ctx context.Context, db *DB, sort Order, page, size int, wh
 				sort.terms = append(sort.terms, term{column: name, desc: desc})
 			}
 		}
+	}
+	if err := checkAfter(sort, where); err != nil {
+		return nil, 0, err
 	}
 	rows, err = Select[T](ctx, db, constSQL(query+" ORDER BY ? LIMIT ? OFFSET ?"), append(args, sort, size, (page-1)*size)...)
 	if err != nil {
@@ -158,6 +164,25 @@ func tableQuery[T any](db *DB, what string, where []Filter) (string, []any, *mod
 	return b.String(), args, m, nil
 }
 
+// checkAfter refuses the After of a Keyset next to another order than its own,
+// where the pages would leave rows out.
+func checkAfter(sort Order, where []Filter) error {
+	if sort.err != nil {
+		return nil
+	}
+	for _, f := range where {
+		for _, c := range f.conds {
+			if c.after == nil || c.after.err != nil {
+				continue
+			}
+			if n := len(c.after.terms); len(sort.terms) < n || !slices.Equal(sort.terms[:n], c.after.terms) {
+				return errAfterOrder
+			}
+		}
+	}
+	return nil
+}
+
 // checkFilter compares the values of Eq and the like with the fields of the
 // struct. MySQL would read '12abc' as 12 for an integer column.
 func (m *model) checkFilter(f Filter) error {
@@ -240,4 +265,8 @@ func valueFits(field reflect.Type, v any) bool {
 	return rv.Type() == field || keyFits(f, rv.Interface())
 }
 
-var errNull = errors.New("orm: a comparison with NULL finds no rows; use Null or NotNull")
+var (
+	errNull = errors.New("orm: a comparison with NULL finds no rows; use Null or NotNull")
+
+	errAfterOrder = errors.New("orm: the After of a Keyset goes with the Order of the same Keyset; in another order the pages leave rows out")
+)
