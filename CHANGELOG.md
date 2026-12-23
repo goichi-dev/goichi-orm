@@ -17,6 +17,11 @@ version is bumped for breaking changes.
   times kept as UTC text. `Migrate` can make a table anew without deleting the rows
   that point at it.
 
+### Changed
+
+- A program that does not call `Check` is linked without `regexp`: 98 KB less in a gzipped
+  Worker, and less work when it starts.
+
 ### Fixed
 
 - `List` with the `After` of a `Keyset` and another order than its `Order` is an error. The
