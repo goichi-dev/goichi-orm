@@ -182,7 +182,8 @@ func (m *model) insertChunks(ctx context.Context, db *DB, row rowAt, n int, suff
 // with WithUser. A zero key part is
 // an error. On MySQL a row whose values did not change counts as 0. With a
 // field tagged orm:"version" the row must still have v's version, or it is
-// ErrStale, and so is a version of 0; it goes up by one in the row and in v.
+// ErrStale, and so is a version of 0; it goes up by one in the row and in v,
+// and back in v when Tx rolls back.
 func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64, error) {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -243,7 +244,7 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 	}
 	n, err := m.changed(db.run(ctx, b.String(), values))
 	if err == nil && m.version >= 0 {
-		bump(rv.FieldByIndex(m.cols[m.version].index))
+		db.raised.bump(rv.FieldByIndex(m.cols[m.version].index))
 	}
 	return n, err
 }
@@ -710,6 +711,45 @@ func (m *model) changed(res sql.Result, err error) (int64, error) {
 		return 0, ErrStale
 	}
 	return n, err
+}
+
+// raisedVersions are the versions that Update raised in the structs of a
+// transaction. Undone, they must go back: a version one too high is the one the
+// next writer gives the row, whose change an Update with it would then undo.
+type raisedVersions struct{ list []raisedVersion }
+
+type raisedVersion struct {
+	field reflect.Value
+	was   uint64
+}
+
+func versionOf(f reflect.Value) uint64 {
+	if f.CanInt() {
+		return uint64(f.Int())
+	}
+	return f.Uint()
+}
+
+func (r *raisedVersions) bump(f reflect.Value) {
+	if r != nil {
+		r.list = append(r.list, raisedVersion{field: f, was: versionOf(f)})
+	}
+	bump(f)
+}
+
+// undo puts back what was raised after the first keep. A field that was given
+// another version since then is left as it is.
+func (r *raisedVersions) undo(keep int) {
+	for _, v := range slices.Backward(r.list[keep:]) {
+		switch {
+		case versionOf(v.field) != v.was+1:
+		case v.field.CanInt():
+			v.field.SetInt(int64(v.was))
+		default:
+			v.field.SetUint(v.was)
+		}
+	}
+	r.list = r.list[:keep]
 }
 
 func bump(f reflect.Value) {
