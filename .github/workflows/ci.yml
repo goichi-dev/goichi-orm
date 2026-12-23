@@ -44,7 +44,8 @@ jobs:
         run: |
           go mod tidy
           (cd itest && go mod tidy)
-          git diff --exit-code -- go.mod itest/go.mod itest/go.sum
+          (cd itest/d1worker && go mod tidy)
+          git diff --exit-code -- go.mod itest/go.mod itest/go.sum itest/d1worker/go.mod itest/d1worker/go.sum
 
       - name: no dependencies
         run: |
@@ -133,6 +134,23 @@ jobs:
       - name: integration tests
         working-directory: itest
         run: go test -race -count=1 -v ./...
+
+  d1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          check-latest: true
+          cache: ${{ github.ref == 'refs/heads/master' }}
+          cache-dependency-path: itest/d1worker/go.sum
+      - name: wrangler
+        working-directory: itest/d1worker
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: goichi-orm in a Worker, on the D1 of wrangler dev
+        run: bash itest/d1worker/run.sh
 
   fuzz:
     runs-on: ubuntu-latest

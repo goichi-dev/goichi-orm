@@ -36,7 +36,7 @@ MariaDB servers are not tested.
 
 SQLite is tested with `modernc.org/sqlite` (SQLite 3.54) only; `Draft` and `Check` need
 SQLite 3.37. See [SQLite](#sqlite). [D1](#cloudflare-d1) is tested on a driver that keeps its
-rules, and was run by hand on D1 in `wrangler dev`.
+rules, and in a Worker on the D1 of `wrangler dev`.
 
 ## Example
 
