@@ -129,17 +129,37 @@ jobs:
       - name: integration tests
         working-directory: itest
         run: go test -race -count=1 -v ./...
-      - name: fuzz the placeholder reader
-        run: go test -run '^$' -fuzz FuzzBind -fuzztime 1m .
-      - name: fuzz Filter, Sort and GroupBy
-        run: go test -run '^$' -fuzz FuzzFragments -fuzztime 1m .
-      - name: fuzz the migration statement splitter
-        run: go test -run '^$' -fuzz FuzzSplitSQL -fuzztime 1m .
-      - name: fuzz the read-only check
-        run: go test -run '^$' -fuzz FuzzReadOnly -fuzztime 1m .
-      - name: fuzz the SQL reader against SQLite
-        working-directory: itest
-        run: go test -run '^$' -fuzz FuzzSQLiteReader -fuzztime 1m .
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: FuzzBind
+            dir: .
+          - target: FuzzFragments
+            dir: .
+          - target: FuzzKeysetCursor
+            dir: .
+          - target: FuzzSplitSQL
+            dir: .
+          - target: FuzzReadOnly
+            dir: .
+          - target: FuzzSQLiteReader
+            dir: itest
+    name: fuzz (${{ matrix.target }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          check-latest: true
+          cache: false
+      - name: fuzz
+        working-directory: ${{ matrix.dir }}
+        run: go test -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime 1m .
 
   database-versions:
     name: databases (${{ matrix.set }})
