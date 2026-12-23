@@ -62,7 +62,7 @@ func Each[T any](ctx context.Context, db *DB, query constSQL, args ...any) iter.
 			return
 		}
 		defer rows.Close()
-		s, err := newScanner[T](rows)
+		s, err := newScanner[T](db.dialect, rows)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -86,7 +86,7 @@ func Each[T any](ctx context.Context, db *DB, query constSQL, args ...any) iter.
 func one[T any](db *DB, rows *sql.Rows) (T, error) {
 	var out, zero T
 	defer rows.Close()
-	s, err := newScanner[T](rows)
+	s, err := newScanner[T](db.dialect, rows)
 	if err != nil {
 		return zero, err
 	}

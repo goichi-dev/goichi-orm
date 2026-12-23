@@ -255,6 +255,9 @@ func migrationDirectives(text string) (noTx bool, err error) {
 // All files of one call run on one connection, so a SET in one lasts for the
 // files after it; on a *sql.DB that connection is closed afterwards.
 func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]Migration, error) {
+	if err := db.notOnSQLite("Migrate"); err != nil {
+		return nil, err
+	}
 	if db.cfg.readOnly {
 		return nil, fmt.Errorf("%w: Migrate", ErrReadOnly)
 	}
@@ -337,6 +340,9 @@ func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) (
 // has recorded, in version order, without changing anything and without the
 // lock. A database without the migrations table has applied none.
 func MigrationStatus(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]MigrationState, error) {
+	if err := db.notOnSQLite("MigrationStatus"); err != nil {
+		return nil, err
+	}
 	cfg, err := migrateOptions(opts)
 	if err != nil {
 		return nil, err
@@ -603,7 +609,7 @@ func (db *DB) migrationLock(ctx context.Context, table string) (func() bool, err
 // DELIMITER line, as the mysql client reads it, changes the terminator for
 // stored programs. Statements holding only comments are dropped.
 func splitSQL(d Dialect, s string) ([]string, error) {
-	pg := d.kind == kindPostgres
+	pg, my := d.kind == kindPostgres, d.kind == kindMySQL
 	var out []string
 	delim := ";"
 	start, content := 0, false
@@ -616,8 +622,8 @@ func splitSQL(d Dialect, s string) ([]string, error) {
 	n := len(s)
 	for i := 0; i < n; {
 		c := s[i]
-		if !pg && !content && hasWordPrefix(s[i:], "DELIMITER") {
-			end := skipLine(s, i, pg)
+		if my && !content && hasWordPrefix(s[i:], "DELIMITER") {
+			end := skipLine(s, i, d.kind)
 			nd := strings.TrimSpace(s[i+len("DELIMITER") : end])
 			if nd == "" || strings.ContainsAny(nd, " \t'\"`") {
 				return nil, fmt.Errorf("DELIMITER needs one terminator without spaces or quotes, got %q", nd)
@@ -633,23 +639,23 @@ func splitSQL(d Dialect, s string) ([]string, error) {
 		}
 		switch {
 		case c == '\'':
-			end, ok := skipString(s, i, pg)
+			end, ok := skipString(s, i, d.kind)
 			if !ok {
 				return nil, errors.New("unterminated string literal")
 			}
 			i, content = end, true
 		case c == '"' || (c == '`' && !pg):
-			end, ok := skipQuoted(s, i, c, c == '"' && !pg)
+			end, ok := skipQuoted(s, i, c, c == '"' && my)
 			if !ok {
 				return nil, errors.New("unterminated quoted identifier")
 			}
 			i, content = end, true
-		case c == '-' && i+1 < n && s[i+1] == '-' && (pg || i+2 >= n || s[i+2] <= ' '):
-			i = skipLine(s, i, pg)
-		case c == '#' && !pg:
-			i = skipLine(s, i, pg)
+		case c == '-' && i+1 < n && s[i+1] == '-' && (!my || i+2 >= n || s[i+2] <= ' '):
+			i = skipLine(s, i, d.kind)
+		case c == '#' && my:
+			i = skipLine(s, i, d.kind)
 		case c == '/' && i+1 < n && s[i+1] == '*':
-			if !pg && i+2 < n && (s[i+2] == '!' || (s[i+2] == 'M' && i+3 < n && s[i+3] == '!')) {
+			if my && i+2 < n && (s[i+2] == '!' || (s[i+2] == 'M' && i+3 < n && s[i+3] == '!')) {
 				content = true
 			}
 			end, ok := skipBlock(s, i, pg)
@@ -657,6 +663,12 @@ func splitSQL(d Dialect, s string) ([]string, error) {
 				return nil, errors.New("unterminated comment")
 			}
 			i = end
+		case c == '[' && d.kind == kindSQLite:
+			end := strings.IndexByte(s[i:], ']')
+			if end < 0 {
+				return nil, errors.New("unterminated quoted identifier")
+			}
+			i, content = i+end+1, true
 		case c == '$' && pg && (i == 0 || !isIdent(s[i-1])):
 			end, ok := skipDollarQuote(s, i)
 			if ok {
@@ -691,23 +703,23 @@ func firstWord(d Dialect, s string) string {
 // nextWord returns the word s starts with, after spaces and comments, and what
 // follows it.
 func nextWord(d Dialect, s string) (word, rest string) {
-	pg := d.kind == kindPostgres
+	pg, my := d.kind == kindPostgres, d.kind == kindMySQL
 	i := 0
 	for i < len(s) {
 		switch c := s[i]; {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
 			i++
 		case c == '-' && i+1 < len(s) && s[i+1] == '-':
-			i = skipLine(s, i, pg)
-		case c == '#' && !pg:
-			i = skipLine(s, i, pg)
+			i = skipLine(s, i, d.kind)
+		case c == '#' && my:
+			i = skipLine(s, i, d.kind)
 		case c == '/' && i+1 < len(s) && s[i+1] == '*':
-			if j, ok := execComment(s, i, pg); ok {
+			if j, ok := execComment(s, i, d.kind); ok {
 				i = j
 				continue
 			}
 			i, _ = skipBlock(s, i, pg)
-		case c == '*' && !pg && i+1 < len(s) && s[i+1] == '/':
+		case c == '*' && my && i+1 < len(s) && s[i+1] == '/':
 			i += 2
 		default:
 			j := i

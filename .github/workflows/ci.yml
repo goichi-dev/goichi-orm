@@ -137,6 +137,9 @@ jobs:
         run: go test -run '^$' -fuzz FuzzSplitSQL -fuzztime 1m .
       - name: fuzz the read-only check
         run: go test -run '^$' -fuzz FuzzReadOnly -fuzztime 1m .
+      - name: fuzz the SQL reader against SQLite
+        working-directory: itest
+        run: go test -run '^$' -fuzz FuzzSQLiteReader -fuzztime 1m .
 
   database-versions:
     name: databases (${{ matrix.set }})

@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"cmp"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -82,7 +83,7 @@ func bindIn(d Dialect, query string, args []any, inTx bool) (string, []any, erro
 	if err != nil {
 		return "", nil, err
 	}
-	if !strings.ContainsAny(query, "?$@") {
+	if !strings.ContainsAny(query, "?$@") && (d.kind != kindSQLite || !strings.ContainsAny(query, ":#")) {
 		if len(args) != 0 {
 			return "", nil, fmt.Errorf("orm: %d values given but the query has no placeholders", len(args))
 		}
@@ -451,7 +452,7 @@ func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
 func parse(d Dialect, q string, named bool) (*parsed, error) {
 	p := &parsed{query: q}
-	pg := d.kind == kindPostgres
+	pg, my := d.kind == kindPostgres, d.kind == kindMySQL
 	setStyle := func(s int) error {
 		if p.style != styleNone && p.style != s {
 			return errors.New("orm: a query must use one placeholder style: ?, $1 or @name")
@@ -464,13 +465,13 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 		c := q[i]
 		switch {
 		case c == '\'':
-			end, ok := skipString(q, i, pg)
+			end, ok := skipString(q, i, d.kind)
 			if !ok {
 				return nil, errors.New("orm: unterminated string literal")
 			}
 			i = end
 		case c == '"':
-			end, ok := skipQuoted(q, i, '"', !pg)
+			end, ok := skipQuoted(q, i, '"', my)
 			if !ok {
 				return nil, errors.New("orm: unterminated quoted identifier")
 			}
@@ -481,12 +482,12 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 				return nil, errors.New("orm: unterminated quoted identifier")
 			}
 			i = end
-		case c == '-' && i+1 < n && q[i+1] == '-' && (pg || i+2 >= n || q[i+2] <= ' '):
-			i = skipLine(q, i, pg)
-		case c == '#' && !pg:
-			i = skipLine(q, i, pg)
+		case c == '-' && i+1 < n && q[i+1] == '-' && (!my || i+2 >= n || q[i+2] <= ' '):
+			i = skipLine(q, i, d.kind)
+		case c == '#' && my:
+			i = skipLine(q, i, d.kind)
 		case c == '/' && i+1 < n && q[i+1] == '*':
-			if j, ok := execComment(q, i, pg); ok {
+			if j, ok := execComment(q, i, d.kind); ok {
 				i = j
 				continue
 			}
@@ -519,7 +520,23 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 				return nil, errors.New("orm: unterminated dollar-quoted string")
 			}
 			i++
+		case c == '[' && d.kind == kindSQLite:
+			end := strings.IndexByte(q[i:], ']')
+			if end < 0 {
+				return nil, errors.New("orm: unterminated quoted identifier")
+			}
+			i += end + 1
+		case d.kind == kindSQLite && (c == ':' || c == '#' || c == '$' || c == '@' && (!named || i > 0 && (isIdent(q[i-1]) || q[i-1] == '<' || q[i-1] == '>'))):
+			if err := sqliteParam(q, i, named); err != nil {
+				return nil, err
+			}
+			i++
 		case c == '?':
+			if d.kind == kindSQLite {
+				if err := cmp.Or(sqliteParam(q, i, named), likeEscapes(d, q[:i], q[i+1:])); err != nil {
+					return nil, err
+				}
+			}
 			if i+1 < n && q[i+1] == '?' {
 				p.quests = append(p.quests, i)
 				i += 2
@@ -543,7 +560,7 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 				for j < n && isIdent(q[j]) && q[j] != '$' {
 					j++
 				}
-				if err := setStyle(styleNamed); err != nil {
+				if err := cmp.Or(setStyle(styleNamed), likeEscapes(d, q[:i], q[j:])); err != nil {
 					return nil, err
 				}
 				p.params = append(p.params, param{at: i, end: j, name: q[i+1 : j], pos: position(q[:i], q[j:])})
@@ -608,8 +625,9 @@ func skipQuoted(q string, i int, quote byte, escapes bool) (int, bool) {
 // skipString skips the string whose quote is at i. Postgres joins strings that
 // have a line break between them, and the later parts of an E'..' string still
 // have backslash escapes.
-func skipString(q string, i int, pg bool) (int, bool) {
-	escapes := !pg || (i > 0 && (q[i-1] == 'e' || q[i-1] == 'E') && (i < 2 || !isIdent(q[i-2])))
+func skipString(q string, i int, kind byte) (int, bool) {
+	pg := kind == kindPostgres
+	escapes := kind == kindMySQL || pg && (i > 0 && (q[i-1] == 'e' || q[i-1] == 'E') && (i < 2 || !isIdent(q[i-2])))
 	end, ok := skipQuoted(q, i, '\'', escapes)
 	for ok && pg && escapes {
 		next := nextPart(q, end)
@@ -631,7 +649,7 @@ func nextPart(q string, i int) int {
 		case strings.IndexByte(asciiSpace, c) >= 0:
 			i++
 		case strings.HasPrefix(q[i:], "--"):
-			i = skipLine(q, i, true)
+			i = skipLine(q, i, kindPostgres)
 			line = true
 		case c == '\'' && line:
 			return i
@@ -644,9 +662,9 @@ func nextPart(q string, i int) int {
 
 // skipLine skips a comment to the end of its line, which for Postgres can be a
 // carriage return alone.
-func skipLine(q string, i int, pg bool) int {
+func skipLine(q string, i int, kind byte) int {
 	ends := "\n"
-	if pg {
+	if kind == kindPostgres {
 		ends = "\n\r"
 	}
 	if j := strings.IndexAny(q[i:], ends); j >= 0 {
@@ -658,8 +676,8 @@ func skipLine(q string, i int, pg bool) int {
 // execComment skips the opening of a MySQL /*! or MariaDB /*M! comment, with
 // its version number, and returns where its text starts: the server runs that
 // text, so it is read as SQL, not skipped. ok is false for any other comment.
-func execComment(q string, i int, pg bool) (int, bool) {
-	if pg {
+func execComment(q string, i int, kind byte) (int, bool) {
+	if kind != kindMySQL {
 		return 0, false
 	}
 	j := i + 2

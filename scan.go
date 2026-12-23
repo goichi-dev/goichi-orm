@@ -57,7 +57,7 @@ func Select[T any](ctx context.Context, db *DB, query constSQL, args ...any) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	s, err := newScanner[T](rows)
+	s, err := newScanner[T](db.dialect, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -93,12 +93,13 @@ type scanner struct {
 
 type scanMore struct {
 	json   []jsonDest
+	times  []timeDest
 	cols   []string
 	vals   []any
 	binary []bool
 }
 
-func newScanner[T any](rows *sql.Rows) (*scanner, error) {
+func newScanner[T any](d Dialect, rows *sql.Rows) (*scanner, error) {
 	plan := planFor(reflect.TypeFor[T]())
 	if plan.err != nil {
 		return nil, plan.err
@@ -114,6 +115,10 @@ func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 	if plan.scalar {
 		if len(cols) != 1 {
 			return nil, fmt.Errorf("orm: %d columns cannot be read into %s; select one column or use a struct", len(cols), plan.typ)
+		}
+		if d.kind == kindSQLite && isTimeDest(plan.typ) {
+			s.more = &scanMore{times: make([]timeDest, 1)}
+			s.more.times[0].text = true
 		}
 		return s, nil
 	}
@@ -134,9 +139,20 @@ func newScanner[T any](rows *sql.Rows) (*scanner, error) {
 		s.index[i] = ref.index
 		if ref.json {
 			if s.more == nil {
-				s.more = &scanMore{json: make([]jsonDest, len(cols))}
+				s.more = &scanMore{}
+			}
+			if s.more.json == nil {
+				s.more.json = make([]jsonDest, len(cols))
 			}
 			s.more.json[i].json = true
+		} else if d.kind == kindSQLite && isTimeDest(plan.fieldType(ref.index)) {
+			if s.more == nil {
+				s.more = &scanMore{}
+			}
+			if s.more.times == nil {
+				s.more.times = make([]timeDest, len(cols))
+			}
+			s.more.times[i].text = true
 		}
 	}
 	return s, nil
@@ -193,18 +209,34 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 		v = elem.Elem()
 	}
 	if s.plan.scalar {
-		s.dest[0] = v.Addr().Interface()
+		s.dest[0] = s.to(0, v)
 	} else {
 		for i, index := range s.index {
-			if s.more != nil && s.more.json[i].json {
+			if s.more != nil && s.more.json != nil && s.more.json[i].json {
 				s.more.json[i].to = v.FieldByIndex(index)
 				s.dest[i] = &s.more.json[i]
 				continue
 			}
-			s.dest[i] = v.FieldByIndex(index).Addr().Interface()
+			s.dest[i] = s.to(i, v.FieldByIndex(index))
 		}
 	}
 	return rows.Scan(s.dest...)
+}
+
+func (s *scanner) to(i int, f reflect.Value) any {
+	if s.more != nil && s.more.times != nil && s.more.times[i].text {
+		s.more.times[i].to = f
+		return &s.more.times[i]
+	}
+	return f.Addr().Interface()
+}
+
+func (p *typePlan) fieldType(index []int) reflect.Type {
+	t := p.typ
+	if p.ptr {
+		t = t.Elem()
+	}
+	return t.FieldByIndex(index).Type
 }
 
 func planFor(t reflect.Type) *typePlan {

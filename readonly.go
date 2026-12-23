@@ -49,29 +49,29 @@ func (db *DB) readOnlyErr(q string) error {
 	if !slices.Contains(readStarts, first) {
 		return fmt.Errorf("%w: %s", ErrReadOnly, first)
 	}
-	pg := d.kind == kindPostgres
+	pg, my := d.kind == kindPostgres, d.kind == kindMySQL
 	n := len(q)
 	for i := 0; i < n; {
 		c := q[i]
 		switch {
 		case c == '\'':
-			end, ok := skipString(q, i, pg)
+			end, ok := skipString(q, i, d.kind)
 			if !ok {
 				return errors.New("orm: unterminated string literal")
 			}
 			i = end
 		case c == '"' || (c == '`' && !pg):
-			end, ok := skipQuoted(q, i, c, c == '"' && !pg)
+			end, ok := skipQuoted(q, i, c, c == '"' && my)
 			if !ok {
 				return errors.New("orm: unterminated quoted identifier")
 			}
 			i = end
-		case c == '-' && i+1 < n && q[i+1] == '-' && (pg || i+2 >= n || q[i+2] <= ' '):
-			i = skipLine(q, i, pg)
-		case c == '#' && !pg:
-			i = skipLine(q, i, pg)
+		case c == '-' && i+1 < n && q[i+1] == '-' && (!my || i+2 >= n || q[i+2] <= ' '):
+			i = skipLine(q, i, d.kind)
+		case c == '#' && my:
+			i = skipLine(q, i, d.kind)
 		case c == '/' && i+1 < n && q[i+1] == '*':
-			if !pg && (strings.HasPrefix(q[i:], "/*!") || strings.HasPrefix(q[i:], "/*M!")) {
+			if my && (strings.HasPrefix(q[i:], "/*!") || strings.HasPrefix(q[i:], "/*M!")) {
 				return fmt.Errorf("%w: a /*! comment, which %s runs", ErrReadOnly, d)
 			}
 			end, ok := skipBlock(q, i, pg)
@@ -85,6 +85,12 @@ func (db *DB) readOnlyErr(q string) error {
 				continue
 			}
 			i++
+		case c == '[' && d.kind == kindSQLite:
+			end := strings.IndexByte(q[i:], ']')
+			if end < 0 {
+				return errors.New("orm: unterminated quoted identifier")
+			}
+			i += end + 1
 		case c == ';':
 			if strings.Trim(q[i:], asciiSpace+";") != "" {
 				return errReadMany

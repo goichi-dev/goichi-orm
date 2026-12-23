@@ -80,6 +80,10 @@ func (db *DB) failed(err error) error {
 		return nil
 	}
 	err = dbErr(err)
+	if db.ended != nil && db.dialect.kind == kindSQLite {
+		db.sqliteEnded(err)
+		return err
+	}
 	if db.ended == nil || db.dialect.kind != kindMySQL {
 		return err
 	}
@@ -120,6 +124,9 @@ func (db *DB) endedErr() error {
 }
 
 func errorKind(err error) error {
+	if code, ok := sqliteCode(err); ok {
+		return sqliteErrors[code]
+	}
 	var state interface{ SQLState() string }
 	if errors.As(err, &state) {
 		return stateErrors[state.SQLState()]
@@ -162,10 +169,14 @@ func ownField(v reflect.Value, name string) (reflect.Value, bool) {
 
 // Constraint returns the name of the index or constraint that refused a row
 // (ErrDuplicate, ErrForeignKey), or "" when the database did not say. On MySQL
-// and MariaDB the primary key is "PRIMARY".
+// and MariaDB the primary key is "PRIMARY", and SQLite names the columns, as in
+// "users.email".
 func Constraint(err error) string {
 	if !errors.Is(err, ErrDuplicate) && !errors.Is(err, ErrForeignKey) {
 		return ""
+	}
+	if _, ok := sqliteCode(err); ok {
+		return sqliteConstraint(err.Error())
 	}
 	v, ok := driverError(err)
 	if !ok {

@@ -61,6 +61,8 @@ func CacheStatements(n int) Option {
 func newStatements(q Querier, d Dialect, n int) *statements {
 	sqlDB, ok := q.(*sql.DB)
 	switch {
+	case d.kind == kindSQLite:
+		panic("orm: CacheStatements is for MySQL and MariaDB; SQLite has no round trip to save")
 	case d.kind != kindMySQL:
 		panic("orm: CacheStatements is for MySQL and MariaDB; on Postgres pgx keeps statements prepared itself")
 	case !ok:

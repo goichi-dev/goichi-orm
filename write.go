@@ -64,15 +64,19 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	}
 	var b strings.Builder
 	values := make([]any, 0, len(m.writes))
-	m.insertHead(db.dialect, &b, 1)
-	writeRow(db.dialect, &b, m, rv, &values)
+	if db.dialect.kind == kindSQLite {
+		m.insertRows(db.dialect, &b, func(int) reflect.Value { return rv }, 0, 1, &values)
+	} else {
+		m.insertHead(db.dialect, &b, 1)
+		writeRow(db.dialect, &b, m, rv, &values)
+	}
 	returning := m.autoPK >= 0 && rv.FieldByIndex(m.cols[m.autoPK].index).IsZero()
 	if !returning {
 		_, err := db.run(ctx, b.String(), values)
 		return err
 	}
 	field := rv.FieldByIndex(m.cols[m.autoPK].index)
-	if db.dialect.kind == kindPostgres {
+	if db.dialect.kind != kindMySQL {
 		b.WriteString(" RETURNING ")
 		b.WriteString(m.cols[m.autoPK].quoted.in(db.dialect))
 		rows, err := db.query(ctx, b.String(), values)
@@ -129,30 +133,33 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 			return fmt.Errorf("row %d: %w", i, err)
 		}
 	}
-	perStatement := max(1, maxParams/max(1, len(m.writes)))
+	return m.insertChunks(ctx, db, func(i int) reflect.Value { return reflect.ValueOf(&rows[i]).Elem() }, len(rows), "")
+}
+
+// insertChunks sends n rows and suffix in one INSERT, or in several in one
+// transaction when the database cannot take them at once.
+func (m *model) insertChunks(ctx context.Context, db *DB, row rowAt, n int, suffix string) error {
+	first := m.together(db.dialect, row, 0, n)
 	write := func(db *DB) error {
 		send := db.run
-		if len(rows) > perStatement {
+		if n > first {
 			send = db.send
 		}
-		for start := 0; start < len(rows); start += perStatement {
-			chunk := rows[start:min(start+perStatement, len(rows))]
+		for start, end := 0, first; start < n; {
 			var b strings.Builder
-			values := make([]any, 0, len(chunk)*len(m.writes))
-			m.insertHead(db.dialect, &b, len(chunk))
-			for i := range chunk {
-				if i > 0 {
-					b.WriteString(", ")
-				}
-				writeRow(db.dialect, &b, m, reflect.ValueOf(&chunk[i]).Elem(), &values)
-			}
+			values := make([]any, 0, (end-start)*len(m.writes))
+			m.insertRows(db.dialect, &b, row, start, end, &values)
+			b.WriteString(suffix)
 			if _, err := send(ctx, b.String(), values); err != nil {
 				return err
+			}
+			if start = end; start < n {
+				end += m.together(db.dialect, row, start, n)
 			}
 		}
 		return nil
 	}
-	if len(rows) <= perStatement {
+	if n <= first {
 		return write(db)
 	}
 	return db.Tx(ctx, write)
@@ -252,18 +259,18 @@ func (e Expression) check(d Dialect) error {
 	if strings.TrimSpace(q) == "" {
 		return errors.New("empty")
 	}
-	pg := d.kind == kindPostgres
+	pg, my := d.kind == kindPostgres, d.kind == kindMySQL
 	for i := 0; i < len(q); {
 		c := q[i]
 		switch {
 		case c == '\'':
-			end, ok := skipString(q, i, pg)
+			end, ok := skipString(q, i, d.kind)
 			if !ok {
 				return errors.New("unterminated string literal")
 			}
 			i = end
 		case c == '"' || (c == '`' && !pg):
-			end, ok := skipQuoted(q, i, c, c == '"' && !pg)
+			end, ok := skipQuoted(q, i, c, c == '"' && my)
 			if !ok {
 				return errors.New("unterminated quoted identifier")
 			}
@@ -274,8 +281,14 @@ func (e Expression) check(d Dialect) error {
 				continue
 			}
 			i++
-		case c == '-' && i+1 < len(q) && q[i+1] == '-', c == '/' && i+1 < len(q) && q[i+1] == '*', c == '#' && !pg:
+		case c == '-' && i+1 < len(q) && q[i+1] == '-', c == '/' && i+1 < len(q) && q[i+1] == '*', c == '#' && my:
 			return errors.New("a comment would hide the rest of the statement")
+		case c == '[' && d.kind == kindSQLite:
+			end := strings.IndexByte(q[i:], ']')
+			if end < 0 {
+				return errors.New("unterminated quoted identifier")
+			}
+			i += end + 1
 		case c == ';':
 			return errors.New("a semicolon ends the statement")
 		default:
