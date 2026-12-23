@@ -344,3 +344,36 @@ func TestCacheStatementsCancelledInTx(t *testing.T) {
 		t.Errorf("one cancelled statement broke the next: %v", err)
 	}
 }
+
+func TestCacheStatementsMakeRoomForOthers(t *testing.T) {
+	ctx := context.Background()
+	db, d := stmtDB(t, 4, 1)
+	for range 2 {
+		if _, err := Get[int64](ctx, db, "SELECT a WHERE x = ?", 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail := func(string, bool) error {
+		if d.open.Load() > 1 {
+			return &MySQLError{Number: 1461, Message: "no room"}
+		}
+		return nil
+	}
+	d.fail.Store(&fail)
+	if _, err := Get[int64](ctx, db, "SELECT b WHERE x = ?", 1); err != nil {
+		t.Errorf("a query beside the kept ones: %v", err)
+	}
+	for range 2 {
+		if _, err := Get[int64](ctx, db, "SELECT a WHERE x = ?", 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(ctx, "UPDATE a SET b = ?", 1); err != nil {
+		t.Errorf("an Exec beside the kept ones: %v", err)
+	}
+	always := func(string, bool) error { return &MySQLError{Number: 1461, Message: "no room"} }
+	d.fail.Store(&always)
+	if _, err := Get[int64](ctx, db, "SELECT c WHERE x = ?", 1); err == nil {
+		t.Error("the error of a server that stays full was lost")
+	}
+}

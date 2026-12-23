@@ -154,27 +154,38 @@ func (s *statements) release(st *statement) {
 // refused reports an error that says the server did not run a statement because
 // of how it was prepared, so that it can be sent the plain way.
 func (s *statements) refused(st *statement, err error) bool {
-	if err == nil {
-		return false
-	}
-	var unused []*sql.Stmt
-	s.mu.Lock()
 	switch mysqlNumber(err) {
 	case 1243, 1615:
-		unused = append(unused, s.remove(st))
-	case 1461:
-		for s.order.Len() > 0 {
-			unused = append(unused, s.remove(s.order.Back().Value.(*statement)))
-		}
-	default:
+		s.mu.Lock()
+		unused := s.remove(st)
 		s.mu.Unlock()
-		return false
+		closeStmt(unused)
+		return true
+	case 1461:
+		s.clear()
+		return true
+	}
+	return false
+}
+
+// madeRoom reports whether err says the server holds no more prepared statements
+// and those kept here were given up for it.
+func (s *statements) madeRoom(err error) bool {
+	return s != nil && err != nil && mysqlNumber(err) == 1461 && s.clear()
+}
+
+func (s *statements) clear() bool {
+	var unused []*sql.Stmt
+	s.mu.Lock()
+	n := s.order.Len()
+	for s.order.Len() > 0 {
+		unused = append(unused, s.remove(s.order.Back().Value.(*statement)))
 	}
 	s.mu.Unlock()
 	for _, stmt := range unused {
 		closeStmt(stmt)
 	}
-	return true
+	return n > 0
 }
 
 func closeStmt(stmt *sql.Stmt) {
@@ -208,10 +219,10 @@ func (db *DB) prepared(ctx context.Context, q string, values []any) (*statement,
 		return nil, nil
 	}
 	st := db.stmts.take(ctx, q, !db.inTx)
-	if st == nil || !db.inTx {
-		if st == nil {
-			return nil, nil
-		}
+	switch {
+	case st == nil:
+		return nil, nil
+	case !db.inTx:
 		return st, st.stmt
 	}
 	return st, db.ended.stmts.of(ctx, db.q.(*sql.Tx), st)
@@ -237,7 +248,11 @@ func (db *DB) queryContext(ctx context.Context, q string, values []any) (*sql.Ro
 			return rows, err
 		}
 	}
-	return db.q.QueryContext(ctx, q, values...)
+	rows, err := db.q.QueryContext(ctx, q, values...)
+	if db.stmts.madeRoom(err) {
+		return db.q.QueryContext(ctx, q, values...)
+	}
+	return rows, err
 }
 
 func (db *DB) execContext(ctx context.Context, q string, values []any) (sql.Result, error) {
@@ -247,5 +262,9 @@ func (db *DB) execContext(ctx context.Context, q string, values []any) (sql.Resu
 			return res, err
 		}
 	}
-	return db.q.ExecContext(ctx, q, values...)
+	res, err := db.q.ExecContext(ctx, q, values...)
+	if db.stmts.madeRoom(err) {
+		return db.q.ExecContext(ctx, q, values...)
+	}
+	return res, err
 }
