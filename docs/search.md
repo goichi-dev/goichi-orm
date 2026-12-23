@@ -33,7 +33,7 @@ if errors.Is(err, orm.ErrSort) {
   the listed columns are allowed, each once. Empty input sorts by the first
   one; `cmp.Or(input, "-created_at")` sets another default.
 - `Sort(...).Thai("name")` sorts that column as a Thai dictionary does, on
-  every database; see [Thai order](#thai-order).
+  Postgres, MySQL and MariaDB; on SQLite it is an error. See [Thai order](#thai-order).
 - Conditions are joined with `AND`, each in its own parentheses, so one may
   hold an `OR`. A copy of a `Filter` can be added to without changing the
   original.
@@ -91,7 +91,8 @@ next, err := p.Next(rows, 20) // for ?after=, "" after the last page
   the end of the order. For a join, or a struct without a table, name columns
   that are unique together: `orm.Keyset[Row](sort, after, "p.id")`. Columns
   that are not unique would lose rows.
-- `Thai`, `desc`, several columns and NULL work, on every database.
+- `Thai`, `desc`, several columns and NULL work, on every database but SQLite,
+  which has no `Thai`.
 - Use `p.Order()` and not the `Sort`, and keep the rest of the `WHERE` the same
   from page to page. It goes forward only, with no page numbers.
 - A cursor is text the client can read and change: it holds the sort values of the

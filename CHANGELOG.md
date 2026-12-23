@@ -22,20 +22,22 @@ version is bumped for breaking changes.
   one that comes again takes one round trip instead of two.
 - `orm.D1`: SQLite at Cloudflare. `InsertAll` and `UpsertAll` write all rows or none without
   a transaction, and what D1 would change without an error is refused.
-- `orm.SQLite`: everything but `CacheStatements` on SQLite, with `STRICT` tables and
+- `orm.SQLite`: everything but `CacheStatements` and `Sort().Thai` on SQLite, with `STRICT` tables and
   times kept as UTC text. `Migrate` can make a table anew without deleting the rows
   that point at it.
 
 ### Changed
 
 - The README is short, and its sections are pages in [docs](docs).
-- A program that does not call `Check` is linked without `regexp`: 98 KB less in a gzipped
-  Worker, and less work when it starts.
+- A program that calls none of `Check`, `Draft` and `AutoMigrate` is linked without `regexp`:
+  98 KB less in a gzipped Worker, and less work when it starts.
 
 ### Fixed
 
-- `List` with the `After` of a `Keyset` and another order than its `Order` is an error. The
-  pages left rows out.
+- `??` in the `Where` of an `Index` reaches the database as the operator `?` from `Upsert`,
+  `Draft` and `AutoMigrate` too, not only from `Check`. A placeholder there is an error.
+- `List` and `ListPage` with the `After` of a `Keyset` and another order than its `Order`
+  is an error. The pages left rows out.
 - A `Filter` condition whose parentheses do not match, such as `a = ?) OR (1 = 1`, is an
   error. It left its own parentheses, and the conditions next to it did not hold.
 - `Check` works on a DB with `orm.ReadOnly()`; a declared unique key was `ErrReadOnly`.

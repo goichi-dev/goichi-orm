@@ -51,8 +51,10 @@ A field needs no tag when its column is the name in snake_case.
   tag: `db:"default"`.
 - A `db` tag (sqlx) takes the same form, and is added to the `orm` one.
   GORM's `column`, `type`, `size`, `not null`, `default`, `primaryKey`,
-  `comment`, `unique`, `uniqueIndex`, `index`, `serializer:json`, `->` and `-` are read too, so GORM models work
-  unchanged. Where they disagree `orm` wins, then `db`.
+  `comment`, `unique`, `uniqueIndex`, `index`, `serializer:json`, `->` and `-` are read too, so most GORM models work
+  unchanged. Where they disagree `orm` wins, then `db`. Give a field that holds the
+  rows of another table (`Orders []Order`) `gorm:"-"`, and embed a struct without a name
+  instead of `gorm:"embedded"`: both would be read as a column.
 - An index without a name is `<table>_<columns>_idx`. The columns of an index
   named on several fields come in field order. A column given a position,
   `index=name:1`, goes there, and the others fill the places left in field
@@ -83,6 +85,9 @@ A field needs no tag when its column is the name in snake_case.
   | `bloom`, `hnsw`, `ivfflat`, `rum` | with the extension | no |
   | `fulltext`, `spatial` | no: `gin` on `to_tsvector(...)`, `gist` | yes |
   | `ngram` | no | MySQL: a fulltext index `WITH PARSER ngram`; MariaDB has none |
+
+  SQLite has `btree` alone. For an index that lists no type the database has, `Draft`
+  writes a `TODO`.
 
   ```go
   Tags string `orm:"type=jsonb,index=notes_tags_idx:gin"`         // USING gin

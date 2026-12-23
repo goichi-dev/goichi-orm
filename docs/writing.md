@@ -56,8 +56,8 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   values are parameters. It is written in parentheses, and a comment or a
   semicolon in it is an error: `-- note` would hide the `WHERE` after it and
   change every row. Used anywhere else it is an error.
-- `InsertAll` splits rows so that no statement has more than 65,535 values,
-  and runs the statements in one transaction (a savepoint inside one), so a
+- `InsertAll` splits rows so that no statement has more than 65,535 values (32,766 on
+  SQLite; on [D1](sqlite.md#cloudflare-d1) it is always one statement), and runs the statements in one transaction (a savepoint inside one), so a
   failure leaves no rows behind.
 - Table and column names are quoted (`"order"`, `` `order` ``).
 
@@ -175,7 +175,7 @@ silently inserts a duplicate row.
   func (Login) Indexes() []orm.Index {
   	return []orm.Index{
   		orm.UniqueIndex("logins_email_idx", orm.Lower("email")),               // LOWER(email)
-  		orm.UniqueIndex("tickets_code_idx", orm.Col("code")).Where("active"), // partial (Postgres)
+  		orm.UniqueIndex("tickets_code_idx", orm.Col("code")).Where("active"), // partial (Postgres and SQLite)
   		orm.UniqueIndex("shifts_day_idx", orm.Col("ward"), orm.Col("day").Desc()),
   	}
   }
@@ -194,10 +194,11 @@ silently inserts a duplicate row.
   update. So a struct that has another unique key the rows could hit (the
   primary key counts unless the database numbers it for these rows) is an
   error there, and partial indexes, which they do not have, too. MySQL
-  8.0.19 or later is needed (`AS new` row alias); MariaDB uses `VALUES()`.
+  8.0.19 or later is needed (row alias `AS goichi_new`); MariaDB uses `VALUES()`.
 - Rows are split and run in one transaction like `InsertAll`; new keys are
-  not read back.
-- The text of `Where(...)` goes into the SQL as written and is read with the
-  placeholder rules, so a literal `?` (a JSONB operator) is written `??`.
+  not read back. An empty UUID key is an error, not made as in `Insert`: set it with
+  `uuid.NewV7()`.
+- The text of `Where(...)` goes into the SQL as written, takes no placeholder, and the
+  operator `?` of JSONB is written `??`.
 - A unique key declared in the struct but missing in the table is found by
   [`orm.Check`](migrations.md#checking-structs-against-the-database), not by `Upsert`.

@@ -119,7 +119,8 @@ Every statement with values takes two round trips there, one to prepare it and o
 to run it. With `CacheStatements` the statements that come again stay prepared, and
 take one. Values are still sent apart from the SQL, unlike with the driver's
 `interpolateParams=true`, which writes them into it. On Postgres pgx keeps statements
-itself, so `New` panics there.
+itself, and SQLite has no round trip to save, so `New` panics there. It also panics without a
+`*sql.DB`: of a `*sqlx.DB` give the `DB` field.
 
 - **Mind the server's limit.** Each connection prepares its own, so the server holds
   up to `CacheStatements` times the open connections, added up over every pool of

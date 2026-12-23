@@ -31,7 +31,7 @@ Every change is tested on these servers:
 
 MySQL needs 8.0.19 or later: `Check` and `AutoMigrate` read the `EXPRESSION`
 column of `information_schema.STATISTICS` (8.0.13), and `Upsert` writes the
-`AS new` row alias (8.0.19). MySQL 5.7 is not supported. Older Postgres and
+row alias `AS goichi_new` (8.0.19). MySQL 5.7 is not supported. Older Postgres and
 MariaDB servers are not tested.
 
 SQLite is tested with `modernc.org/sqlite` (SQLite 3.54) only; `Draft` and `Check` need
@@ -138,8 +138,8 @@ sql: SELECT id, name FROM patients WHERE id = $1 (1 values)
 missing: true
 ```
 
-`orm.Postgres`, `orm.MySQL` and `orm.MariaDB` read SQL the same way except
-for the upsert syntax.
+`orm.MySQL` and `orm.MariaDB` read SQL the same way and differ in the upsert
+syntax. `orm.Postgres` and `orm.SQLite` read quotes and comments by their own rules.
 
 ## What it promises
 

@@ -118,7 +118,8 @@ db := orm.New(sqlDB, orm.D1)
 
 D1 is SQLite, so [the section above](#sqlite) holds, with these differences:
 
-- **No transactions.** `Tx`, `TxRetry`, `AutoMigrate` and `Migrate` are errors. One statement
+- **No transactions.** `Tx`, `TxOptions`, `TxRetry`, `AutoMigrate`, `Migrate` and
+  `MigrationStatus` are errors. One statement
   is still all or nothing, and `InsertAll` and `UpsertAll` always send one: rows with more
   than 100 values go as one JSON text, up to 2,000,000 bytes. Rows that differ in which
   `omitzero` columns they leave to the `DEFAULT` need two calls.

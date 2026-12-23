@@ -329,7 +329,7 @@ func sortTerm(s string, columns []constSQL) (name string, desc bool) {
 }
 
 // Thai sorts the named columns, which must be text and among those given to
-// Sort, in the order of a Thai dictionary on every database: a vowel written
+// Sort, in the order of a Thai dictionary (SQLite has none: an error): a vowel written
 // before its consonant sorts after it, so เชียงราย comes between ชุมพร and
 // ไทย and not after ฮ. Without it the order is the column's collation, which on
 // MySQL never does this and on Postgres depends on how the database was made.
