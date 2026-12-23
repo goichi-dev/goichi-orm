@@ -39,7 +39,8 @@ version is bumped for breaking changes.
 - A `Tx` that is rolled back puts back the versions (`orm:"version"`) that `Update` raised in the
   structs. One too high was the version the next writer gave the row, so an `Update` tried again
   with the same struct undid that writer's change without an error, and `TxRetry` could not
-  repeat an `Update`: it got `ErrStale` from its own first attempt.
+  repeat an `Update`: it got `ErrStale` from its own first attempt. The key that `Insert` read
+  back is 0 again too: SQLite gives it to the next row.
 - `??` in the `Where` of an `Index` reaches the database as the operator `?` from `Upsert`,
   `Draft` and `AutoMigrate` too, not only from `Check`. A placeholder there is an error.
 - `List` and `ListPage` with the `After` of a `Keyset` and another order than its `Order`

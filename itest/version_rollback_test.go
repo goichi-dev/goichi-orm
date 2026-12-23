@@ -109,4 +109,17 @@ func checkUndone(t *testing.T, db *orm.DB) {
 	if err != nil || tries != 3 || theirs.Version != 5 {
 		t.Errorf("TxRetry: %d tries, version %d, %v", tries, theirs.Version, err)
 	}
+
+	lost := undoneRow{Note: "lost"}
+	if err := db.Tx(ctx, func(tx *orm.DB) error { return errors.Join(orm.Insert(ctx, tx, &lost), boom) }); !errors.Is(err, boom) || lost.ID != 0 {
+		t.Errorf("the key of a row that was never written: %d, %v", lost.ID, err)
+	}
+	other := undoneRow{Note: "other"}
+	if err := errors.Join(orm.Insert(ctx, db, &other), orm.Insert(ctx, db, &lost)); err != nil || lost.ID == other.ID {
+		t.Errorf("inserting it again: %d next to %d, %v", lost.ID, other.ID, err)
+	}
+	own := undoneRow{ID: 77, Note: "own key"}
+	if err := db.Tx(ctx, func(tx *orm.DB) error { return errors.Join(orm.Insert(ctx, tx, &own), boom) }); !errors.Is(err, boom) || own.ID != 77 {
+		t.Errorf("a key given by the caller: %d, %v", own.ID, err)
+	}
 }

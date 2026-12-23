@@ -103,8 +103,8 @@ type DB struct {
 	// ended is shared by a transaction and the savepoints in it.
 	ended *endedTx
 	stmts *statements
-	// raised is shared like ended, and nil outside Tx.
-	raised *raisedVersions
+	// filled is shared like ended, and nil outside Tx.
+	filled *filledFields
 }
 
 // New returns a DB over q, usually a *sql.DB, for the dialect d.
@@ -286,11 +286,11 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 	}
 	tx := newDB(sqlTx, db.dialect, cfg, true)
 	tx.stmts = db.stmts
-	tx.raised = &raisedVersions{}
+	tx.filled = &filledFields{}
 	committed := false
 	defer func() {
 		if !committed {
-			tx.raised.undo(0)
+			tx.filled.undo(0)
 		}
 	}()
 	done := false
@@ -320,14 +320,14 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	if _, err := db.send(ctx, "SAVEPOINT "+name, nil); err != nil {
 		return err
 	}
-	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1, ended: db.ended, stmts: db.stmts, raised: db.raised}
-	if inner.raised == nil {
-		inner.raised = &raisedVersions{}
+	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1, ended: db.ended, stmts: db.stmts, filled: db.filled}
+	if inner.filled == nil {
+		inner.filled = &filledFields{}
 	}
-	before, kept := len(inner.raised.list), false
+	before, kept := len(inner.filled.list), false
 	defer func() {
 		if !kept {
-			inner.raised.undo(before)
+			inner.filled.undo(before)
 		}
 	}()
 	done := false
