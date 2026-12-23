@@ -7,6 +7,11 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so
+  one that comes again takes one round trip instead of two.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

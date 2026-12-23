@@ -1,0 +1,270 @@
+package orm
+
+import (
+	"container/list"
+	"context"
+	"database/sql"
+	"hash/maphash"
+	"sync"
+)
+
+const (
+	maxCachedSQL = 16 << 10
+	seenSlots    = 1024
+)
+
+// statements holds the prepared statements of a *sql.DB, the least recently
+// used one leaving first.
+type statements struct {
+	db   *sql.DB
+	max  int
+	seed maphash.Seed
+
+	mu    sync.Mutex
+	items map[string]*list.Element
+	order list.List
+	seen  [seenSlots]uint64
+}
+
+type statement struct {
+	query string
+	stmt  *sql.Stmt
+	users int
+	out   bool
+}
+
+// txStatements are the prepared statements a transaction has taken over.
+type txStatements struct {
+	mu    sync.Mutex
+	items map[*statement]*sql.Stmt
+}
+
+// CacheStatements keeps up to n statements prepared on MySQL and MariaDB, where
+// every statement with values otherwise costs a round trip to prepare it and one
+// to run it. Values are still sent apart from the SQL. A statement is prepared
+// when it comes a second time, so SQL that runs once takes no place, and the one
+// unused for longest leaves when a new one needs the room. In a transaction only
+// statements already prepared outside one are used.
+//
+// Each connection of the pool prepares its own, so the server holds up to n
+// times the open connections, for every pool of every process: keep the sum
+// well under its max_prepared_stmt_count (16382 by default). A statement keeps
+// the database and sql_mode its connection had when it was prepared, so do not
+// use this with USE or SET sql_mode on connections of the pool.
+//
+// New panics when q is not a *sql.DB (give the DB field of a *sqlx.DB), when n
+// is not positive, and for Postgres, where pgx keeps statements itself.
+func CacheStatements(n int) Option {
+	return func(c *config) { c.cacheStatements, c.statementLimit = true, n }
+}
+
+func newStatements(q Querier, d Dialect, n int) *statements {
+	sqlDB, ok := q.(*sql.DB)
+	switch {
+	case d.kind != kindMySQL:
+		panic("orm: CacheStatements is for MySQL and MariaDB; on Postgres pgx keeps statements prepared itself")
+	case !ok:
+		panic("orm: CacheStatements needs a *sql.DB")
+	case n <= 0:
+		panic("orm: CacheStatements needs room for at least one statement")
+	}
+	return &statements{db: sqlDB, max: n, seed: maphash.MakeSeed(), items: map[string]*list.Element{}}
+}
+
+// take returns the prepared statement of q for the caller to release, or nil
+// when q is to be sent as it is.
+func (s *statements) take(ctx context.Context, q string, prepare bool) *statement {
+	if len(q) > maxCachedSQL {
+		return nil
+	}
+	s.mu.Lock()
+	if e, ok := s.items[q]; ok {
+		defer s.mu.Unlock()
+		st := e.Value.(*statement)
+		if st.stmt == nil {
+			return nil
+		}
+		s.order.MoveToFront(e)
+		st.users++
+		return st
+	}
+	if !prepare || !s.again(q) {
+		s.mu.Unlock()
+		return nil
+	}
+	st := &statement{query: q, users: 1}
+	s.items[q] = s.order.PushFront(st)
+	var unused *sql.Stmt
+	if s.order.Len() > s.max {
+		unused = s.remove(s.order.Back().Value.(*statement))
+	}
+	s.mu.Unlock()
+	closeStmt(unused)
+
+	stmt, err := s.db.PrepareContext(ctx, q)
+	s.mu.Lock()
+	if err != nil {
+		s.remove(st)
+		s.mu.Unlock()
+		return nil
+	}
+	st.stmt = stmt
+	s.mu.Unlock()
+	return st
+}
+
+// again reports whether q came before, as far as a table of fixed size
+// remembers.
+func (s *statements) again(q string) bool {
+	h := maphash.String(s.seed, q)
+	slot := &s.seen[h%seenSlots]
+	if *slot == h {
+		*slot = 0
+		return true
+	}
+	*slot = h
+	return false
+}
+
+// remove takes st out and returns what to close, nil while st is in use.
+func (s *statements) remove(st *statement) *sql.Stmt {
+	if st.out {
+		return nil
+	}
+	st.out = true
+	s.order.Remove(s.items[st.query])
+	delete(s.items, st.query)
+	if st.users > 0 {
+		return nil
+	}
+	return st.stmt
+}
+
+func (s *statements) release(st *statement) {
+	s.mu.Lock()
+	st.users--
+	var unused *sql.Stmt
+	if st.out && st.users == 0 {
+		unused = st.stmt
+	}
+	s.mu.Unlock()
+	closeStmt(unused)
+}
+
+// refused reports an error that says the server did not run a statement because
+// of how it was prepared, so that it can be sent the plain way.
+func (s *statements) refused(st *statement, err error) bool {
+	switch mysqlNumber(err) {
+	case 1243, 1615:
+		s.mu.Lock()
+		unused := s.remove(st)
+		s.mu.Unlock()
+		closeStmt(unused)
+		return true
+	case 1461:
+		s.clear()
+		return true
+	}
+	return false
+}
+
+// madeRoom reports whether err says the server holds no more prepared statements
+// and those kept here were given up for it.
+func (s *statements) madeRoom(err error) bool {
+	return s != nil && err != nil && mysqlNumber(err) == 1461 && s.clear()
+}
+
+func (s *statements) clear() bool {
+	var unused []*sql.Stmt
+	s.mu.Lock()
+	n := s.order.Len()
+	for s.order.Len() > 0 {
+		unused = append(unused, s.remove(s.order.Back().Value.(*statement)))
+	}
+	s.mu.Unlock()
+	for _, stmt := range unused {
+		closeStmt(stmt)
+	}
+	return n > 0
+}
+
+func closeStmt(stmt *sql.Stmt) {
+	if stmt != nil {
+		_ = stmt.Close()
+	}
+}
+
+func (t *txStatements) of(ctx context.Context, tx *sql.Tx, st *statement) *sql.Stmt {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	stmt, ok := t.items[st]
+	if !ok {
+		stmt = tx.StmtContext(ctx, st.stmt)
+		if t.items == nil {
+			t.items = map[*statement]*sql.Stmt{}
+		}
+		t.items[st] = stmt
+	}
+	return stmt
+}
+
+func (t *txStatements) forget(st *statement) {
+	t.mu.Lock()
+	delete(t.items, st)
+	t.mu.Unlock()
+}
+
+func (db *DB) prepared(ctx context.Context, q string, values []any) (*statement, *sql.Stmt) {
+	if db.stmts == nil || len(values) == 0 {
+		return nil, nil
+	}
+	st := db.stmts.take(ctx, q, !db.inTx)
+	switch {
+	case st == nil:
+		return nil, nil
+	case !db.inTx:
+		return st, st.stmt
+	}
+	return st, db.ended.stmts.of(ctx, db.q.(*sql.Tx), st)
+}
+
+// plain finishes the use of st and reports whether the statement must be sent
+// again without it.
+func (db *DB) plain(st *statement, err error) bool {
+	db.stmts.release(st)
+	if err == nil {
+		return false
+	}
+	if db.inTx {
+		db.ended.stmts.forget(st)
+	}
+	return db.stmts.refused(st, err)
+}
+
+func (db *DB) queryContext(ctx context.Context, q string, values []any) (*sql.Rows, error) {
+	if st, stmt := db.prepared(ctx, q, values); st != nil {
+		rows, err := stmt.QueryContext(ctx, values...)
+		if !db.plain(st, err) {
+			return rows, err
+		}
+	}
+	rows, err := db.q.QueryContext(ctx, q, values...)
+	if db.stmts.madeRoom(err) {
+		return db.q.QueryContext(ctx, q, values...)
+	}
+	return rows, err
+}
+
+func (db *DB) execContext(ctx context.Context, q string, values []any) (sql.Result, error) {
+	if st, stmt := db.prepared(ctx, q, values); st != nil {
+		res, err := stmt.ExecContext(ctx, values...)
+		if !db.plain(st, err) {
+			return res, err
+		}
+	}
+	res, err := db.q.ExecContext(ctx, q, values...)
+	if db.stmts.madeRoom(err) {
+		return db.q.ExecContext(ctx, q, values...)
+	}
+	return res, err
+}
