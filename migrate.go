@@ -260,6 +260,9 @@ func migrationDirectives(text string) (noTx bool, err error) {
 // All files of one call run on one connection, so a SET in one lasts for the
 // files after it; on a *sql.DB that connection is closed afterwards.
 func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]Migration, error) {
+	if db.dialect.d1 {
+		return nil, errD1Migrate("Migrate")
+	}
 	if db.cfg.readOnly {
 		return nil, fmt.Errorf("%w: Migrate", ErrReadOnly)
 	}
@@ -305,6 +308,9 @@ func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]
 // connection is closed and not given back to the pool: a SET in a migration,
 // such as FOREIGN_KEY_CHECKS=0 of a dump, must not reach the app's queries.
 func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) (spent bool, err error)) error {
+	if db.dialect.d1 {
+		return errD1Migrate(what)
+	}
 	if db.inTx {
 		return fmt.Errorf("orm: %s needs a database, not a transaction", what)
 	}
@@ -354,6 +360,9 @@ func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) (
 // has recorded, in version order, without changing anything and without the
 // lock. A database without the migrations table has applied none.
 func MigrationStatus(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]MigrationState, error) {
+	if db.dialect.d1 {
+		return nil, errD1Migrate("Migrate")
+	}
 	cfg, err := migrateOptions(opts)
 	if err != nil {
 		return nil, err

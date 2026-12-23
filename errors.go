@@ -47,6 +47,7 @@ type endedTx struct {
 type dbError struct {
 	err  error
 	kind error
+	d1   bool
 }
 
 // Error is the driver's text, unchanged.
@@ -78,6 +79,9 @@ func dbErr(err error) error {
 func (db *DB) failed(err error) error {
 	if err == nil {
 		return nil
+	}
+	if db.dialect.d1 {
+		return d1Error(err)
 	}
 	err = dbErr(err)
 	if db.ended != nil && db.dialect.kind == kindSQLite {
@@ -175,7 +179,8 @@ func Constraint(err error) string {
 	if !errors.Is(err, ErrDuplicate) && !errors.Is(err, ErrForeignKey) {
 		return ""
 	}
-	if _, ok := sqliteCode(err); ok {
+	known, _ := errors.AsType[*dbError](err)
+	if _, ok := sqliteCode(err); ok || known != nil && known.d1 {
 		return sqliteConstraint(err.Error())
 	}
 	v, ok := driverError(err)

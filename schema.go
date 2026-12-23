@@ -397,13 +397,19 @@ func (m *model) checkUpserts(ctx context.Context, db *DB, problems []problem, mi
 		b.WriteString(m.cols[u.parts[0].col].quoted.in(db.dialect))
 		b.WriteString(") VALUES (NULL)")
 		b.WriteString(m.conflictSQL(db.dialect, &u, nil))
-		err := db.Tx(ctx, func(tx *DB) error {
+		explain := func(tx *DB) error {
 			rows, err := tx.Rows(ctx, constSQL(b.String()))
 			if err != nil {
 				return err
 			}
 			return rows.Close()
-		})
+		}
+		var err error
+		if db.dialect.d1 {
+			err = explain(db)
+		} else {
+			err = db.Tx(ctx, explain)
+		}
 		if err == nil {
 			continue
 		}

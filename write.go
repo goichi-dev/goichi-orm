@@ -107,7 +107,8 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 }
 
 // InsertAll writes rows in as few statements as the database allows, inside
-// one transaction (a savepoint when db is already in one). Columns follow
+// one transaction (a savepoint when db is already in one), and on D1 always in
+// one statement. Columns follow
 // Insert's rules; a zero integer key becomes DEFAULT, but the keys the
 // database gives are not read back.
 func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
@@ -161,6 +162,16 @@ func (m *model) insertChunks(ctx context.Context, db *DB, row rowAt, n int, suff
 	}
 	if n <= first {
 		return write(db)
+	}
+	if db.dialect.d1 {
+		var b strings.Builder
+		text, err := m.insertJSON(&b, row, n)
+		if err != nil {
+			return err
+		}
+		b.WriteString(suffix)
+		_, err = db.run(ctx, b.String(), []any{text})
+		return err
 	}
 	return db.Tx(ctx, write)
 }
