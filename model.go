@@ -252,7 +252,7 @@ func newIdent(name string) ident {
 }
 
 func (n ident) in(d Dialect) string {
-	if d.kind == kindMySQL {
+	if d.kind != kindPostgres {
 		return n.mysql
 	}
 	return n.ansi
@@ -549,7 +549,7 @@ func (c *column) arg(f reflect.Value) any {
 
 func quoteIdent(d Dialect, name string) string {
 	q := byte('"')
-	if d.kind == kindMySQL {
+	if d.kind != kindPostgres {
 		q = '`'
 	}
 	var b strings.Builder

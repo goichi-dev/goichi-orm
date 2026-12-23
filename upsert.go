@@ -124,35 +124,7 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 	if hasUser && m.updatedBy >= 0 && len(set) > 0 && !slices.Contains(set, m.updatedBy) {
 		set = append(set, m.updatedBy)
 	}
-	suffix := m.conflictSQL(db.dialect, target, set)
-	perStatement := max(1, maxParams/max(1, len(m.writes)))
-	write := func(db *DB) error {
-		send := db.run
-		if len(rows) > perStatement {
-			send = db.send
-		}
-		for start := 0; start < len(rows); start += perStatement {
-			chunk := rows[start:min(start+perStatement, len(rows))]
-			var b strings.Builder
-			values := make([]any, 0, len(chunk)*len(m.writes))
-			m.insertHead(db.dialect, &b, len(chunk))
-			for i, rv := range chunk {
-				if i > 0 {
-					b.WriteString(", ")
-				}
-				writeRow(db.dialect, &b, m, rv, &values)
-			}
-			b.WriteString(suffix)
-			if _, err := send(ctx, b.String(), values); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if len(rows) <= perStatement {
-		return write(db)
-	}
-	return db.Tx(ctx, write)
+	return m.insertChunks(ctx, db, func(i int) reflect.Value { return rows[i] }, len(rows), m.conflictSQL(db.dialect, target, set))
 }
 
 func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*uniqueKey, error) {
@@ -333,7 +305,7 @@ func (m *model) conflictSet(c *Conflict, target *uniqueKey) ([]int, error) {
 
 func (m *model) conflictSQL(d Dialect, target *uniqueKey, set []int) string {
 	var b strings.Builder
-	if d.kind == kindPostgres {
+	if d.kind != kindMySQL {
 		b.WriteString(" ON CONFLICT (")
 		for i, p := range target.parts {
 			if i > 0 {

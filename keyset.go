@@ -361,6 +361,9 @@ func (a *afterRow) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 			return fmt.Errorf("orm: %s sorts the ENUM column %s by position but compares it as text, so Keyset cannot continue after it", d, t.column)
 		}
 		c := compared{col: quoteIdent(d, t.column), value: a.values[i], desc: t.desc, nullable: a.fields[i].nullable}
+		if t.thai && d.kind == kindSQLite {
+			return errSQLiteThai
+		}
 		if t.thai {
 			th := c
 			th.col, th.open, th.close = thaiCompare(d, c.col)

@@ -27,6 +27,9 @@ func Unsafe(query string) constSQL { return constSQL(query) }
 
 // checkStatement refuses what ends or starts a transaction behind Tx's back.
 func (db *DB) checkStatement(query string) error {
+	if db.dialect.kind == kindSQLite && isTrigger(db.dialect, query) {
+		return nil
+	}
 	if i := strings.IndexByte(query, ';'); i >= 0 && strings.Trim(query[i:], asciiSpace+";") != "" {
 		if stmts, err := splitSQL(db.dialect, query); err == nil {
 			for _, s := range stmts {
@@ -75,4 +78,18 @@ func (db *DB) checkOne(stmt string) error {
 		return nil
 	}
 	return fmt.Errorf("orm: %s as a statement would reach whichever connection is free, or end a transaction that Tx runs; use Tx", strings.ToUpper(word))
+}
+
+// isTrigger reports CREATE TRIGGER, whose body holds semicolons and ends with
+// END.
+func isTrigger(d Dialect, stmt string) bool {
+	word, rest := nextWord(d, stmt)
+	if !strings.EqualFold(word, "CREATE") {
+		return false
+	}
+	word, rest = nextWord(d, rest)
+	if strings.EqualFold(word, "TEMP") || strings.EqualFold(word, "TEMPORARY") {
+		word, _ = nextWord(d, rest)
+	}
+	return strings.EqualFold(word, "TRIGGER")
 }

@@ -76,6 +76,9 @@ type colSpec struct {
 // written with a new column; the comment of an existing one is left alone, and
 // neither Draft nor Check reports that it differs.
 func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
+	if err := db.notOnSQLite("Draft"); err != nil {
+		return "", err
+	}
 	dr, err := buildDraft(ctx, db, models)
 	if err != nil {
 		return "", err
@@ -97,6 +100,9 @@ func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 // that matter; AutoMigrate suits development and tests. AutoMigratePlan
 // shows what it would run.
 func AutoMigrate(ctx context.Context, db *DB, models ...any) error {
+	if err := db.notOnSQLite("AutoMigrate"); err != nil {
+		return err
+	}
 	if db.cfg.readOnly {
 		return fmt.Errorf("%w: AutoMigrate", ErrReadOnly)
 	}
@@ -133,6 +139,9 @@ func (db *DB) autoMigrate(ctx context.Context, models []any) error {
 // AutoMigratePlan returns the statements AutoMigrate would run now, or the
 // error it would return, without running anything or taking the lock.
 func AutoMigratePlan(ctx context.Context, db *DB, models ...any) ([]string, error) {
+	if err := db.notOnSQLite("AutoMigratePlan"); err != nil {
+		return nil, err
+	}
 	dr, err := buildDraft(ctx, db, models)
 	if err != nil {
 		return nil, err

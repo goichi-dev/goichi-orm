@@ -3,7 +3,7 @@
 [![CI](https://github.com/goichi-dev/goichi-orm/actions/workflows/ci.yml/badge.svg)](https://github.com/goichi-dev/goichi-orm/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/goichi-dev/goichi-orm.svg)](https://pkg.go.dev/github.com/goichi-dev/goichi-orm)
 
-SQL for Postgres and MySQL/MariaDB with the placeholders you already know,
+SQL for Postgres, MySQL/MariaDB and SQLite with the placeholders you already know,
 results scanned into typed structs, transactions that cannot be left open, and
 SQL built from a request refused by the compiler.
 Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
@@ -17,7 +17,7 @@ go get github.com/goichi-dev/goichi-orm
 ```
 
 Go 1.27 or later. The module has no dependencies. It runs on `database/sql`, so you choose the
-driver: pgx's `stdlib`, `lib/pq` or `go-sql-driver/mysql`.
+driver: pgx's `stdlib`, `lib/pq`, `go-sql-driver/mysql` or `modernc.org/sqlite`.
 
 ## Supported databases
 
@@ -33,6 +33,9 @@ MySQL needs 8.0.19 or later: `Check` and `AutoMigrate` read the `EXPRESSION`
 column of `information_schema.STATISTICS` (8.0.13), and `Upsert` writes the
 `AS new` row alias (8.0.19). MySQL 5.7 is not supported. Older Postgres and
 MariaDB servers are not tested.
+
+SQLite is tested with `modernc.org/sqlite` (SQLite 3.54) only, and for reading and
+writing so far: see [SQLite](#sqlite).
 
 ## Example
 
@@ -776,7 +779,7 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   get the default for a zero value, tag the field `orm:"omitzero"`.
   `orm:"readonly"` is never written.
 - A single integer key that is zero is numbered by the database, and `Insert`
-  sets it in the struct (`RETURNING` on Postgres, `LastInsertId` on MySQL).
+  sets it in the struct (`RETURNING` on Postgres and SQLite, `LastInsertId` on MySQL).
   `InsertAll` does not read the new keys back. An empty [UUID](#uuid) key is
   made by `Insert` and `InsertAll` before they write.
 - A zero `CreatedAt` / `UpdatedAt` (`time.Time`) is set to `time.Now()` on
@@ -1410,6 +1413,46 @@ itself, so `New` panics there.
 - A statement keeps the database and `sql_mode` its connection had when it was
   prepared: do not use it with `USE` or `SET sql_mode` on connections of the pool.
 
+## SQLite
+
+```go
+import _ "modernc.org/sqlite" // no cgo
+
+sqlDB, err := sql.Open("sqlite", "file:app.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+db := orm.New(sqlDB, orm.SQLite)
+```
+
+Reading, writing, `Upsert`, `Filter`, `Sort`, `GroupBy`, `Keyset`, `Tx` and the errors
+work as on the other databases. `Check`, `Draft`, `AutoMigrate` and `Migrate` do not
+support SQLite yet and return an error.
+
+- **Turn on `foreign_keys` in the DSN.** SQLite does not check foreign keys without it,
+  and goichi-orm does not notice.
+- **Make tables `STRICT`** (SQLite 3.37). Without it a text goes into an `INTEGER`
+  column as it is.
+- A time is written as text in UTC with six decimals, `2026-12-23 03:00:00.000000`,
+  so that it sorts and compares in the order of time, and next to a
+  `CURRENT_TIMESTAMP`. Use a `TEXT` column, and write every time through goichi-orm:
+  a driver on its own may write another form, which sorts wrong. A text without a
+  zone is read as UTC. A year outside 0 to 9999 is an error.
+- NaN is an error, since SQLite would store NULL.
+- `LIKE ?` needs `ESCAPE '\'`, because SQLite has no escape character until one is
+  named and [`EscapeLike`](#search-and-sort-from-a-request) would find nothing. A
+  query without it is an error. `Contains` and `StartsWith` write it for you.
+- `:name`, `$name`, `#name`, `?1` and `??` are errors. SQLite takes the first four for
+  placeholders, and one without a value can be NULL without a word.
+- `Sort().Thai` is an error: SQLite has no Thai order.
+- SQLite can roll a whole transaction back by itself, for a full disk, a cancelled
+  write or `ON CONFLICT ROLLBACK`, and would then commit each later statement on its
+  own. goichi-orm notices: nothing more runs in that `Tx`, and it returns an error.
+- A locked database is `ErrRetry`. A transaction that reads first and then writes can
+  meet it whatever `busy_timeout` is, so run it with `TxRetry`.
+- The drivers ignore `sql.TxOptions{ReadOnly: true}`; `TxOptions` checks the
+  statements itself, as [`ReadOnly`](#a-db-that-only-reads) does.
+- `InsertAll` starts another `INSERT`, in the same transaction, where the rows leave
+  different columns to their default: SQLite has no `DEFAULT` in `VALUES`.
+- `Constraint` gives the columns, such as `users.email`, and `""` for a foreign key.
+
 ## Seeing the SQL
 
 `orm.OnQuery(fn)` gets every statement as sent (with placeholders), the number
@@ -1439,7 +1482,7 @@ tenth time in one request, once. [`Related`](#rows-that-belong-to-a-list) or
 go test ./...                       # unit tests and the placeholder fuzz seeds
 go test -fuzz FuzzBind -fuzztime 1m # fuzz the placeholder reader
 go test -fuzz FuzzSplitSQL -fuzztime 1m # fuzz the migration statement splitter
-cd itest && go test ./...           # against real databases, skipped without:
+cd itest && go test ./...           # SQLite, and real databases, skipped without:
 #   GOICHI_ORM_POSTGRES="postgres://user:pass@localhost:5432/db?sslmode=disable"
 #   GOICHI_ORM_MYSQL="user:pass@tcp(localhost:3306)/db?parseTime=true&loc=UTC"
 #   GOICHI_ORM_MARIADB="user:pass@tcp(localhost:3307)/db?parseTime=true&loc=UTC"

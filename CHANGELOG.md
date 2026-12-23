@@ -11,6 +11,9 @@ version is bumped for breaking changes.
 
 - `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so
   one that comes again takes one round trip instead of two.
+- `orm.SQLite`: reading, writing, `Upsert`, `Filter`, `Sort`, `GroupBy`, `Keyset`, `Tx`
+  and the errors on SQLite. `Check`, `Draft`, `AutoMigrate` and `Migrate` do not support
+  it yet and return an error.
 
 ## [0.5.0] - 2026-12-22
 

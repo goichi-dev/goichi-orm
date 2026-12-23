@@ -173,7 +173,11 @@ func (c cond) written(d Dialect) (cond, error) {
 			return c, errNull
 		}
 	}
-	return cond{text: constSQL(quoteIdent(d, c.column)) + c.text, args: c.args}, nil
+	text := constSQL(quoteIdent(d, c.column)) + c.text
+	if c.text == likeOp && d.kind == kindSQLite {
+		text += ` ESCAPE '\'`
+	}
+	return cond{text: text, args: c.args}, nil
 }
 
 func isNull(v any) bool {
@@ -194,8 +198,9 @@ func isNull(v any) bool {
 //
 //	f.Add("name LIKE ?", "%"+orm.EscapeLike(name)+"%")
 //
-// It escapes with a backslash, the default on every database; MySQL in
-// NO_BACKSLASH_ESCAPES mode needs LIKE ? ESCAPE '\'.
+// It escapes with a backslash, the default on Postgres, MySQL and MariaDB; MySQL in
+// NO_BACKSLASH_ESCAPES mode and SQLite need LIKE ? ESCAPE '\', without which
+// a query with LIKE ? is an error on SQLite.
 func EscapeLike(text string) string { return likeEscaper.Replace(text) }
 
 // Empty reports whether nothing was added.
@@ -386,6 +391,9 @@ func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
 		dir := ""
 		if t.desc {
 			dir = " DESC"
+		}
+		if t.thai && d.kind == kindSQLite {
+			return errSQLiteThai
 		}
 		if t.thai {
 			writeThai(d, b, quoteIdent(d, t.column), dir)

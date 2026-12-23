@@ -1,4 +1,4 @@
-// Package orm is goichi-orm: SQL for Postgres and MySQL/MariaDB with the
+// Package orm is goichi-orm: SQL for Postgres, MySQL/MariaDB and SQLite with the
 // placeholders people already know, results scanned into typed structs, and
 // transactions that cannot be left open.
 //
@@ -8,7 +8,7 @@
 //	users, err := orm.Select[User](ctx, db, "SELECT * FROM users WHERE id IN (?)", ids)
 //
 // It works on database/sql, so the driver is yours (pgx's stdlib, lib/pq,
-// go-sql-driver/mysql) and so is everything else that speaks database/sql:
+// go-sql-driver/mysql, modernc.org/sqlite) and so is everything else that speaks database/sql:
 // sqlx shares the same *sql.DB and the same transaction through With.
 package orm
 
@@ -23,6 +23,7 @@ import (
 const (
 	kindPostgres byte = iota + 1
 	kindMySQL
+	kindSQLite
 )
 
 var (
@@ -32,16 +33,18 @@ var (
 	MySQL = Dialect{kind: kindMySQL, name: "mysql"}
 	// MariaDB reads SQL as MySQL does; only the upsert syntax differs.
 	MariaDB = Dialect{kind: kindMySQL, name: "mariadb", maria: true}
+	// SQLite (3.35 or later): ? placeholders, times kept as UTC text.
+	SQLite = Dialect{kind: kindSQLite, name: "sqlite"}
 )
 
-// Dialect is the SQL flavour of a database: Postgres, MySQL or MariaDB.
+// Dialect is the SQL flavour of a database: Postgres, MySQL, MariaDB or SQLite.
 type Dialect struct {
 	kind  byte
 	name  string
 	maria bool
 }
 
-// String returns "postgres", "mysql" or "mariadb".
+// String returns "postgres", "mysql", "mariadb" or "sqlite".
 func (d Dialect) String() string { return d.name }
 
 // Querier runs SQL. *sql.DB, *sql.Conn and *sql.Tx satisfy it, and so do
@@ -102,7 +105,7 @@ type DB struct {
 // New returns a DB over q, usually a *sql.DB, for the dialect d.
 func New(q Querier, d Dialect, opts ...Option) *DB {
 	if d.kind == 0 {
-		panic("orm: New needs orm.Postgres, orm.MySQL or orm.MariaDB")
+		panic("orm: New needs orm.Postgres, orm.MySQL, orm.MariaDB or orm.SQLite")
 	}
 	if q == nil {
 		panic("orm: New needs a database")
@@ -201,7 +204,7 @@ func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, err
 	if err := db.readOnlyErr(q); err != nil {
 		return nil, err
 	}
-	values, err := uuidValues(values)
+	values, err := db.driverValues(values)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +222,7 @@ func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, err
 		return nil, err
 	}
 	db.countRepeat(ctx, q)
-	values, err := uuidValues(values)
+	values, err := db.driverValues(values)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +249,8 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
 }
 
 // TxOptions is Tx with isolation level or read-only options. Options cannot be
-// changed inside a transaction.
+// changed inside a transaction. SQLite drivers ignore ReadOnly, so there it is
+// checked as the option ReadOnly does.
 func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB) error) (err error) {
 	if db.inTx {
 		if opts != nil {
@@ -266,7 +270,13 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 	if err != nil {
 		return err
 	}
-	tx := newDB(sqlTx, db.dialect, db.cfg, true)
+	cfg := db.cfg
+	if db.dialect.kind == kindSQLite && opts != nil && opts.ReadOnly && !cfg.readOnly {
+		own := *cfg
+		own.readOnly = true
+		cfg = &own
+	}
+	tx := newDB(sqlTx, db.dialect, cfg, true)
 	tx.stmts = db.stmts
 	done := false
 	defer func() {
@@ -276,7 +286,7 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 	}()
 	if err := fn(tx); err != nil {
 		done = true
-		if rbErr := sqlTx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+		if rbErr := sqlTx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) && tx.endedErr() == nil {
 			return errors.Join(err, rbErr)
 		}
 		return err

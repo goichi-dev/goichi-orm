@@ -87,6 +87,9 @@ type dbIndex struct {
 // table the struct does not declare, since there any unique key starts an
 // upsert's update, and an sql_mode that is not strict.
 func Check(ctx context.Context, db *DB, models ...any) error {
+	if err := db.notOnSQLite("Check"); err != nil {
+		return err
+	}
 	var errs []error
 	if db.dialect.kind == kindMySQL && len(models) > 0 {
 		mode, err := Get[string](ctx, db, "SELECT @@SESSION.sql_mode")
