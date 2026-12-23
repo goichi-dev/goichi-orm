@@ -920,6 +920,11 @@ reads as nil into a pointer, map, slice or interface, and is an error for any
 other type. A key or a version cannot be one, and another GORM serializer
 (`gob`, `unixtime`) is an error.
 
+**MySQL can change the last digit of a long fraction in JSON**, without an error:
+`1.8804968183854522` comes back as `1.880496818385452`. Everyday numbers of up to 15 digits are kept, and
+Postgres, MariaDB and SQLite keep them all. Where every digit counts use a column of its own, or
+a text in the JSON.
+
 ### JSON in a query
 
 | | Postgres (`JSONB`) | MySQL, MariaDB |
