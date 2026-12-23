@@ -234,7 +234,7 @@ func migrationDirectives(text string) (noTx bool, err error) {
 // database has not applied yet, in version order, and returns the ones it
 // applied. db must run on a database (a *sql.DB or *sql.Conn), not inside a
 // transaction. Instances that start together take turns: a database lock
-// (pg_advisory_lock, or GET_LOCK on MySQL and MariaDB) is held while
+// (pg_advisory_lock, GET_LOCK on MySQL and MariaDB, BEGIN IMMEDIATE on SQLite) is held while
 // migrating, so each migration runs once.
 //
 // Nothing runs unless every check passes first: an applied migration whose
@@ -242,7 +242,7 @@ func migrationDirectives(text string) (noTx bool, err error) {
 // dirty, a pending migration older than an applied one (see
 // AllowOutOfOrder), and every pending file must split into statements.
 //
-// On Postgres each file runs in one transaction with its record, so a
+// On Postgres and SQLite each file runs in one transaction with its record, so a
 // failure leaves nothing behind. A file that starts with the comment
 // "-- orm:no-transaction" (for CREATE INDEX CONCURRENTLY and the like) runs
 // statement by statement outside one. MySQL and MariaDB commit most DDL as
@@ -252,12 +252,14 @@ func migrationDirectives(text string) (noTx bool, err error) {
 // to run again until the row is fixed by hand: finish the work and set dirty
 // to false, or undo it and delete the row.
 //
+// SQLite has foreign_keys off while a file runs in a transaction, so that a table
+// can be made anew: with it on, DROP TABLE deletes the rows that point at the
+// table by ON DELETE CASCADE. The keys are checked before the commit, and a file
+// that leaves more rows pointing at nothing than it found is an error.
+//
 // All files of one call run on one connection, so a SET in one lasts for the
 // files after it; on a *sql.DB that connection is closed afterwards.
 func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]Migration, error) {
-	if err := db.notOnSQLite("Migrate"); err != nil {
-		return nil, err
-	}
 	if db.cfg.readOnly {
 		return nil, fmt.Errorf("%w: Migrate", ErrReadOnly)
 	}
@@ -271,6 +273,11 @@ func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]
 	}
 	var done []Migration
 	err = db.locked(ctx, "Migrate", cfg.table, func(cdb *DB) (bool, error) {
+		if db.dialect.kind == kindSQLite {
+			var err error
+			done, err = cdb.migrateSQLite(ctx, cfg, files)
+			return len(done) > 0 || err != nil, err
+		}
 		if err := cdb.createMigrationsTable(ctx, cfg.table); err != nil {
 			return false, err
 		}
@@ -319,6 +326,13 @@ func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) (
 		return fmt.Errorf("orm: %s needs a *sql.DB or *sql.Conn, not %T", what, db.q)
 	}
 	cdb := &DB{q: conn, dialect: db.dialect, cfg: db.cfg}
+	if db.dialect.kind == kindSQLite {
+		spent, err := fn(cdb)
+		if owned && spent && !cdb.inMemory(ctx) {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		return err
+	}
 	unlock, err := cdb.migrationLock(ctx, table)
 	if err != nil {
 		if owned {
@@ -340,9 +354,6 @@ func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) (
 // has recorded, in version order, without changing anything and without the
 // lock. A database without the migrations table has applied none.
 func MigrationStatus(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]MigrationState, error) {
-	if err := db.notOnSQLite("MigrationStatus"); err != nil {
-		return nil, err
-	}
 	cfg, err := migrateOptions(opts)
 	if err != nil {
 		return nil, err
@@ -461,9 +472,9 @@ func pendingMigrations(d Dialect, files []Migration, rows []appliedRow, cfg migr
 			errs = append(errs, fmt.Errorf("orm: migration %s has no SQL", f.File))
 			continue
 		}
-		if d.kind == kindPostgres && !f.NoTransaction {
+		if d.kind != kindMySQL && !f.NoTransaction {
 			for _, s := range stmts {
-				if w := firstWord(d, s); slices.Contains(txControl, w) {
+				if w := firstWord(d, s); slices.Contains(txControl, w) || d.kind == kindSQLite && w == "END" {
 					errs = append(errs, fmt.Errorf("orm: migration %s runs %s; each file already runs in a transaction (or start it with -- orm:no-transaction)", f.File, w))
 					break
 				}
@@ -516,16 +527,22 @@ func (db *DB) applyMigration(ctx context.Context, table string, m pendingMigrati
 }
 
 func (db *DB) nowUTC() string {
-	if db.dialect.kind == kindPostgres {
+	switch db.dialect.kind {
+	case kindPostgres:
 		return "now()"
+	case kindSQLite:
+		return "strftime('%Y-%m-%d %H:%M:%f000', 'now')"
 	}
 	return "UTC_TIMESTAMP(6)"
 }
 
 func (db *DB) appliedQuery(table string) string {
 	at := "to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US')"
-	if db.dialect.kind == kindMySQL {
+	switch db.dialect.kind {
+	case kindMySQL:
 		at = "DATE_FORMAT(applied_at, '%Y-%m-%dT%H:%i:%s.%f')"
+	case kindSQLite:
+		at = "REPLACE(applied_at, ' ', 'T')"
 	}
 	return "SELECT version, name, checksum, dirty, " + at + " AS applied_at FROM " + quoteIdent(db.dialect, table) + " ORDER BY version"
 }
@@ -533,7 +550,11 @@ func (db *DB) appliedQuery(table string) string {
 func (db *DB) createMigrationsTable(ctx context.Context, table string) error {
 	ddl := "CREATE TABLE IF NOT EXISTS " + quoteIdent(db.dialect, table) +
 		" (version BIGINT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, dirty BOOLEAN NOT NULL, applied_at TIMESTAMPTZ NOT NULL, duration_ms BIGINT NOT NULL)"
-	if db.dialect.kind == kindMySQL {
+	switch db.dialect.kind {
+	case kindSQLite:
+		ddl = "CREATE TABLE IF NOT EXISTS " + quoteIdent(db.dialect, table) +
+			" (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, dirty INTEGER NOT NULL, applied_at TEXT NOT NULL, duration_ms INTEGER NOT NULL) STRICT"
+	case kindMySQL:
 		ddl = "CREATE TABLE IF NOT EXISTS " + quoteIdent(db.dialect, table) +
 			" (version BIGINT NOT NULL PRIMARY KEY, name VARCHAR(255) NOT NULL, checksum CHAR(64) NOT NULL, dirty BOOLEAN NOT NULL, applied_at DATETIME(6) NOT NULL, duration_ms BIGINT NOT NULL) CHARACTER SET utf8mb4"
 	}
@@ -547,9 +568,9 @@ func (db *DB) tableExists(ctx context.Context, table string) (bool, error) {
 	if db.dialect.kind == kindPostgres {
 		return Get[bool](ctx, db, "SELECT to_regclass(?) IS NOT NULL", table)
 	}
-	schema, name := "", table
-	if i := strings.IndexByte(table, '.'); i >= 0 {
-		schema, name = table[:i], table[i+1:]
+	schema, name := splitTable(db.dialect, table)
+	if db.dialect.kind == kindSQLite {
+		return Get[bool](ctx, db, constSQL("SELECT COUNT(*) > 0 FROM "+quoteIdent(db.dialect, schema)+".sqlite_schema WHERE type = 'table' AND name = ?"), name)
 	}
 	n, err := Get[int64](ctx, db, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?", schema, name)
 	return n > 0, err
@@ -607,12 +628,13 @@ func (db *DB) migrationLock(ctx context.Context, table string) (func() bool, err
 // splitSQL splits a migration file into statements at semicolons outside
 // strings, quoted names, comments and Postgres dollar quotes. On MySQL a
 // DELIMITER line, as the mysql client reads it, changes the terminator for
-// stored programs. Statements holding only comments are dropped.
+// stored programs, and on SQLite a CREATE TRIGGER goes on to its END. Statements holding only comments are dropped.
 func splitSQL(d Dialect, s string) ([]string, error) {
 	pg, my := d.kind == kindPostgres, d.kind == kindMySQL
 	var out []string
 	delim := ";"
 	start, content := 0, false
+	inner := 0
 	flush := func(end int) {
 		if content {
 			out = append(out, strings.Trim(s[start:end], asciiSpace))
@@ -632,6 +654,11 @@ func splitSQL(d Dialect, s string) ([]string, error) {
 			continue
 		}
 		if strings.HasPrefix(s[i:], delim) {
+			if d.kind == kindSQLite && content && isTrigger(d, s[start:i]) && !endsTrigger(d, s[max(start, inner):i]) {
+				i++
+				inner = i
+				continue
+			}
 			flush(i)
 			i += len(delim)
 			start = i

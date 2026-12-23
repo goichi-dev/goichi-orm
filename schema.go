@@ -71,10 +71,10 @@ type dbIndex struct {
 // Check compares each model, a struct value or pointer with TableName(),
 // with the table in the database and returns every difference found, joined
 // into one error, or nil. Run it at startup or in CI. It reads the catalog
-// only, except on Postgres, where each declared unique key other than the
+// only, except on Postgres and SQLite, where each declared unique key other than the
 // primary key is checked with EXPLAIN INSERT ... ON CONFLICT, the same index
 // inference an Upsert gets; EXPLAIN without ANALYZE runs nothing but needs
-// the INSERT privilege.
+// the INSERT privilege on Postgres.
 //
 // It reports a missing table or column, a column type a field cannot hold,
 // a NULL-able column read into a field that cannot be NULL, a NOT NULL
@@ -85,11 +85,9 @@ type dbIndex struct {
 // GORM options such as where or expression is looked up by name), and on
 // MySQL and MariaDB a unique key of the
 // table the struct does not declare, since there any unique key starts an
-// upsert's update, and an sql_mode that is not strict.
+// upsert's update, and an sql_mode that is not strict. On SQLite it reports a
+// table that is not STRICT, and foreign keys the connection does not check.
 func Check(ctx context.Context, db *DB, models ...any) error {
-	if err := db.notOnSQLite("Check"); err != nil {
-		return err
-	}
 	var errs []error
 	if db.dialect.kind == kindMySQL && len(models) > 0 {
 		mode, err := Get[string](ctx, db, "SELECT @@SESSION.sql_mode")
@@ -100,6 +98,7 @@ func Check(ctx context.Context, db *DB, models ...any) error {
 			errs = append(errs, fmt.Errorf("orm: sql_mode of the connection is not strict, so %s cuts text that is too long and changes numbers that do not fit instead of refusing them; add STRICT_TRANS_TABLES to it, on the server or as sql_mode in the DSN", db.dialect))
 		}
 	}
+	var known []*model
 	for _, v := range models {
 		t := reflect.TypeOf(v)
 		for t != nil && t.Kind() == reflect.Pointer {
@@ -114,6 +113,7 @@ func Check(ctx context.Context, db *DB, models ...any) error {
 			errs = append(errs, err)
 			continue
 		}
+		known = append(known, m)
 		problems, err := m.check(ctx, db)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
@@ -123,23 +123,29 @@ func Check(ctx context.Context, db *DB, models ...any) error {
 			errs = append(errs, fmt.Errorf("orm: %s (%s): %s", m.table, m.typ, p.text))
 		}
 	}
+	if db.dialect.kind == kindSQLite && len(known) > 0 {
+		if err := checkForeignKeysOn(ctx, db, known); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
 }
 
 func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
-	schema, table := "", m.table
-	if i := strings.LastIndexByte(table, '.'); i >= 0 {
-		schema, table = table[:i], table[i+1:]
-	}
+	schema, table := splitTable(db.dialect, m.table)
 	var (
 		cols    []dbColumn
 		pk      []string
 		indexes []dbIndex
+		loose   bool
 		err     error
 	)
-	if db.dialect.kind == kindPostgres {
+	switch db.dialect.kind {
+	case kindPostgres:
 		cols, pk, err = pgCatalog(ctx, db, m.quoted.ansi)
-	} else {
+	case kindSQLite:
+		cols, pk, loose, err = sqliteCatalog(ctx, db, schema, table)
+	default:
 		cols, pk, indexes, err = mysqlCatalog(ctx, db, schema, table)
 	}
 	if err != nil {
@@ -158,6 +164,13 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 	add := func(format string, args ...any) {
 		problems = append(problems, problem{text: fmt.Sprintf(format, args...)})
 	}
+	if loose {
+		add("the table is not STRICT, so a column takes a value of any type, such as a text in an INTEGER; make a new table with STRICT and copy the rows")
+	}
+	fits := fieldFits
+	if db.dialect.kind == kindSQLite {
+		fits = sqliteFits
+	}
 	missing := map[int]bool{}
 	used := make([]bool, len(cols))
 	for ci, c := range m.cols {
@@ -174,7 +187,7 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 			if !hasAny(strings.ToLower(dc.Type), "json", "char", "text") {
 				add("column %s is %s, which a field tagged json cannot read", c.name, dc.Type)
 			}
-		} else if p := fieldFits(f.Type, dc.Type); p != "" {
+		} else if p := fits(f.Type, dc.Type); p != "" {
 			add("column %s is %s, %s", c.name, dc.Type, p)
 		}
 		if dc.Nullable && !canHoldNull(f.Type) {
@@ -183,7 +196,9 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		if dc.Charset.Valid && dc.Charset.String != "utf8mb4" && isText(f.Type) {
 			add("column %s is %s, which cannot hold every character a string can (utf8mb3 has no emoji, latin1 no Thai); convert it to utf8mb4", c.name, dc.Charset.String)
 		}
-		if ci == m.autoPK && !dc.Default {
+		if ci == m.autoPK && !dc.Default && db.dialect.kind == kindSQLite {
+			add("column %s is not an INTEGER PRIMARY KEY, the only column SQLite numbers, so a zero %s cannot be inserted", c.name, f.Name)
+		} else if ci == m.autoPK && !dc.Default {
 			add("column %s has no default, but a zero %s is inserted as DEFAULT; give it an identity, serial or AUTO_INCREMENT, or make the field a non-integer type", c.name, f.Name)
 		}
 	}
@@ -203,8 +218,8 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		}
 		add("primary key is %s, the struct says (%s)", have, strings.Join(want, ", "))
 	}
-	if db.dialect.kind == kindPostgres {
-		problems, err = m.checkPgUniques(ctx, db, problems, missing)
+	if db.dialect.kind != kindMySQL {
+		problems, err = m.checkUpserts(ctx, db, problems, missing)
 	} else {
 		problems = m.checkMySQLUniques(db.dialect, indexes, problems)
 		if err == nil {
@@ -228,14 +243,17 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 		rows []dbIndexColumn
 		err  error
 	)
-	if db.dialect.kind == kindPostgres {
+	switch db.dialect.kind {
+	case kindSQLite:
+		rows, err = Select[dbIndexColumn](ctx, db, "SELECT l.name AS index_name, 'btree' AS method, NOT l.partial AS whole, x.name AS col, x.`desc` AS descending FROM pragma_index_list(?, ?) l JOIN pragma_index_xinfo(l.name, ?) x WHERE x.`key` ORDER BY l.name, x.seqno", table, schema, schema)
+	case kindPostgres:
 		rows, err = Select[dbIndexColumn](ctx, db, `SELECT c.relname AS index_name, am.amname AS method, i.indpred IS NULL AS whole, a.attname AS col,
 			(i.indoption[k.n - 1] & 1) = 1 AS descending
 			FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam
 			CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, n)
 			LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
 			WHERE i.indrelid = to_regclass(?) AND i.indisvalid AND k.n <= i.indnkeyatts ORDER BY c.relname, k.n`, m.quoted.ansi)
-	} else {
+	default:
 		rows, err = Select[dbIndexColumn](ctx, db, `SELECT INDEX_NAME AS index_name, LOWER(INDEX_TYPE) AS method, TRUE AS whole, COLUMN_NAME AS col,
 			COALESCE(COLLATION = 'D', FALSE) AS descending
 			FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
@@ -361,7 +379,9 @@ func normalizeExpr(s string) string {
 	}, strings.ToLower(s))
 }
 
-func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []problem, missing map[int]bool) ([]problem, error) {
+// checkUpserts asks for the plan of an INSERT with ON CONFLICT, which runs
+// nothing and needs the same unique index an Upsert does.
+func (m *model) checkUpserts(ctx context.Context, db *DB, problems []problem, missing map[int]bool) ([]problem, error) {
 	for ui, u := range m.uniques {
 		if u.pk || u.opaque {
 			continue
@@ -387,11 +407,10 @@ func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []problem, 
 		if err == nil {
 			continue
 		}
-		if !strings.Contains(err.Error(), "42P10") && !strings.Contains(err.Error(), "no unique or exclusion constraint") {
+		if !strings.Contains(err.Error(), "42P10") && !strings.Contains(err.Error(), "no unique or exclusion constraint") && !strings.Contains(err.Error(), "does not match any PRIMARY KEY or UNIQUE constraint") {
 			return nil, fmt.Errorf("checking unique key %s: %w", u.name, err)
 		}
-		have, lerr := Select[string](ctx, db, `SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i
-			WHERE i.indrelid = to_regclass(?) AND i.indisunique AND NOT i.indisprimary ORDER BY 1`, m.quoted.ansi)
+		have, lerr := m.uniqueIndexes(ctx, db)
 		if lerr != nil {
 			return nil, lerr
 		}
@@ -402,6 +421,15 @@ func (m *model) checkPgUniques(ctx context.Context, db *DB, problems []problem, 
 		problems = append(problems, problem{text: fmt.Sprintf("no unique index matches %s, so an Upsert on it fails; unique indexes: %s", m.describe(u), list), fix: fixUnique, ref: ui})
 	}
 	return problems, nil
+}
+
+func (m *model) uniqueIndexes(ctx context.Context, db *DB) ([]string, error) {
+	if db.dialect.kind == kindSQLite {
+		schema, table := splitTable(db.dialect, m.table)
+		return Select[string](ctx, db, constSQL("SELECT COALESCE(s.sql, l.name) FROM pragma_index_list(?, ?) l LEFT JOIN "+quoteIdent(db.dialect, schema)+".sqlite_schema s ON s.type = 'index' AND s.name = l.name WHERE l.`unique` AND l.origin <> 'pk' ORDER BY 1"), table, schema)
+	}
+	return Select[string](ctx, db, `SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i
+		WHERE i.indrelid = to_regclass(?) AND i.indisunique AND NOT i.indisprimary ORDER BY 1`, m.quoted.ansi)
 }
 
 func (m *model) checkMySQLUniques(d Dialect, indexes []dbIndex, problems []problem) []problem {

@@ -164,6 +164,13 @@ func TestPendingMigrations(t *testing.T) {
 	}
 }
 
+func TestPostgresAtomicBody(t *testing.T) {
+	f := Migration{Version: 1, File: "1_f.sql", SQL: "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;"}
+	if _, err := pendingMigrations(Postgres, []Migration{f}, nil, migrateConfig{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMigrationsTableOption(t *testing.T) {
 	for _, ok := range []string{"goichi_orm_migrations", "ops.app_migrations", "m2"} {
 		if _, err := migrateOptions([]MigrateOption{MigrationsTable(ok)}); err != nil {

@@ -34,13 +34,6 @@ var (
 	}
 )
 
-func (db *DB) notOnSQLite(what string) error {
-	if db.dialect.kind == kindSQLite {
-		return fmt.Errorf("orm: %s does not support SQLite yet", what)
-	}
-	return nil
-}
-
 func (db *DB) driverValues(values []any) ([]any, error) {
 	values, err := uuidValues(values)
 	if err != nil || db.dialect.kind != kindSQLite {

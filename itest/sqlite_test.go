@@ -274,14 +274,6 @@ func TestSQLiteRefusesWhatWouldBeSilent(t *testing.T) {
 	if _, err := db.Exec(ctx, "SELECT ?", time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)); err == nil {
 		t.Error("year 10000 was sent")
 	}
-	for name, err := range map[string]error{
-		"Check":       orm.Check(ctx, db, liteUser{}),
-		"AutoMigrate": orm.AutoMigrate(ctx, db, liteUser{}),
-	} {
-		if err == nil || !strings.Contains(err.Error(), "SQLite") {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
 	mustExec(t, db, "CREATE TABLE lite_log (n INTEGER) STRICT")
 	mustExec(t, db, "CREATE TRIGGER lite_t AFTER INSERT ON lite_visits BEGIN INSERT INTO lite_log VALUES (1); INSERT INTO lite_log VALUES (2); END")
 	if _, err := db.Exec(ctx, "END"); err == nil {
