@@ -107,6 +107,8 @@ type DB struct {
 	ended *endedTx
 	stmts *statements
 	batch *batch
+	// raised is shared like ended, and nil outside Tx.
+	raised *raisedVersions
 }
 
 // New returns a DB over q, usually a *sql.DB, for the dialect d.
@@ -269,7 +271,7 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
 // TxOptions is Tx with isolation level or read-only options. Options cannot be
 // changed inside a transaction. SQLite drivers ignore ReadOnly, so there it is
 // checked as the option ReadOnly does.
-func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB) error) (err error) {
+func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB) error) error {
 	if db.dialect.d1 {
 		return errD1Tx
 	}
@@ -299,6 +301,13 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 	}
 	tx := newDB(sqlTx, db.dialect, cfg, true)
 	tx.stmts = db.stmts
+	tx.raised = &raisedVersions{}
+	committed := false
+	defer func() {
+		if !committed {
+			tx.raised.undo(0)
+		}
+	}()
 	done := false
 	defer func() {
 		if !done {
@@ -316,7 +325,9 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 		return err
 	}
 	done = true
-	return dbErr(sqlTx.Commit())
+	err = dbErr(sqlTx.Commit())
+	committed = err == nil
+	return err
 }
 
 func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
@@ -324,7 +335,16 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	if _, err := db.send(ctx, "SAVEPOINT "+name, nil); err != nil {
 		return err
 	}
-	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1, ended: db.ended, stmts: db.stmts}
+	inner := &DB{q: db.q, dialect: db.dialect, cfg: db.cfg, inTx: true, depth: db.depth + 1, ended: db.ended, stmts: db.stmts, raised: db.raised}
+	if inner.raised == nil {
+		inner.raised = &raisedVersions{}
+	}
+	before, kept := len(inner.raised.list), false
+	defer func() {
+		if !kept {
+			inner.raised.undo(before)
+		}
+	}()
 	done := false
 	defer func() {
 		if !done {
@@ -349,5 +369,6 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 		_, rbErr := db.send(context.WithoutCancel(ctx), "ROLLBACK TO SAVEPOINT "+name, nil)
 		return errors.Join(err, rbErr)
 	}
+	kept = true
 	return nil
 }

@@ -23,15 +23,16 @@ gofmt -l .                 # must print nothing
 go vet ./...
 staticcheck ./...
 go test -race ./...
-(cd itest && go vet ./... && go test ./...)
+(cd itest && go vet ./... && staticcheck ./... && go test ./...)
+go mod tidy && (cd itest && go mod tidy)   # must change nothing
 ```
 
 ## Tests against real databases
 
 A green unit test proves little about SQL. Every change that touches what is
-sent to a database needs a test in `itest` that runs on Postgres, MySQL and
-MariaDB (each is skipped when its `GOICHI_ORM_*` variable is not set; CI sets
-all three). Show in the pull request that the new test fails without your
+sent to a database needs a test in `itest` that runs on Postgres, MySQL,
+MariaDB and SQLite (the first three are skipped when their `GOICHI_ORM_*` variable is not set; CI
+sets all three). Show in the pull request that the new test fails without your
 change.
 
 Changes to the placeholder reader (`params.go`) also need:

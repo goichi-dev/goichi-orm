@@ -468,7 +468,12 @@ func (dr *draft) createUnique(m *model, ui int) {
 	}
 	s := "CREATE UNIQUE INDEX " + indexOn(dr.d, m, u.name) + " (" + strings.Join(parts, ", ") + ")"
 	if u.where != "" {
-		s += " WHERE " + u.where
+		where, err := indexWhere(dr.d, u.where)
+		if err != nil {
+			dr.todo(m, "index %s: %v", u.name, err)
+			return
+		}
+		s += " WHERE " + where
 	}
 	dr.stmts = append(dr.stmts, s)
 }

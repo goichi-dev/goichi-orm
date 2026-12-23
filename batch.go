@@ -93,9 +93,14 @@ func (db *DB) Batch(ctx context.Context, fn func(b *DB) error) error {
 	case db.cfg.batch == nil:
 		return errors.New("orm: Batch needs the option D1Batch, as database/sql has no way to reach batch() of D1")
 	}
-	q := &batchQueue{}
-	defer func() { q.ended = true }()
-	if err := fn(&DB{q: batchQuerier{}, dialect: db.dialect, cfg: db.cfg, inTx: true, batch: &batch{batchQueue: q}}); err != nil {
+	q, raised, written := &batchQueue{}, &raisedVersions{}, false
+	defer func() {
+		q.ended = true
+		if !written {
+			raised.undo(0)
+		}
+	}()
+	if err := fn(&DB{q: batchQuerier{}, dialect: db.dialect, cfg: db.cfg, inTx: true, batch: &batch{batchQueue: q}, raised: raised}); err != nil {
 		return err
 	}
 	q.ended = true
@@ -115,6 +120,7 @@ func (db *DB) Batch(ctx context.Context, fn func(b *DB) error) error {
 		}
 		db.report(strings.Join(texts, ";\n"), n, start, err)
 	}
+	written = err == nil
 	return q.failed(err)
 }
 

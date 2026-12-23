@@ -235,6 +235,38 @@ func TestD1Batch(t *testing.T) {
 	}
 }
 
+// TestD1BatchVersion loses a race and tries again with the same struct. The version
+// raised for the batch that failed is the one the winner gave the row.
+func TestD1BatchVersion(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openBatch(t)
+	mine := batchOrder{Note: "first"}
+	if err := orm.Insert(ctx, db, &mine); err != nil {
+		t.Fatal(err)
+	}
+	theirs := mine
+	theirs.Note = "theirs"
+	if _, err := orm.Update(ctx, db, &theirs, "note"); err != nil {
+		t.Fatal(err)
+	}
+	save := func(b *orm.DB) error { _, err := orm.Update(ctx, b, &mine, "note"); return err }
+	for try := range 3 {
+		if err := db.Batch(ctx, save); !errors.Is(err, orm.ErrStale) || mine.Ver != 1 {
+			t.Fatalf("try %d: version %d, %v", try+1, mine.Ver, err)
+		}
+	}
+	if err := db.Batch(ctx, func(b *orm.DB) error { return errors.Join(save(b), errors.New("boom")) }); err == nil || mine.Ver != 1 {
+		t.Errorf("after an error of the function: version %d, %v", mine.Ver, err)
+	}
+	mine = theirs
+	if err := db.Batch(ctx, func(b *orm.DB) error { return errors.Join(save(b), save(b)) }); err != nil || mine.Ver != 4 {
+		t.Errorf("two updates: version %d, %v", mine.Ver, err)
+	}
+	if back, err := orm.Find[batchOrder](ctx, db, mine.ID); err != nil || back.Ver != 4 || back.Note != "theirs" {
+		t.Errorf("the row: %+v, %v", back, err)
+	}
+}
+
 // TestD1BatchRandom compares batches with a model of the table kept in Go, where
 // one bad statement must undo all of them.
 func TestD1BatchRandom(t *testing.T) {

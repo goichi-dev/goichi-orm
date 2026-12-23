@@ -124,7 +124,11 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 	if hasUser && m.updatedBy >= 0 && len(set) > 0 && !slices.Contains(set, m.updatedBy) {
 		set = append(set, m.updatedBy)
 	}
-	return m.insertChunks(ctx, db, func(i int) reflect.Value { return rows[i] }, len(rows), m.conflictSQL(db.dialect, target, set))
+	on := *target
+	if on.where, err = indexWhere(db.dialect, on.where); err != nil {
+		return fmt.Errorf("orm: %s: %w", target.name, err)
+	}
+	return m.insertChunks(ctx, db, func(i int) reflect.Value { return rows[i] }, len(rows), m.conflictSQL(db.dialect, &on, set))
 }
 
 func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*uniqueKey, error) {
@@ -301,6 +305,22 @@ func (m *model) conflictSet(c *Conflict, target *uniqueKey) ([]int, error) {
 		return nil, fmt.Errorf("orm: %s has no columns to update on conflict; use DoNothing", m.typ)
 	}
 	return set, nil
+}
+
+// indexWhere is the condition of a partial index as the database reads it: ??
+// is the operator ?, as in every other SQL text.
+func indexWhere(d Dialect, where string) (string, error) {
+	if where == "" {
+		return "", nil
+	}
+	p, err := parseCached(d, where, false)
+	if err != nil {
+		return "", err
+	}
+	if len(p.params) > 0 || p.maxNum > 0 {
+		return "", errIndexValue
+	}
+	return p.literal(), nil
 }
 
 func (m *model) conflictSQL(d Dialect, target *uniqueKey, set []int) string {

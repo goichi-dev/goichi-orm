@@ -230,3 +230,25 @@ func TestUniqueTaggedTwiceIsOneKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIndexWhere(t *testing.T) {
+	for _, c := range []struct {
+		d           Dialect
+		where, want string
+		fails       bool
+	}{
+		{Postgres, "", "", false},
+		{Postgres, "doc ?? 'a??'", "doc ? 'a??'", false},
+		{Postgres, "doc ??| array['x'] AND n > 1", "doc ?| array['x'] AND n > 1", false},
+		{SQLite, "note <> '?'", "note <> '?'", false},
+		{Postgres, "n = ?", "", true},
+		{Postgres, "n = $1", "", true},
+		{SQLite, "n = ?", "", true},
+		{Postgres, "n = 'x", "", true},
+	} {
+		got, err := indexWhere(c.d, c.where)
+		if got != c.want || (err != nil) != c.fails {
+			t.Errorf("%s %q: %q %v", c.d, c.where, got, err)
+		}
+	}
+}
