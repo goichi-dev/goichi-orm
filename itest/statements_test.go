@@ -181,11 +181,11 @@ func TestCacheStatementsKinds(t *testing.T) {
 		mustExec(t, plain, "INSERT INTO orm_kinds VALUES (1, 'ไทย'), (2, '2026-12-23 01:02:03.000000'), (3, '0')")
 		name := "ไทย"
 		values := []any{5, nil, name, 0.5, "😀", true, &name, uint64(1 << 63), []byte("ไทย"), time.Date(2026, 12, 23, 1, 2, 3, 0, time.UTC),
-			orm.NewDate(2026, 1, 2), sql.NullString{}, sql.NullString{String: "😀", Valid: true}, -3}
+			orm.NewDate(2026, 1, 2), sql.NullString{}, sql.NullString{String: "😀", Valid: true}, -3, "12", "a", "1.5"}
 		for range 3 {
 			for i := range values {
 				for j, v := range []any{values[i], values[(i*5+3)%len(values)], values[i], values[i]} {
-					for _, q := range []string{"SELECT ? AS v", "SELECT CONCAT(?, 'x') AS v", "SELECT id FROM orm_kinds WHERE s = ? ORDER BY id"} {
+					for _, q := range []string{"SELECT ? AS v", "SELECT CONCAT(?, 'x') AS v", "SELECT id FROM orm_kinds WHERE s = ? ORDER BY id", "SELECT id FROM orm_kinds WHERE id > ? ORDER BY id", "SELECT ? + 1 AS v"} {
 						want, e1 := orm.Select[map[string]any](ctx, plain, orm.Unsafe(q), v)
 						got, e2 := orm.Select[map[string]any](ctx, kept, orm.Unsafe(q), v)
 						if fmt.Sprint(e1) != fmt.Sprint(e2) || !reflect.DeepEqual(got, want) {

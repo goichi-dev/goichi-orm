@@ -385,14 +385,14 @@ func TestValueKinds(t *testing.T) {
 	var unset *Date
 	text := "a"
 	now := time.Now()
-	in := []any{1, uint8(2), 1.5, true, "a", name("a"), []byte("a"), []byte(nil), nil, none, unset, &text, now, &now,
+	in := []any{1, uint8(2), 1.5, true, "a", name("a"), []byte("a"), []byte("1"), "", "12", "-1", "2026-01-02", []byte(nil), nil, none, unset, &text, now, &now,
 		sql.NullString{}, sql.NullString{String: "a", Valid: true}, sql.NullInt64{Int64: 1, Valid: true}, NewDate(2026, 1, 2), json.RawMessage("{}")}
 	out, kinds, ok := valueKinds(in, nil)
-	if !ok || string(kinds) != "iufbssynnnnsttnsisy" {
+	if !ok || string(kinds) != "iufbssSDedppnnnnsttnsipS" {
 		t.Errorf("got %s %t", kinds, ok)
 	}
-	if in[15] != (sql.NullString{String: "a", Valid: true}) || out[15] != "a" {
-		t.Errorf("the caller's values changed, or the held one is not used: %v %v", in[15], out[15])
+	if in[20] != (sql.NullString{String: "a", Valid: true}) || out[20] != "a" {
+		t.Errorf("the caller's values changed, or the held one is not used: %v %v", in[20], out[20])
 	}
 	if _, _, ok := valueKinds([]any{struct{}{}}, nil); ok {
 		t.Error("a value of an unknown kind took a kept statement")

@@ -1411,10 +1411,12 @@ itself, so `New` panics there.
   own when it meets that error, which does not help the others in time.
 - A statement is prepared when it comes a second time, so a list `IN (?)` of a new
   length each time, or a report built once, takes no place.
-- A statement is kept for each combination of the kinds of its values, NULL being one:
-  MySQL settles what a parameter is at the first run, and would read a text after a
-  number as 0 without an error. An `INSERT` with many columns that may be NULL takes more
-  places.
+- A statement is kept for each combination of the kinds of its values. NULL is one, and so
+  is a text of digits: MySQL settles what a parameter is at the first run, and would read
+  a text after a number as 0 without an error. An `INSERT` with many columns that may be
+  NULL takes more places.
+- Give a value of the column's type. MySQL can answer a number compared with a `DATETIME`
+  column, or `''` with a number, otherwise at the second run than at the first.
 - Do not add `interpolateParams=true`: it already saves the round trip, and a column read into a
   `map[string]any` could then change its type from one query to the next.
 - In a transaction only statements already prepared outside one are used, as preparing

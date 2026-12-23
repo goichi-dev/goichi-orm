@@ -165,7 +165,7 @@ func (s *statements) release(st *statement) {
 // of how it was prepared, so that it can be sent the plain way.
 func (s *statements) refused(st *statement, err error) bool {
 	switch mysqlNumber(err) {
-	case 1243, 1615:
+	case 1243, 1615, 3988:
 		s.mu.Lock()
 		unused := s.remove(st)
 		s.mu.Unlock()
@@ -272,11 +272,16 @@ func valueKinds(values []any, kinds []byte) (out []any, _ []byte, ok bool) {
 }
 
 func valueKind(v any) byte {
-	switch v.(type) {
+	switch x := v.(type) {
 	case nil:
 		return 'n'
 	case string:
-		return 's'
+		return textKind(x)
+	case []byte:
+		if x == nil {
+			return 'n'
+		}
+		return textKind(x) - 'a' + 'A'
 	case time.Time:
 		return 't'
 	}
@@ -296,7 +301,7 @@ func valueKind(v any) byte {
 	case reflect.Float32, reflect.Float64:
 		return 'f'
 	case reflect.String:
-		return 's'
+		return textKind(rv.String())
 	case reflect.Slice:
 		if rv.Type().Elem().Kind() != reflect.Uint8 {
 			return 0
@@ -304,9 +309,30 @@ func valueKind(v any) byte {
 		if rv.IsNil() {
 			return 'n'
 		}
-		return 'y'
+		return textKind(rv.Bytes()) - 'a' + 'A'
 	}
 	return 0
+}
+
+// textKind tells texts apart that MySQL reads differently where it wants a number
+// or a time, as it settles that from the first one too.
+func textKind[T string | []byte](s T) byte {
+	if len(s) == 0 {
+		return 'e'
+	}
+	digits := 0
+	for i := range len(s) {
+		if isDigit(s[i]) {
+			digits++
+		}
+	}
+	switch c := s[0]; {
+	case digits == len(s) && digits <= 18:
+		return 'd'
+	case isDigit(c), c == '-', c == '+', c == '.', c <= ' ':
+		return 'p'
+	}
+	return 's'
 }
 
 // plain finishes the use of st and reports whether the statement must be sent
