@@ -229,3 +229,42 @@ func TestUpsertOnPartialIndex(t *testing.T) {
 		}
 	})
 }
+
+type jsonbWhere struct {
+	ID   int64
+	Code string
+	Doc  string `orm:"type=jsonb"`
+	Note string
+}
+
+func (jsonbWhere) TableName() string { return "orm_ward_docs" }
+
+func (jsonbWhere) Indexes() []orm.Index {
+	return []orm.Index{orm.UniqueIndex("orm_ward_docs_code_idx", orm.Col("code")).Where("doc ?? 'ward'")}
+}
+
+func TestIndexWhereWithTheQuestionMarkOperator(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		if d != orm.Postgres {
+			t.Skip("the operator is one of Postgres")
+		}
+		ctx, db := context.Background(), orm.New(sqlDB, d)
+		mustExec(t, db, "DROP TABLE IF EXISTS orm_ward_docs")
+		t.Cleanup(func() { mustExec(t, db, "DROP TABLE IF EXISTS orm_ward_docs") })
+		if err := orm.AutoMigrate(ctx, db, jsonbWhere{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Check(ctx, db, jsonbWhere{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []jsonbWhere{{Code: "a", Doc: `{"ward": 1}`, Note: "one"}, {Code: "a", Doc: `{"ward": 1}`, Note: "two"}, {Code: "a", Doc: `{}`, Note: "no ward"}} {
+			if err := orm.Upsert(ctx, db, &r, orm.OnConflictIndex("orm_ward_docs_code_idx").DoUpdate("note")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		notes, err := orm.Select[string](ctx, db, "SELECT note FROM orm_ward_docs ORDER BY id")
+		if err != nil || strings.Join(notes, ",") != "two,no ward" {
+			t.Fatalf("%v %v", notes, err)
+		}
+	})
+}
