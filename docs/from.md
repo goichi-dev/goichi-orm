@@ -72,8 +72,10 @@ _, err = q.Delete(ctx)
   `q.SortBy(input, "name", "created_at")` takes `name`, `-created_at` and nothing else; see
   [Search and sort from a request](search.md#search-and-sort-from-a-request).
 - `Contains` and `StartsWith` with an empty text are an error: every row has it.
-- A nil value in `Eq` and the like is an error, since nothing equals NULL. So is a value of
-  another kind than the field, such as `"12abc"` for an `int64`, which MySQL reads as 12.
+- A nil value in `Eq` and the like, or in `Where("phone = ?", nil)`, is an error, since
+  nothing equals NULL: use `Null`. `Where("? IS NULL OR name = ?", v, v)` is fine.
+- A value of another kind than the field is an error too, such as `"12abc"` for an `int64`,
+  which MySQL reads as 12.
 - `NotEq` and `NotIn` leave out the rows with NULL in that column, as SQL does.
 - `Page` counts from page 1 and runs two queries. For a list that is only scrolled
   [`Keyset`](search.md#page-by-page) is faster: `q.Sort(p.Order()).Filter(p.After()).Limit(20)`,

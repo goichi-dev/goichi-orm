@@ -34,6 +34,8 @@ version is bumped for breaking changes.
 
 ### Fixed
 
+- `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It
+  found no rows, since nothing equals NULL. `? IS NULL OR name = ?` and `<=>` work as before.
 - `??` in the `Where` of an `Index` reaches the database as the operator `?` from `Upsert`,
   `Draft` and `AutoMigrate` too, not only from `Check`. A placeholder there is an error.
 - `List` and `ListPage` with the `After` of a `Keyset` and another order than its `Order`
