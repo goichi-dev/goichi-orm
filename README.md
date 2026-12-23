@@ -140,7 +140,12 @@ _, err = q.Delete(ctx)
   one as it was, so one `q` serves the list, its count and the next search without their
   conditions mixing. `q.Where(...)` on a line of its own adds nothing, and
   a `q.Delete(ctx)` after it removes more rows than meant. Neither the compiler nor
-  `go vet` reports that.
+  `go vet` reports that, so run `ormvet`, which does, in your CI:
+
+  ```sh
+  go get -tool github.com/goichi-dev/goichi-orm/cmd/ormvet   # once
+  go tool ormvet ./...
+  ```
 - All conditions must be met. Without any, `All` reads the whole table, while `One`,
   `Update` and `Delete` are `ErrNoCondition`; `Where("1 = 1")` says every row.
 - `Limit` or `Offset` before `Count`, `Exists`, `One`, `Page`, `Update` or `Delete` is an
@@ -198,7 +203,8 @@ What works otherwise than in GORM:
 - `Delete` removes the row. There is no `DeletedAt`: write `Null("deleted_at")` and an
   `Update` yourself.
 - A query with a condition or an order built by joining strings does not compile.
-- `q.Where(...)` does not change `q`: write `q = q.Where(...)`.
+- `q.Where(...)` does not change `q`: write `q = q.Where(...)`, and let `go tool ormvet ./...`
+  find where it was forgotten.
 - There are no hooks and no associations that are saved along.
 
 ## Placeholders
