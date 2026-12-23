@@ -102,58 +102,104 @@ func (Patient) TableName() string { return "patients" }
 
 // write
 p := Patient{Name: "สมชาย", Hosp: "10001", Born: orm.NewDate(1990, time.May, 4)}
-err := orm.Insert(ctx, db, &p)             // p.ID is set
-err = orm.InsertAll(ctx, db, []Patient{{Name: "มาลี", Hosp: "10001"}, {Name: "Mary", Hosp: "10002"}})
+err := db.Insert(ctx, &p)                  // p.ID is set
+err = db.InsertAll(ctx, patients)          // a slice, in one transaction
 p.Name = "สมชาย ใจดี"
-_, err = orm.Update(ctx, db, &p, "name")   // this column only
-_, err = orm.Delete(ctx, db, &p)
+_, err = db.Update(ctx, &p, "name")        // this column only
+_, err = db.Delete(ctx, &p)
 
 // read by key
-p, err = orm.Find[Patient](ctx, db, 7)                     // sql.ErrNoRows when there is none
-some, err := orm.FindAll[Patient](ctx, db, []int64{7, 8})
+p, err = db.Find[Patient](ctx, 7)          // sql.ErrNoRows when there is none
 
 // read by condition
-var f orm.Filter
-f.Eq("hosp", "10001")
-f.Gte("born", orm.NewDate(1990, time.January, 1))
-f.NotNull("phone")
-if q := r.URL.Query().Get("q"); q != "" {
-	f.Contains("name", q)
+q := db.From[Patient]().Where("hosp = ?", "10001").NotNull("phone")
+if name := r.URL.Query().Get("name"); name != "" {
+	q = q.Contains("name", name)
 }
-list, err := orm.List[Patient](ctx, db, orm.Sort("-id", "id"), 20, f)           // the newest 20
-page, total, err := orm.ListPage[Patient](ctx, db, orm.Sort("name", "name"), 3, 20, f) // page 3 of 20 rows
-n, err := orm.Count[Patient](ctx, db, f)
-found, err := orm.Exists[Patient](ctx, db, f)
-one, err := orm.One[Patient](ctx, db, orm.Where("phone = ?", phone)) // two rows are orm.ErrManyRows
+list, err := q.OrderBy("id DESC").Limit(20).All(ctx)      // the newest 20
+page, total, err := q.OrderBy("name").Page(ctx, 3, 20)    // page 3 of 20 rows, and how many in all
+n, err := q.Count(ctx)
+found, err := q.Exists(ctx)
+first, err := q.OrderBy("born").First(ctx)
+one, err := db.From[Patient]().Eq("phone", phone).One(ctx) // two rows are orm.ErrManyRows
 
 // change or remove many
-_, err = orm.UpdateWhere[Patient](ctx, db, map[string]any{"hosp": "10002"}, "?", f)
-_, err = orm.DeleteWhere[Patient](ctx, db, "?", f)
+_, err = q.Update(ctx, map[string]any{"hosp": "10002"})
+_, err = q.Delete(ctx)
 ```
 
-| Filter | SQL |
+| Condition | SQL |
 |---|---|
+| `Where` | any condition, an `OR` included: `Where("hosp = ? OR ward = ?", a, b)` |
 | `Eq` `NotEq` `Gt` `Gte` `Lt` `Lte` | `=` `<>` `>` `>=` `<` `<=` |
 | `In` `NotIn` | `IN (...)` `NOT IN (...)`, from a slice; an empty one is `ErrEmptyList` |
 | `Null` `NotNull` | `IS NULL` `IS NOT NULL` |
 | `Contains` `StartsWith` | `LIKE '%x%'` `LIKE 'x%'`; a `%` or `_` in the text matches itself |
-| `Add` | any condition, an `OR` included: `f.Add("hosp = ? OR ward = ?", a, b)` |
 
-- The conditions of a `Filter`, and several Filters, must all be met. The same
-  one serves a `List`, its `Count` and a `Select` of your own.
+- **Write `q = q.Where(...)`.** Every step returns a new query and leaves the old
+  one as it was, so one `q` serves the list, its count and the next search without their
+  conditions mixing. `q.Where(...)` on a line of its own adds nothing, and
+  a `q.Delete(ctx)` after it removes more rows than meant. Neither the compiler nor
+  `go vet` reports that.
+- All conditions must be met. Without any, `All` reads the whole table, while `One`,
+  `Update` and `Delete` are `ErrNoCondition`; `Where("1 = 1")` says every row.
+- `Limit` or `Offset` before `Count`, `Exists`, `One`, `Page`, `Update` or `Delete` is an
+  error, since they work on every row that meets the conditions.
+- `First`, `Page` and `Limit` sort by the primary key when there is no `OrderBy`.
+- `OrderBy` takes a constant. For an order the client picks give a list it may pick from:
+  `q.Sort(orm.Sort(input, "name", "created_at"))`; see
+  [Search and sort from a request](#search-and-sort-from-a-request).
 - `Contains` and `StartsWith` with an empty text are an error: every row has it.
-- A nil value is an error, since nothing equals NULL. So is a value of another kind
-  than the field, such as `"12abc"` for an `int64`, which MySQL reads as 12.
+- A nil value in `Eq` and the like is an error, since nothing equals NULL. So is a value of
+  another kind than the field, such as `"12abc"` for an `int64`, which MySQL reads as 12.
 - `NotEq` and `NotIn` leave out the rows with NULL in that column, as SQL does.
-- `List` wants a limit; `orm.NoLimit` reads every row. With an empty `Filter` it is
-  every row of the table, while `One`, `UpdateWhere` and `DeleteWhere` are then
-  `ErrNoCondition`.
-- `ListPage` counts from page 1 and runs two queries. For a list that is only
-  scrolled [`Keyset`](#page-by-page) is faster:
-  `orm.List[Patient](ctx, db, p.Order(), 20, f, p.After())`.
+- `Page` counts from page 1 and runs two queries. For a list that is only scrolled
+  [`Keyset`](#page-by-page) is faster: `q.Sort(p.Order()).Filter(p.After()).Limit(20)`.
+- To read a few columns only, make a struct with those and the same `TableName`.
+
+Each of these is also a function that takes the DB, which is how the rest of this page
+writes them: `db.Find[Patient](ctx, 7)` is `orm.Find[Patient](ctx, db, 7)`. The conditions
+alone are an [`orm.Filter`](#search-and-sort-from-a-request), which also goes into SQL of
+your own, and into a query with `q.Filter(f)`.
 
 A `JOIN`, a `GROUP BY` or a report is written in SQL and read into a struct with
 [`Select`](#reading-rows); there is no builder for those.
+
+### Moving from GORM
+
+GORM's struct tags are [read as they are](#tags), so a model only needs its `TableName`.
+
+| GORM | goichi-orm |
+|---|---|
+| `db.WithContext(ctx).First(&p, 7)` | `p, err := db.Find[Patient](ctx, 7)` |
+| `db.Where("hosp = ?", h).Find(&list)` | `list, err := db.From[Patient]().Where("hosp = ?", h).All(ctx)` |
+| `.Where(...).First(&p)` | `p, err := db.From[Patient]().Where(...).First(ctx)` |
+| `.Order("id DESC").Limit(20).Offset(40)` | `.OrderBy("id DESC").Limit(20).Offset(40)`, or `.Page(ctx, 3, 20)` |
+| `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
+| `db.Create(&p)` | `db.Insert(ctx, &p)` |
+| `db.CreateInBatches(rows, 100)` | `db.InsertAll(ctx, rows)` |
+| `db.Save(&p)` | `db.Update(ctx, &p, orm.All)`; it does not insert a row that is missing |
+| `db.Model(&p).Select("name").Updates(p)` | `db.Update(ctx, &p, "name")` |
+| `db.Model(&Patient{}).Where(...).Updates(map[string]any{...})` | `db.From[Patient]().Where(...).Update(ctx, map[string]any{...})` |
+| `gorm.Expr("stock - ?", n)` | `orm.Expr("stock - ?", n)` |
+| `db.Where(...).Delete(&Patient{})` | `db.From[Patient]().Where(...).Delete(ctx)` |
+| `db.Clauses(clause.OnConflict{...}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoUpdate("name"))` |
+| `db.Raw(sql, args...).Scan(&rows)` | `rows, err := db.Select[Row](ctx, sql, args...)` |
+| `db.Exec(sql, args...)` | `db.Exec(ctx, sql, args...)` |
+| `db.Preload("Orders")` | [`orm.Related`](#rows-that-belong-to-a-list) |
+| `db.Transaction(func(tx *gorm.DB) error {...})` | `db.Tx(ctx, func(tx *orm.DB) error {...})` |
+| `gorm.ErrRecordNotFound` | `sql.ErrNoRows` |
+
+What works otherwise than in GORM:
+
+- The result is what the call returns, with its error next to it: there is no `.Error` to
+  forget.
+- `Insert` writes a `0`, a `false` and an empty text; GORM leaves them to the column's default.
+- `Delete` removes the row. There is no `DeletedAt`: write `Null("deleted_at")` and an
+  `Update` yourself.
+- A query with a condition or an order built by joining strings does not compile.
+- `q.Where(...)` does not change `q`: write `q = q.Where(...)`.
+- There are no hooks and no associations that are saved along.
 
 ## Placeholders
 

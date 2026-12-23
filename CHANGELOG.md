@@ -9,6 +9,11 @@ version is bumped for breaking changes.
 
 ### Added
 
+- `db.From[T]()` builds a query in steps, as people know it from GORM:
+  `db.From[Patient]().Where("hosp = ?", h).OrderBy("id DESC").Limit(20).All(ctx)`, with
+  `First`, `One`, `Page`, `Count`, `Exists`, `Each`, `Update` and `Delete`. `db.Find[T]`,
+  `db.Insert`, `db.Select[T]` and the like are the functions of those names as methods, which
+  stay. The README has a table for moving from GORM.
 - `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so
   one that comes again takes one round trip instead of two.
 - `orm.D1`: SQLite at Cloudflare. `InsertAll` and `UpsertAll` write all rows or none without
