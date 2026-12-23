@@ -11,7 +11,7 @@ import (
 )
 
 type fullNote struct {
-	ID   int64  `orm:"id,key,auto"`
+	ID   int64  `orm:"pk"`
 	Body string `orm:"type=text"`
 }
 
