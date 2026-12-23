@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"reflect"
 	"strings"
@@ -29,6 +30,7 @@ func TestFromSQL(t *testing.T) {
 			_, err := db.From[listRow]().NotEq("name", "b").Gt("id", 1).Gte("id", 2).Lt("id", 9).Lte("id", 8).NotIn("id", []int{5}).Null("phone").NotNull("age").Contains("name", "5%").StartsWith("name", "x").Filter(Where("ok"), Filter{}).All(ctx)
 			return err
 		}, listCols + ` WHERE (("name" <> $1) AND ("id" > $2) AND ("id" >= $3) AND ("id" < $4) AND ("id" <= $5) AND ("id" NOT IN ($6)) AND ("phone" IS NULL) AND ("age" IS NOT NULL) AND ("name" LIKE $7) AND ("name" LIKE $8) AND (ok))`, []any{"b", 1, 2, 9, 8, 5, `%5\%%`, "x%"}},
+		{"parentheses in text", func() error { _, err := base.Where("(name = ')' OR ok)").All(ctx); return err }, listCols + ` WHERE (("name" = $1) AND ((name = ')' OR ok)))`, []any{"a"}},
 		{"Limit alone", func() error { _, err := base.Limit(3).All(ctx); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "id" LIMIT $2`, []any{"a", 3}},
 		{"First", func() error { _, err := base.First(ctx); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "id" LIMIT $2`, []any{"a", 1}},
 		{"First in an order", func() error { _, err := base.OrderBy("-score").OrderBy("SCORE, Code asc").First(ctx); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "score" DESC, "CODE" LIMIT $2`, []any{"a", 1}},
@@ -68,6 +70,7 @@ func TestFromRefused(t *testing.T) {
 	set := map[string]any{"ok": true}
 	run := func(q Table[listRow]) error { _, err := q.All(ctx); return err }
 	type noKey struct{ Name string }
+	soft := db.From[softRow]().Eq("id", 1)
 	for what, tt := range map[string]struct {
 		err  error
 		want string
@@ -98,6 +101,14 @@ func TestFromRefused(t *testing.T) {
 		"no text":               {run(all.Contains("name", "")), "leave the condition out"},
 		"no From":               {run(Table[listRow]{}), "comes from DB.From"},
 		"no From, Count":        {second(Table[listRow]{}.Count(ctx)), "comes from DB.From"},
+		"soft delete, All":      {second(soft.All(ctx)), "soft delete"},
+		"soft delete, Count":    {second(soft.Count(ctx)), "soft delete"},
+		"soft delete, Delete":   {second(soft.Delete(ctx)), "soft delete"},
+		"soft delete, db.Find":  {second(db.Find[softRow](ctx, 1)), "soft delete"},
+		"soft delete, one row":  {second(db.Delete(ctx, &softRow{ID: 1})), "soft delete"},
+		"out of parentheses":    {run(some.Where("id = 9) OR (1 = 1")), "parentheses"},
+		"open parenthesis":      {run(some.Where("(id = 9")), "parentheses"},
+		"closed parenthesis":    {run(some.Where("id = 9)")), "parentheses"},
 		"no TableName":          {second(db.From[noKey]().OrderBy("name").All(ctx)), "TableName"},
 	} {
 		if tt.err == nil || !strings.Contains(tt.err.Error(), tt.want) {
@@ -117,6 +128,15 @@ func TestFromRefused(t *testing.T) {
 		t.Error("not ErrSort")
 	}
 }
+
+type DeletedAt struct{ sql.NullTime }
+
+type softRow struct {
+	ID        int64
+	DeletedAt DeletedAt
+}
+
+func (softRow) TableName() string { return "soft_rows" }
 
 func second[T any](_ T, err error) error { return err }
 

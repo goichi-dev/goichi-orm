@@ -39,6 +39,16 @@ type Table[T any] struct {
 // From starts a query on T's table. T is a struct with TableName.
 func (db *DB) From[T any]() Table[T] { return Table[T]{db: db} }
 
+// On runs the query on another DB. A query runs on the DB it was started from, so
+// one started before a transaction is no part of it; inside, write
+// tx.From[T]() or q.On(tx):
+//
+//	err := db.Tx(ctx, func(tx *orm.DB) error {
+//		_, err := q.On(tx).Delete(ctx)
+//		return err
+//	})
+func (t Table[T]) On(db *DB) Table[T] { t.db = db; return t }
+
 // Where keeps the rows that meet condition, written as for Filter.Add: values in
 // place of ?, a slice for IN (?), and an OR if it needs one. Conditions of
 // several calls must all be met.
@@ -75,7 +85,8 @@ func (t Table[T]) Lt(column constSQL, v any) Table[T] { t.where.Lt(column, v); r
 // Lte keeps the rows whose column is v or less.
 func (t Table[T]) Lte(column constSQL, v any) Table[T] { t.where.Lte(column, v); return t }
 
-// In keeps the rows whose column is one of values, a slice. An empty one is ErrEmptyList.
+// In keeps the rows whose column is one of values, a slice. An empty one is
+// ErrEmptyList. The slice is read when the query runs.
 func (t Table[T]) In(column constSQL, values any) Table[T] { t.where.In(column, values); return t }
 
 // NotIn keeps the rows whose column is none of values, a slice, those with NULL left out.
@@ -275,7 +286,17 @@ func (t Table[T]) whole(what string) error {
 	case t.limit != 0 || t.offset != 0:
 		return fmt.Errorf("orm: %s is for every row that meets the conditions and takes no Limit or Offset", what)
 	}
-	return nil
+	return softDelete[T]()
+}
+
+// softDelete refuses a struct made for GORM's soft delete, which would read the
+// deleted rows here and delete the others for good.
+func softDelete[T any]() error {
+	m, err := modelOf(reflect.TypeFor[T]())
+	if err == nil && m.softCol != "" {
+		err = fmt.Errorf("orm: %s has a DeletedAt for GORM's soft delete, which there is none of here; make the field a *time.Time, read with Null(%q) and set it with Update", m.typ, m.softCol)
+	}
+	return err
 }
 
 func (t Table[T]) changes(what string) error {
@@ -294,6 +315,9 @@ func (t Table[T]) query() (constSQL, []any, error) {
 	}
 	if t.err != nil {
 		return "", nil, t.err
+	}
+	if err := softDelete[T](); err != nil {
+		return "", nil, err
 	}
 	if t.offset > 0 && t.limit == 0 {
 		return "", nil, errors.New("orm: Offset needs a Limit")
@@ -342,6 +366,9 @@ func keyOrder[T any]() (Order, error) {
 //
 //	p, err := db.Find[Patient](ctx, 7)
 func (db *DB) Find[T any](ctx context.Context, key ...any) (T, error) {
+	if err := softDelete[T](); err != nil {
+		return *new(T), err
+	}
 	return Find[T](ctx, db, key...)
 }
 
@@ -360,7 +387,12 @@ func (db *DB) Update[T any](ctx context.Context, v *T, columns ...string) (int64
 }
 
 // Delete removes the row with v's primary key; see orm.Delete.
-func (db *DB) Delete[T any](ctx context.Context, v *T) (int64, error) { return Delete(ctx, db, v) }
+func (db *DB) Delete[T any](ctx context.Context, v *T) (int64, error) {
+	if err := softDelete[T](); err != nil {
+		return 0, err
+	}
+	return Delete(ctx, db, v)
+}
 
 // Upsert inserts v, or updates the row it conflicts with; see orm.Upsert.
 func (db *DB) Upsert[T any](ctx context.Context, v *T, c *Conflict) error {

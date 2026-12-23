@@ -251,6 +251,9 @@ func (c cond) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 	if p.style == styleDollar {
 		return errors.New("orm: use ? placeholders")
 	}
+	if p.loose {
+		return errors.New("orm: the parentheses do not match, so the conditions around it would not hold")
+	}
 	for _, v := range c.args {
 		if _, ok := asFragment(v); ok {
 			return errors.New("orm: a Filter, Sort or GroupBy cannot go inside a Filter; write an OR in one condition")

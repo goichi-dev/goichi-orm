@@ -28,10 +28,11 @@ func TestFrom(t *testing.T) {
 		dropAll(t, db, "orm_from")
 		checkFrom(t, db)
 	})
-	t.Run("sqlite", func(t *testing.T) {
-		db, _ := emptySQLite(t, keysOn)
-		checkFrom(t, db)
-	})
+}
+
+func TestFromSQLite(t *testing.T) {
+	db, _ := emptySQLite(t, keysOn)
+	checkFrom(t, db)
 }
 
 func checkFrom(t *testing.T, db *orm.DB) {

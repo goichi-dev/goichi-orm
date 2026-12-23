@@ -160,6 +160,8 @@ _, err = q.Delete(ctx)
 - `NotEq` and `NotIn` leave out the rows with NULL in that column, as SQL does.
 - `Page` counts from page 1 and runs two queries. For a list that is only scrolled
   [`Keyset`](#page-by-page) is faster: `q.Sort(p.Order()).Filter(p.After()).Limit(20)`.
+- In a transaction start from `tx`: `tx.From[Patient]()`, or `q.On(tx)` for a query there
+  is already. A `q` started from `db` runs outside the transaction and is not rolled back.
 - To read a few columns only, make a struct with those and the same `TableName`.
 
 Each of these is also a function that takes the DB, which is how the rest of this page
@@ -200,8 +202,9 @@ What works otherwise than in GORM:
 - The result is what the call returns, with its error next to it: there is no `.Error` to
   forget.
 - `Insert` writes a `0`, a `false` and an empty text; GORM leaves them to the column's default.
-- `Delete` removes the row. There is no `DeletedAt`: write `Null("deleted_at")` and an
-  `Update` yourself.
+- `Delete` removes the row; there is no soft delete. A struct with a `gorm.DeletedAt` is an
+  error in `From`, `db.Find` and `db.Delete`: make the field a `*time.Time`, read with
+  `Null("deleted_at")` and set it with `Update`.
 - A query with a condition or an order built by joining strings does not compile.
 - `q.Where(...)` does not change `q`: write `q = q.Where(...)`, and let `go tool ormvet ./...`
   find where it was forgotten.
