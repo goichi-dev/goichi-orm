@@ -20,7 +20,7 @@ type tabler interface{ TableName() string }
 type indexer interface{ Indexes() []Index }
 
 // Index declares a unique index of a struct's table, for indexes that tags
-// cannot describe: on LOWER or UPPER of a column, or partial (Postgres). The
+// cannot describe: on LOWER or UPPER of a column, or partial (Postgres and SQLite). The
 // struct returns them from an Indexes() []orm.Index method, and Upsert can
 // target one by name with OnConflictIndex.
 type Index struct {
@@ -381,13 +381,18 @@ func (m *model) addIndex(ix indexTag, ci int) error {
 // first one d has, "" for none given, and false when d has none of them.
 // Postgres has its own methods and those of extensions, but not MySQL's
 // fulltext, ngram and spatial; MySQL and MariaDB have btree, fulltext and
-// spatial, MySQL also ngram, and InnoDB makes a hash index a btree.
+// spatial, MySQL also ngram, and InnoDB makes a hash index a btree. SQLite has
+// btree alone.
 func methodIn(d Dialect, methods []string) (string, bool) {
 	if len(methods) == 0 {
 		return "", true
 	}
 	for _, m := range methods {
 		switch d.kind {
+		case kindSQLite:
+			if m == "btree" {
+				return m, true
+			}
 		case kindPostgres:
 			if m != "fulltext" && m != "spatial" && m != "ngram" {
 				return m, true

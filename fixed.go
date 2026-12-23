@@ -171,7 +171,7 @@ func (m *model) valueList(ci int, values []string) string {
 func (m *model) checkFixed(ctx context.Context, db *DB, cols []dbColumn, problems []problem, missing map[int]bool, same func(a, b string) bool) ([]problem, error) {
 	oneOf, enum := false, false
 	for ci, c := range m.cols {
-		oneOf = oneOf || c.tag.oneOf != nil || c.tag.check != ""
+		oneOf = oneOf || m.limited(db.dialect, ci)
 		enum = enum || c.tag.enum != nil && !missing[ci]
 	}
 	var checks []dbCheck
@@ -197,7 +197,7 @@ func (m *model) checkFixed(ctx context.Context, db *DB, cols []dbColumn, problem
 	equal := func(a, b string) bool { return a == b }
 	for ci, c := range m.cols {
 		switch {
-		case c.tag.enum != nil && !missing[ci]:
+		case c.tag.enum != nil && !missing[ci] && db.dialect.kind != kindSQLite:
 			dc := cols[slices.IndexFunc(cols, func(dc dbColumn) bool { return same(dc.Name, c.name) })]
 			have := labels[dc.Name]
 			if db.dialect.kind == kindMySQL && strings.HasPrefix(strings.ToLower(dc.Type), "enum(") {
@@ -219,30 +219,52 @@ func (m *model) checkFixed(ctx context.Context, db *DB, cols []dbColumn, problem
 			} else if i < 0 {
 				problems = append(problems, problem{text: fmt.Sprintf("constraint %s, CHECK (%s), is missing", m.checkName(ci), c.tag.check), fix: fixCheck, ref: ci})
 			}
-		case c.tag.oneOf != nil:
+		case m.allowed(db.dialect, ci) != nil:
+			values := m.allowed(db.dialect, ci)
 			text := m.isTextCol(ci)
 			own, found := -1, false
 			for i, ck := range checks {
 				if same(ck.name, storedName(db.dialect, m.checkName(ci))) {
 					own = i
 				}
-				if !missing[ci] && limitsTo(ck.def, c.name, same) && sameSet(c.tag.oneOf, literals(ck.def, text), equal) {
+				if !missing[ci] && limitsTo(ck.def, c.name, same) && sameSet(values, literals(ck.def, text), equal) {
 					found = true
 				}
 			}
 			switch {
 			case found:
 			case own >= 0:
-				problems = append(problems, problem{text: fmt.Sprintf("constraint %s is %s, the struct says column %s is one of (%s)", checks[own].name, checks[own].def, c.name, m.valueList(ci, c.tag.oneOf))})
+				problems = append(problems, problem{text: fmt.Sprintf("constraint %s is %s, the struct says column %s is one of (%s)", checks[own].name, checks[own].def, c.name, m.valueList(ci, values))})
 			default:
-				problems = append(problems, problem{text: fmt.Sprintf("no CHECK keeps column %s to (%s)", c.name, m.valueList(ci, c.tag.oneOf)), fix: fixCheck, ref: ci})
+				problems = append(problems, problem{text: fmt.Sprintf("no CHECK keeps column %s to (%s)", c.name, m.valueList(ci, values)), fix: fixCheck, ref: ci})
 			}
 		}
 	}
 	return problems, nil
 }
 
+// allowed is the values a CHECK keeps a column to: those of oneof, and on
+// SQLite, which has no ENUM, those of enum.
+func (m *model) allowed(d Dialect, ci int) []string {
+	if tag := m.cols[ci].tag; d.kind == kindSQLite && tag.enum != nil {
+		return tag.enum
+	}
+	return m.cols[ci].tag.oneOf
+}
+
+func (m *model) limited(d Dialect, ci int) bool {
+	return m.cols[ci].tag.check != "" || m.allowed(d, ci) != nil
+}
+
 func (m *model) dbChecks(ctx context.Context, db *DB) ([]dbCheck, error) {
+	if db.dialect.kind == kindSQLite {
+		schema, table := splitTable(db.dialect, m.table)
+		ddl, err := Get[string](ctx, db, constSQL("SELECT sql FROM "+quoteIdent(db.dialect, schema)+".sqlite_schema WHERE type IN ('table', 'view') AND name = ? COLLATE NOCASE"), table)
+		if err != nil {
+			return nil, err
+		}
+		return sqliteChecks(ddl), nil
+	}
 	if db.dialect.kind == kindPostgres {
 		type row struct{ Name, Def string }
 		rows, err := Select[row](ctx, db, `SELECT conname AS name, pg_get_constraintdef(oid) AS def FROM pg_constraint
@@ -418,9 +440,15 @@ func (dr *draft) checkSQL(m *model, ci int) string {
 	if c.tag.check != "" {
 		return "CONSTRAINT " + quoteIdent(dr.d, m.checkName(ci)) + " CHECK (" + c.tag.check + ")"
 	}
-	return "CONSTRAINT " + quoteIdent(dr.d, m.checkName(ci)) + " CHECK (" + c.quoted.in(dr.d) + " IN (" + m.valueList(ci, c.tag.oneOf) + "))"
+	return "CONSTRAINT " + quoteIdent(dr.d, m.checkName(ci)) + " CHECK (" + c.quoted.in(dr.d) + " IN (" + m.valueList(ci, m.allowed(dr.d, ci)) + "))"
 }
 
 func (dr *draft) addCheck(m *model, ci int) {
+	if dr.d.kind == kindSQLite {
+		if !dr.added[ci] {
+			dr.sqliteCannotAdd(m, "no "+dr.checkSQL(m, ci))
+		}
+		return
+	}
 	dr.stmts = append(dr.stmts, "ALTER TABLE "+m.quoted.in(dr.d)+" ADD "+dr.checkSQL(m, ci))
 }

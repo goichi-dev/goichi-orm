@@ -95,14 +95,18 @@ func (m *model) checkForeign(ctx context.Context, db *DB, schema, table string, 
 	for ki, k := range m.foreign {
 		var parts []dbForeignPart
 		var err error
-		if db.dialect.kind == kindPostgres {
+		switch db.dialect.kind {
+		case kindSQLite:
+			_, refTable := splitTable(db.dialect, k.table)
+			parts, err = Select[dbForeignPart](ctx, db, "SELECT CAST(f.id AS TEXT) AS name, f.`table` = ? COLLATE NOCASE AS same, f.`from` AS col, COALESCE(f.`to`, (SELECT p.name FROM pragma_table_info(f.`table`, ?) p WHERE p.pk = f.seq + 1), '') AS ref, f.on_delete FROM pragma_foreign_key_list(?, ?) f ORDER BY f.id, f.seq", refTable, schema, table, schema)
+		case kindPostgres:
 			parts, err = Select[dbForeignPart](ctx, db, `SELECT c.conname AS name, COALESCE(c.confrelid = to_regclass(?), FALSE) AS same, a.attname AS col, r.attname AS ref,
 				CASE c.confdeltype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' WHEN 'r' THEN 'RESTRICT' ELSE 'NO ACTION' END AS on_delete
 				FROM pg_constraint c CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS u(col, ref, n)
 				JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = u.col
 				JOIN pg_attribute r ON r.attrelid = c.confrelid AND r.attnum = u.ref
 				WHERE c.conrelid = to_regclass(?) AND c.contype = 'f' ORDER BY c.conname, u.n`, quoteIdent(db.dialect, k.table), m.quoted.ansi)
-		} else {
+		default:
 			refSchema, refTable := schema, k.table
 			if i := strings.LastIndexByte(refTable, '.'); i >= 0 {
 				refSchema, refTable = refTable[:i], refTable[i+1:]
@@ -164,6 +168,12 @@ func orNoAction(rule string) string {
 
 func (dr *draft) addForeign(m *model, ki int) {
 	k := m.foreign[ki]
+	if dr.d.kind == kindSQLite {
+		if len(k.cols) != 1 || !dr.added[k.cols[0]] || !dr.nullable[k.cols[0]] {
+			dr.sqliteCannotAdd(m, "no foreign key from "+m.describeForeign(k))
+		}
+		return
+	}
 	cols, refs := make([]string, len(k.cols)), make([]string, len(k.cols))
 	for i, ci := range k.cols {
 		cols[i], refs[i] = m.cols[ci].quoted.in(dr.d), quoteIdent(dr.d, k.refs[i])

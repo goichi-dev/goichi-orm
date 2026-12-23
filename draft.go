@@ -50,6 +50,8 @@ type draft struct {
 	collation string
 	enums     map[string][]string
 	last      []string
+	added     map[int]bool
+	nullable  map[int]bool
 }
 
 type colSpec struct {
@@ -76,9 +78,6 @@ type colSpec struct {
 // written with a new column; the comment of an existing one is left alone, and
 // neither Draft nor Check reports that it differs.
 func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
-	if err := db.notOnSQLite("Draft"); err != nil {
-		return "", err
-	}
 	dr, err := buildDraft(ctx, db, models)
 	if err != nil {
 		return "", err
@@ -91,7 +90,7 @@ func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 // TODO: then it returns an error listing them and runs nothing, so it never
 // drops, renames or changes a column type, NULL-ability or primary key. It
 // holds the lock Migrate uses with the default table, so instances that start
-// together take turns. On Postgres every statement runs in one transaction;
+// together take turns. On Postgres and SQLite every statement runs in one transaction;
 // on MySQL and MariaDB DDL commits as it goes, and a run that fails midway is
 // completed by the next one, since each run drafts from what the database
 // has. db must be a database (a *sql.DB or *sql.Conn), not a transaction.
@@ -100,13 +99,13 @@ func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 // that matter; AutoMigrate suits development and tests. AutoMigratePlan
 // shows what it would run.
 func AutoMigrate(ctx context.Context, db *DB, models ...any) error {
-	if err := db.notOnSQLite("AutoMigrate"); err != nil {
-		return err
-	}
 	if db.cfg.readOnly {
 		return fmt.Errorf("%w: AutoMigrate", ErrReadOnly)
 	}
 	return db.locked(ctx, "AutoMigrate", defaultMigrationsTable, func(cdb *DB) (bool, error) {
+		if db.dialect.kind == kindSQLite {
+			return false, cdb.immediate(ctx, func(tx *DB) error { return tx.autoMigrate(ctx, models) })
+		}
 		return false, cdb.autoMigrate(ctx, models)
 	})
 }
@@ -139,9 +138,6 @@ func (db *DB) autoMigrate(ctx context.Context, models []any) error {
 // AutoMigratePlan returns the statements AutoMigrate would run now, or the
 // error it would return, without running anything or taking the lock.
 func AutoMigratePlan(ctx context.Context, db *DB, models ...any) ([]string, error) {
-	if err := db.notOnSQLite("AutoMigratePlan"); err != nil {
-		return nil, err
-	}
 	dr, err := buildDraft(ctx, db, models)
 	if err != nil {
 		return nil, err
@@ -241,6 +237,7 @@ func (dr *draft) todo(m *model, format string, args ...any) {
 }
 
 func (dr *draft) model(m *model, problems []problem) {
+	dr.added, dr.nullable = map[int]bool{}, map[int]bool{}
 	for _, p := range problems {
 		switch p.fix {
 		case fixTable:
@@ -282,7 +279,7 @@ func (dr *draft) createTable(m *model) {
 			create, spec.todo = dr.enumType(m, ci)
 			types = append(types, create...)
 		}
-		if m.cols[ci].tag.oneOf != nil || m.cols[ci].tag.check != "" {
+		if m.limited(dr.d, ci) {
 			checks = append(checks, "  "+dr.checkSQL(m, ci)+",\n")
 		}
 		if spec.todo != "" {
@@ -294,6 +291,17 @@ func (dr *draft) createTable(m *model) {
 		b.WriteString(dr.columnSQL(m, ci, spec))
 		b.WriteString(",\n")
 	}
+	if dr.d.kind == kindSQLite {
+		for _, k := range m.foreign {
+			s, todo := dr.foreignSQL(m, k)
+			if todo != "" {
+				dr.todo(m, "%s", todo)
+				ok = false
+				continue
+			}
+			checks = append(checks, "  "+s+",\n")
+		}
+	}
 	b.WriteString(strings.Join(checks, ""))
 	pk := make([]string, len(m.pk))
 	for i, ci := range m.pk {
@@ -301,7 +309,14 @@ func (dr *draft) createTable(m *model) {
 	}
 	b.WriteString("  PRIMARY KEY (")
 	b.WriteString(strings.Join(pk, ", "))
-	b.WriteString(")\n)")
+	if dr.d.kind == kindSQLite {
+		if m.autoPK >= 0 {
+			b.WriteString(" AUTOINCREMENT")
+		}
+		b.WriteString(")\n) STRICT")
+	} else {
+		b.WriteString(")\n)")
+	}
 	if dr.d.kind == kindMySQL {
 		b.WriteString(" CHARACTER SET utf8mb4")
 		if dr.collation != "" {
@@ -331,6 +346,9 @@ func (dr *draft) createTable(m *model) {
 			continue
 		}
 		dr.createIndex(m, xi)
+	}
+	if dr.d.kind == kindSQLite {
+		return
 	}
 	for ki := range m.foreign {
 		dr.addForeign(m, ki)
@@ -400,10 +418,15 @@ func (dr *draft) addColumn(m *model, ci int) {
 			spec.def = dr.zeroDefault(m, ci, spec.typ)
 		}
 		if spec.def == "" {
-			dr.todo(m, "column %s is NOT NULL and has no zero default; on a table with rows add it NULL-able, fill it, then set NOT NULL", m.cols[ci].name)
+			dr.todo(m, "column %s is NOT NULL and has no zero default; on a table with rows add it NULL-able, fill it, then "+map[bool]string{false: "set NOT NULL", true: "make the table anew with NOT NULL, which SQLite cannot set later"}[dr.d.kind == kindSQLite], m.cols[ci].name)
 		}
 	}
-	dr.stmts = append(dr.stmts, "ALTER TABLE "+m.quoted.in(dr.d)+" ADD COLUMN "+dr.columnSQL(m, ci, spec))
+	s := "ALTER TABLE " + m.quoted.in(dr.d) + " ADD COLUMN " + dr.columnSQL(m, ci, spec)
+	if dr.d.kind == kindSQLite {
+		dr.added[ci], dr.nullable[ci] = true, spec.nullable
+		s += dr.sqliteInline(m, ci, spec.nullable)
+	}
+	dr.stmts = append(dr.stmts, s)
 	dr.comment(m, ci)
 }
 
@@ -443,7 +466,7 @@ func (dr *draft) createUnique(m *model, ui int) {
 			parts[i] += " DESC"
 		}
 	}
-	s := "CREATE UNIQUE INDEX " + quoteIdent(dr.d, u.name) + " ON " + m.quoted.in(dr.d) + " (" + strings.Join(parts, ", ") + ")"
+	s := "CREATE UNIQUE INDEX " + indexOn(dr.d, m, u.name) + " (" + strings.Join(parts, ", ") + ")"
 	if u.where != "" {
 		s += " WHERE " + u.where
 	}
@@ -462,6 +485,9 @@ func (dr *draft) createIndex(m *model, xi int) {
 			hint = "MariaDB has no ngram parser, so its fulltext index cannot split Thai and other text without spaces; list fulltext after ngram for words between spaces, or search with LIKE"
 		case dr.d.kind == kindPostgres && (slices.Contains(ix.methods, "fulltext") || slices.Contains(ix.methods, "ngram")):
 			hint = "Postgres searches text with a gin index on to_tsvector(...), written by hand, and spatial data with gist"
+		}
+		if dr.d.kind == kindSQLite && slices.ContainsFunc(ix.methods, func(s string) bool { return s == "fulltext" || s == "ngram" || s == "gin" }) {
+			hint = "SQLite searches text with an FTS5 virtual table, written by hand"
 		}
 		dr.todo(m, "index %s is of type %s, which %s does not have; %s", ix.name, strings.Join(ix.methods, " or "), dr.d, hint)
 		return
@@ -490,7 +516,7 @@ func (dr *draft) createIndex(m *model, xi int) {
 	case dr.d.kind == kindMySQL && (method == "fulltext" || method == "spatial"):
 		s = "CREATE " + strings.ToUpper(method) + " INDEX "
 	}
-	s += quoteIdent(dr.d, ix.name) + " ON " + m.quoted.in(dr.d)
+	s += indexOn(dr.d, m, ix.name)
 	if dr.d.kind == kindPostgres && method != "" {
 		s += " USING " + method
 	}
@@ -502,20 +528,17 @@ func (dr *draft) createIndex(m *model, xi int) {
 }
 
 // takenIndexNames reports which unique keys the draft would create under a
-// name the database already uses: on Postgres for any relation of the
+// name the database already uses: on Postgres and SQLite for any relation of the
 // schema, on MySQL and MariaDB for an index of the table.
 func (m *model) takenIndexNames(ctx context.Context, db *DB, problems []problem) (map[string]bool, error) {
 	need := false
 	for _, p := range problems {
-		need = need || p.fix == fixUnique || p.fix == fixIndex || (p.fix == fixTable && db.dialect.kind == kindPostgres)
+		need = need || p.fix == fixUnique || p.fix == fixIndex || (p.fix == fixTable && db.dialect.kind != kindMySQL)
 	}
 	if !need {
 		return nil, nil
 	}
-	schema, table := "", m.table
-	if i := strings.LastIndexByte(table, '.'); i >= 0 {
-		schema, table = table[:i], table[i+1:]
-	}
+	schema, table := splitTable(db.dialect, m.table)
 	taken := map[string]bool{}
 	for _, u := range slices.Concat(m.uniques, m.indexes) {
 		if u.pk || u.opaque {
@@ -525,13 +548,16 @@ func (m *model) takenIndexNames(ctx context.Context, db *DB, problems []problem)
 			found bool
 			err   error
 		)
-		if db.dialect.kind == kindPostgres {
+		switch db.dialect.kind {
+		case kindSQLite:
+			found, err = Get[bool](ctx, db, constSQL("SELECT COUNT(*) > 0 FROM "+quoteIdent(db.dialect, schema)+".sqlite_schema WHERE name = ? COLLATE NOCASE"), u.name)
+		case kindPostgres:
 			name := u.name
 			if schema != "" {
 				name = schema + "." + name
 			}
 			found, err = Get[bool](ctx, db, "SELECT to_regclass(?) IS NOT NULL", quoteIdent(db.dialect, name))
-		} else {
+		default:
 			found, err = Get[bool](ctx, db, `SELECT COUNT(*) > 0 FROM information_schema.STATISTICS
 				WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ? AND INDEX_NAME = ?`, schema, table, u.name)
 		}
@@ -581,6 +607,8 @@ func (dr *draft) badComment(s string) string {
 func (dr *draft) columnType(m *model, ci int, spec colSpec) string {
 	s := m.cols[ci].quoted.in(dr.d) + " " + spec.typ
 	switch {
+	case ci == m.autoPK && dr.d.kind == kindSQLite:
+		return s + " NOT NULL"
 	case ci == m.autoPK && dr.d.kind == kindPostgres:
 		return s + " GENERATED BY DEFAULT AS IDENTITY"
 	case ci == m.autoPK:
@@ -637,15 +665,31 @@ func (dr *draft) column(m *model, ci int) colSpec {
 		spec.todo = fmt.Sprintf("column %s is tagged omitzero but has no default=...; add its DEFAULT by hand", c.name)
 		return spec
 	}
-	if c.tag.enum != nil {
+	if dr.d.kind == kindSQLite && (spec.typ != "" || c.tag.enum != nil) {
+		typ := spec.typ
+		if spec.typ = strictType(typ); c.tag.enum != nil {
+			spec.typ = "TEXT"
+		}
+		if spec.typ == "" {
+			spec.todo = fmt.Sprintf("column %s: a STRICT table of SQLite has no type that keeps %s as it is; it has INTEGER, REAL, TEXT, BLOB and ANY", c.name, typ)
+			return spec
+		}
+		if ci == m.autoPK && spec.typ != "INTEGER" {
+			spec.todo = fmt.Sprintf("column %s: SQLite numbers only an INTEGER PRIMARY KEY, not %s", c.name, typ)
+			return spec
+		}
+	} else if c.tag.enum != nil {
 		if spec.typ = "ENUM(" + m.valueList(ci, c.tag.enum) + ")"; dr.d.kind == kindPostgres {
 			spec.typ = quoteIdent(dr.d, m.enumName(ci))
 		}
 	}
 	if spec.typ == "" && c.tag.json {
 		spec.typ = "JSON"
-		if dr.d.kind == kindPostgres {
+		switch dr.d.kind {
+		case kindPostgres:
 			spec.typ = "JSONB"
+		case kindSQLite:
+			spec.typ = "TEXT"
 		}
 	}
 	if spec.typ == "" {
@@ -658,6 +702,9 @@ func (dr *draft) column(m *model, ci int) colSpec {
 }
 
 func (dr *draft) goType(t reflect.Type, size int, auto bool) string {
+	if dr.d.kind == kindSQLite {
+		return dr.sqliteType(t)
+	}
 	pg := dr.d.kind == kindPostgres
 	if t == timeType {
 		if pg {
@@ -729,6 +776,13 @@ func (dr *draft) zeroDefault(m *model, ci int, typ string) string {
 		}
 		return ""
 	}
+	if dr.d.kind == kindSQLite {
+		if tag.typ != "" {
+			typ = tag.typ
+		} else if typ == "TEXT" && !m.isTextCol(ci) {
+			return ""
+		}
+	}
 	if tag.oneOf != nil {
 		zero := "0"
 		if m.isTextCol(ci) {
@@ -744,7 +798,7 @@ func (dr *draft) zeroDefault(m *model, ci int, typ string) string {
 		return "FALSE"
 	case hasAny(ty, "INT", "NUMERIC", "DECIMAL", "REAL", "FLOAT", "DOUBLE"):
 		return "0"
-	case strings.Contains(ty, "CHAR"), strings.Contains(ty, "TEXT") && dr.d.kind == kindPostgres:
+	case strings.Contains(ty, "CHAR"), strings.Contains(ty, "TEXT") && dr.d.kind != kindMySQL:
 		return "''"
 	}
 	return ""
