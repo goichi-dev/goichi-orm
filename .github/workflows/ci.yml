@@ -145,6 +145,8 @@ jobs:
             dir: .
           - target: FuzzKeysetCursor
             dir: .
+          - target: FuzzTable
+            dir: .
           - target: FuzzSplitSQL
             dir: .
           - target: FuzzReadOnly

@@ -150,9 +150,11 @@ _, err = q.Delete(ctx)
   `Update` and `Delete` are `ErrNoCondition`; `Where("1 = 1")` says every row.
 - `Limit` or `Offset` before `Count`, `Exists`, `One`, `Page`, `Update` or `Delete` is an
   error, since they work on every row that meets the conditions.
-- `First`, `Page` and `Limit` sort by the primary key when there is no `OrderBy`.
+- `First`, `Page` and `Limit` add the primary key to the order, or sort by it when there is
+  no `OrderBy`. Rows alike in the order would otherwise change places between two pages, and
+  one be shown twice and another never.
 - `OrderBy` takes a constant. For an order the client picks give a list it may pick from:
-  `q.Sort(orm.Sort(input, "name", "created_at"))`; see
+  `q.SortBy(input, "name", "created_at")` takes `name`, `-created_at` and nothing else; see
   [Search and sort from a request](#search-and-sort-from-a-request).
 - `Contains` and `StartsWith` with an empty text are an error: every row has it.
 - A nil value in `Eq` and the like is an error, since nothing equals NULL. So is a value of

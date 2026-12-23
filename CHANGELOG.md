@@ -13,7 +13,9 @@ version is bumped for breaking changes.
   `db.From[Patient]().Where("hosp = ?", h).OrderBy("id DESC").Limit(20).All(ctx)`, with
   `First`, `One`, `Page`, `Count`, `Exists`, `Each`, `Update` and `Delete`. `db.Find[T]`,
   `db.Insert`, `db.Select[T]` and the like are the functions of those names as methods, which
-  stay. The README has a table for moving from GORM.
+  stay. `SortBy` takes the order a client asks for from the columns you allow, and a
+  `Limit` adds the primary key, so no page repeats a row. The README has a table for moving
+  from GORM.
 - `cmd/ormvet` reports a step of such a query whose result is thrown away, which adds
   nothing and which `go vet` lets pass: `go tool ormvet ./...`.
 - `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so

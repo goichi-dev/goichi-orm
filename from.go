@@ -148,6 +148,13 @@ func (t Table[T]) Sort(order Order) Table[T] {
 	return t.sorted(order.terms)
 }
 
+// SortBy sorts by what a client asks for, "name" or "-created_at", when it is one
+// of columns, and by the first of them when it asks for nothing. Anything else is
+// ErrSort. It is Sort(orm.Sort(input, columns...)).
+func (t Table[T]) SortBy(input string, columns ...constSQL) Table[T] {
+	return t.Sort(Sort(input, columns...))
+}
+
 // sorted adds terms after those there are. A column that is there already would
 // change nothing.
 func (t Table[T]) sorted(terms []term) Table[T] {
@@ -162,7 +169,7 @@ func (t Table[T]) sorted(terms []term) Table[T] {
 }
 
 // Limit reads n rows at most. Without OrderBy they are the first by the primary
-// key.
+// key, and rows alike in OrderBy are in the order of that key.
 func (t Table[T]) Limit(n int) Table[T] {
 	if n < 1 {
 		return t.failed(fmt.Errorf("orm: Limit(%d); leave Limit out to read every row", n))
@@ -322,14 +329,17 @@ func (t Table[T]) query() (constSQL, []any, error) {
 	if t.offset > 0 && t.limit == 0 {
 		return "", nil, errors.New("orm: Offset needs a Limit")
 	}
-	query, args, _, err := tableQuery[T](t.db, "", []Filter{t.where})
+	query, args, m, err := tableQuery[T](t.db, "", []Filter{t.where})
 	if err != nil {
 		return "", nil, err
 	}
-	if t.limit > 0 && len(t.order.terms) == 0 {
-		if t.order, err = keyOrder[T](); err != nil {
-			return "", nil, err
+	if t.limit > 0 {
+		if len(t.order.terms) == 0 {
+			if t.order, err = keyOrder[T](); err != nil {
+				return "", nil, err
+			}
 		}
+		t.order = m.settled(t.order)
 	}
 	if len(t.order.terms) > 0 {
 		query += " ORDER BY ?"

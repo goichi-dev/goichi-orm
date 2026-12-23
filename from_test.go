@@ -33,8 +33,13 @@ func TestFromSQL(t *testing.T) {
 		{"parentheses in text", func() error { _, err := base.Where("(name = ')' OR ok)").All(ctx); return err }, listCols + ` WHERE (("name" = $1) AND ((name = ')' OR ok)))`, []any{"a"}},
 		{"Limit alone", func() error { _, err := base.Limit(3).All(ctx); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "id" LIMIT $2`, []any{"a", 3}},
 		{"First", func() error { _, err := base.First(ctx); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "id" LIMIT $2`, []any{"a", 1}},
-		{"First in an order", func() error { _, err := base.OrderBy("-score").OrderBy("SCORE, Code asc").First(ctx); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "score" DESC, "CODE" LIMIT $2`, []any{"a", 1}},
+		{"First in an order", func() error { _, err := base.OrderBy("-score").OrderBy("SCORE, Code asc").First(ctx); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "score" DESC, "CODE", "id" LIMIT $2`, []any{"a", 1}},
 		{"Sort", func() error { _, err := base.Sort(Sort("-name", "name", "id")).OrderBy("id").All(ctx); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "name" DESC, "id"`, []any{"a"}},
+		{"SortBy", func() error {
+			_, err := base.SortBy("-name", "score", "name").Limit(20).Offset(40).All(ctx)
+			return err
+		}, listCols + ` WHERE (("name" = $1)) ORDER BY "name" DESC, "id" DESC LIMIT $2 OFFSET $3`, []any{"a", 20, 40}},
+		{"SortBy without input", func() error { _, err := base.SortBy("", "score", "name").All(ctx); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "score"`, []any{"a"}},
 		{"One", func() error { _, err := base.One(ctx); return err }, listCols + ` WHERE (("name" = $1)) LIMIT 2`, []any{"a"}},
 		{"Page", func() error { _, _, err := base.Page(ctx, 3, 20); return err }, listCols + ` WHERE (("name" = $1)) ORDER BY "id" LIMIT $2 OFFSET $3`, []any{"a", 20, 40}},
 		{"Count", func() error { _, err := base.OrderBy("id").Count(ctx); return err }, `SELECT COUNT(*) FROM "app"."list_rows" WHERE (("name" = $1))`, []any{"a"}},
@@ -149,13 +154,15 @@ func TestFromAfterNeedsItsOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Keyset[listRow](Sort("name", "name"), cursor)
-	for what, q := range map[string]Table[listRow]{"no order": q, "OrderBy before": q.OrderBy("score").Sort(p.Order()), "the Sort": q.Sort(Sort("name", "name"))} {
+	for what, q := range map[string]Table[listRow]{"no order": q, "OrderBy before": q.OrderBy("score").Sort(p.Order())} {
 		if _, err := q.Filter(p.After()).Limit(5).All(ctx); !errors.Is(err, errAfterOrder) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
-	if _, err := q.Sort(p.Order()).Filter(p.After()).Limit(5).All(ctx); err == nil || err.Error() != "captured" {
-		t.Error(err)
+	for what, q := range map[string]Table[listRow]{"its order": q.Sort(p.Order()), "the same with the key added": q.SortBy("name", "name")} {
+		if _, err := q.Filter(p.After()).Limit(5).All(ctx); err == nil || err.Error() != "captured" || !strings.HasSuffix(c.query, `ORDER BY "name", "id" LIMIT $5`) {
+			t.Errorf("%s: %v %s", what, err, c.query)
+		}
 	}
 }
 
