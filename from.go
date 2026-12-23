@@ -336,6 +336,9 @@ func (t Table[T]) query() (constSQL, []any, error) {
 		args = append(args, t.order)
 	}
 	if t.limit > 0 {
+		if err := checkAfter(t.order, []Filter{t.where}); err != nil {
+			return "", nil, err
+		}
 		query += " LIMIT ?"
 		args = append(args, t.limit)
 	}

@@ -159,7 +159,8 @@ _, err = q.Delete(ctx)
   another kind than the field, such as `"12abc"` for an `int64`, which MySQL reads as 12.
 - `NotEq` and `NotIn` leave out the rows with NULL in that column, as SQL does.
 - `Page` counts from page 1 and runs two queries. For a list that is only scrolled
-  [`Keyset`](#page-by-page) is faster: `q.Sort(p.Order()).Filter(p.After()).Limit(20)`.
+  [`Keyset`](#page-by-page) is faster: `q.Sort(p.Order()).Filter(p.After()).Limit(20)`,
+  without an `OrderBy` before it.
 - In a transaction start from `tx`: `tx.From[Patient]()`, or `q.On(tx)` for a query there
   is already. A `q` started from `db` runs outside the transaction and is not rolled back.
 - To read a few columns only, make a struct with those and the same `TableName`.

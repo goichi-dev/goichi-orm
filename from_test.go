@@ -140,6 +140,25 @@ func (softRow) TableName() string { return "soft_rows" }
 
 func second[T any](_ T, err error) error { return err }
 
+func TestFromAfterNeedsItsOrder(t *testing.T) {
+	ctx := context.Background()
+	c := &captured{}
+	q := New(c, Postgres).From[listRow]()
+	cursor, err := Keyset[listRow](Sort("name", "name"), "").Next([]listRow{{ID: 1, Name: "a"}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Keyset[listRow](Sort("name", "name"), cursor)
+	for what, q := range map[string]Table[listRow]{"no order": q, "OrderBy before": q.OrderBy("score").Sort(p.Order()), "the Sort": q.Sort(Sort("name", "name"))} {
+		if _, err := q.Filter(p.After()).Limit(5).All(ctx); !errors.Is(err, errAfterOrder) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if _, err := q.Sort(p.Order()).Filter(p.After()).Limit(5).All(ctx); err == nil || err.Error() != "captured" {
+		t.Error(err)
+	}
+}
+
 func TestFromLeavesTheFirst(t *testing.T) {
 	ctx := context.Background()
 	c := &captured{}
