@@ -504,6 +504,45 @@ Every function of the database works, in the `SELECT`, in a condition of a
   own, so a cut can leave a letter without its mark.
 - `WHERE LEFT(hn, 2) = ?` cannot use an index on `hn`; `hn LIKE '69%'` can.
 
+### Full-text search
+
+| Rows with | Postgres | MySQL, MariaDB |
+|---|---|---|
+| any of the words | `TO_TSVECTOR('simple', body) @@ WEBSEARCH_TO_TSQUERY('simple', ?)` with `fever or cough` | `MATCH(body) AGAINST (?)` with `fever cough` |
+| every word | the same with `fever cough` | `MATCH(body) AGAINST (? IN BOOLEAN MODE)` with `+fever +cough` |
+| a phrase | the same with `"high fever"` | `IN BOOLEAN MODE` with `"high fever"` |
+| one word and not another | the same with `fever -cough` | `IN BOOLEAN MODE` with `+fever -cough` |
+| the start of a word | `... @@ TO_TSQUERY('simple', ?)` with `fev:*` | `IN BOOLEAN MODE` with `fev*` |
+| best match first | `ORDER BY TS_RANK(TO_TSVECTOR('simple', body), WEBSEARCH_TO_TSQUERY('simple', ?)) DESC` | `ORDER BY MATCH(body) AGAINST (?) DESC` |
+| the index | `CREATE INDEX ... USING gin (TO_TSVECTOR('simple', body))` | `index=notes_body_idx:fulltext` in the [tag](#tags); required |
+
+**Text a person typed is not a query.** `(fever` or `fever +` is a syntax error in
+`TO_TSQUERY` and in `BOOLEAN MODE`, and a lone `*` is one in every `AGAINST`. Take the
+words out of it and give each its own condition, which finds rows with all of them:
+
+```go
+words := strings.FieldsFunc(typed, func(r rune) bool {
+	return !unicode.In(r, unicode.L, unicode.M, unicode.N)
+})
+var where orm.Filter
+for _, w := range words {
+	where.Add("MATCH(body) AGAINST (?)", w)
+}
+```
+
+- **On MySQL and MariaDB the search is as strict as the column's collation**, and the one
+  `Draft` gives a table tells `Fever` from `fever`: a search for `fever` misses it
+  without an error. Give the column its own,
+  `orm:"type=text COLLATE utf8mb4_unicode_ci,index=notes_body_idx:fulltext"`.
+- **Thai has no spaces between words**, so none of these finds `ไก่ทอด` in
+  `ร้านไก่ทอด`. Use `ngram` on MySQL, or `body LIKE ?` with `orm.EscapeLike` anywhere;
+  on Postgres `CREATE INDEX ... USING gin (body gin_trgm_ops)` of the `pg_trgm`
+  extension serves that `LIKE`.
+- MySQL and MariaDB leave out common words such as `for`, and words shorter than
+  three letters, so a condition on one finds nothing. `'simple'` on Postgres
+  keeps every word.
+- On MySQL and MariaDB a transaction does not find the rows it has just written.
+
 ### Rows that belong to a list
 
 A page of visits with the orders and the patient of each is three queries, not
