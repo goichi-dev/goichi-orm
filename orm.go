@@ -13,6 +13,7 @@
 package orm
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -84,6 +85,8 @@ type config struct {
 
 	cacheStatements bool
 	statementLimit  int
+
+	batch func(context.Context, []BatchStatement) error
 }
 
 // OnQuery calls fn after every statement, for logs and metrics. fn runs on the
@@ -103,6 +106,7 @@ type DB struct {
 	// ended is shared by a transaction and the savepoints in it.
 	ended *endedTx
 	stmts *statements
+	batch *batch
 }
 
 // New returns a DB over q, usually a *sql.DB, for the dialect d.
@@ -116,6 +120,9 @@ func New(q Querier, d Dialect, opts ...Option) *DB {
 	cfg := &config{}
 	for _, o := range opts {
 		o(cfg)
+	}
+	if cfg.batch != nil && !d.d1 {
+		panic("orm: the option D1Batch is only for orm.D1")
 	}
 	_, canBegin := q.(beginner)
 	db := newDB(q, d, cfg, !canBegin)
@@ -194,7 +201,9 @@ func (db *DB) Rows(ctx context.Context, query constSQL, args ...any) (*sql.Rows,
 }
 
 func (db *DB) run(ctx context.Context, q string, values []any) (sql.Result, error) {
-	db.countRepeat(ctx, q)
+	if db.batch == nil {
+		db.countRepeat(ctx, q)
+	}
 	return db.send(ctx, q, values)
 }
 
@@ -211,6 +220,9 @@ func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, err
 	if err != nil {
 		return nil, err
 	}
+	if db.batch != nil {
+		return db.batch.add(q, values)
+	}
 	start := time.Now()
 	res, err := db.execContext(ctx, q, values)
 	db.report(q, len(values), start, err)
@@ -218,6 +230,9 @@ func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, err
 }
 
 func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, error) {
+	if db.batch != nil {
+		return nil, cmp.Or(db.batch.usable(), errBatchRead)
+	}
 	if err := db.endedErr(); err != nil {
 		return nil, err
 	}

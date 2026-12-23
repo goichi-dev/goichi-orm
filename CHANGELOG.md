@@ -13,6 +13,9 @@ version is bumped for breaking changes.
   one that comes again takes one round trip instead of two.
 - `orm.D1`: SQLite at Cloudflare. `InsertAll` and `UpsertAll` write all rows or none without
   a transaction, and what D1 would change without an error is refused.
+- `db.Batch` on D1: several writes in one request, all or none, with `MustChange` and
+  `ErrUnchanged` for a statement that has to change a row. The option `D1Batch` and the
+  package `d1js` reach the binding.
 - `orm.SQLite`: everything but `CacheStatements` on SQLite, with `STRICT` tables and
   times kept as UTC text. `Migrate` can make a table anew without deleting the rows
   that point at it.

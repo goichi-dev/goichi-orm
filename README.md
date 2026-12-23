@@ -1501,8 +1501,9 @@ db := orm.New(sqlDB, orm.D1)
 
 D1 is SQLite, so [the section above](#sqlite) holds, with these differences:
 
-- **No transactions.** `Tx`, `TxRetry`, `AutoMigrate` and `Migrate` are errors. One statement
-  is still all or nothing, and `InsertAll` and `UpsertAll` always send one: rows with more
+- **No transactions.** `Tx`, `TxRetry`, `AutoMigrate` and `Migrate` are errors, and
+  [`Batch`](#several-writes-or-none-on-d1) takes the place of `Tx`. One statement
+  is all or nothing by itself, and `InsertAll` and `UpsertAll` always send one: rows with more
   than 100 values go as one JSON text, up to 2,000,000 bytes. Rows that differ in which
   `omitzero` columns they leave to the `DEFAULT` need two calls.
 - **100 values a statement.** `Related` asks in several queries. For a longer list
@@ -1515,6 +1516,45 @@ D1 is SQLite, so [the section above](#sqlite) holds, with these differences:
   `? || ''` gives `5.0`, `? / 2` is not whole, and an `int` never equals a `TEXT` column:
   give a string for that, or write `CAST(? AS INTEGER)`.
 - `Check` and `Draft` work. Save what `Draft` writes as a file for `wrangler d1 migrations`.
+
+### Several writes or none on D1
+
+```go
+import (
+	"github.com/goichi-dev/goichi-orm/d1js"
+	"github.com/syumai/workers-go/cloudflare"
+)
+
+db := orm.New(sqlDB, orm.D1, orm.D1Batch(d1js.Batch(cloudflare.GetBinding("DB"))))
+
+err := db.Batch(ctx, func(b *orm.DB) error {
+	if err := orm.Insert(ctx, b, &order); err != nil { // order.ID is a UUID
+		return err
+	}
+	if err := orm.InsertAll(ctx, b, lines); err != nil {
+		return err
+	}
+	_, err := orm.UpdateWhere[Stock](ctx, b.MustChange(),
+		map[string]any{"left": orm.Expr("`left` - ?", n)}, "code = ? AND `left` >= ?", code, n)
+	return err
+})
+if errors.Is(err, orm.ErrUnchanged) {
+	// not enough left: no order and no lines were written
+}
+```
+
+The statements are kept while the function runs and go to D1 together, in one request, when
+it returns nil. An error or a panic in it sends nothing, and a statement D1 refuses undoes
+all of them. So:
+
+- **It only writes.** Read before `Batch`; a read inside is an error.
+- `Insert` needs the key: one that the database numbers would not be known yet, and is an
+  error. Use a UUID key.
+- `Update` and `Delete` of one row must find it, or `Batch` returns `ErrStale` (with a
+  `version`) or `ErrUnchanged`, and nothing is written.
+- `UpdateWhere`, `DeleteWhere` and `Exec` return 0, as the number is not known yet. Through
+  `b.MustChange()` a statement that changes no row undoes the batch.
+- `OnQuery` gets the batch as one entry, with the statements joined by `;`.
 
 ## Seeing the SQL
 
