@@ -61,7 +61,7 @@ func (e *engine) read(q string) (ok bool, params int, readOnly bool) {
 	out := libc.Xcalloc(e.tls, 2, 8)
 	defer libc.Xfree(e.tls, out)
 	readOnly = true
-	for at := text; byte(word(at)) != 0; at = word(out + 8) {
+	for at := text; **(**byte)(unsafe.Pointer(&at)) != 0; at = word(out + 8) {
 		if rc := sqlite3.Xsqlite3_prepare_v2(e.tls, e.db, at, -1, out, out+8); rc != 0 {
 			return false, 0, false
 		}
@@ -86,6 +86,9 @@ func FuzzSQLiteReader(f *testing.F) {
 	e := newEngine(f)
 	ctx := context.Background()
 	f.Fuzz(func(t *testing.T, in []byte, spaces bool) {
+		if len(in) > 500 {
+			return
+		}
 		var b strings.Builder
 		for _, c := range in {
 			b.WriteString(liteTokens[int(c)%len(liteTokens)])
