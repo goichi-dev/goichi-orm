@@ -10,17 +10,34 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
 
 var (
-	stringLiterals = regexp.MustCompile(`'(?:[^'\\]|\\.|'')*'`)
-	castTypes      = regexp.MustCompile(`::[\w ."]+(?:\(\d+\))?(?:\[\])*`)
-	isNotNull      = regexp.MustCompile(`(?i)([\pL\pM\pN_$"\x60])\s+is not null\b`)
-	checkWords     = regexp.MustCompile("`[^`]*`|\"[^\"]*\"|[\\pL\\pM\\pN_$]+")
-	listWords      = []string{"check", "in", "any", "array", "or", "and", "is", "null"}
+	patterns     checkPatterns
+	patternsOnce sync.Once
+	listWords    = []string{"check", "in", "any", "array", "or", "and", "is", "null"}
 )
+
+type checkPatterns struct {
+	stringLiterals, castTypes, isNotNull, checkWords *regexp.Regexp
+}
+
+// readPatterns compiles on first use, so that a program without Check, such as a
+// Worker, starts without this work and is linked without regexp.
+func readPatterns() *checkPatterns {
+	patternsOnce.Do(func() {
+		patterns = checkPatterns{
+			stringLiterals: regexp.MustCompile(`'(?:[^'\\]|\\.|'')*'`),
+			castTypes:      regexp.MustCompile(`::[\w ."]+(?:\(\d+\))?(?:\[\])*`),
+			isNotNull:      regexp.MustCompile(`(?i)([\pL\pM\pN_$"\x60])\s+is not null\b`),
+			checkWords:     regexp.MustCompile("`[^`]*`|\"[^\"]*\"|[\\pL\\pM\\pN_$]+"),
+		}
+	})
+	return &patterns
+}
 
 // dbCheck is a CHECK constraint as the database prints it.
 type dbCheck struct {
@@ -214,7 +231,7 @@ func (m *model) checkFixed(ctx context.Context, db *DB, cols []dbColumn, problem
 			i := slices.IndexFunc(checks, func(ck dbCheck) bool {
 				return same(ck.name, storedName(db.dialect, m.checkName(ci))) || same(ck.name, storedName(db.dialect, "chk_"+m.table[strings.LastIndexByte(m.table, '.')+1:]+"_"+c.name))
 			})
-			if i >= 0 && strings.Contains(stringLiterals.ReplaceAllString(checks[i].def, ""), "NOT ENFORCED") {
+			if i >= 0 && strings.Contains(readPatterns().stringLiterals.ReplaceAllString(checks[i].def, ""), "NOT ENFORCED") {
 				problems = append(problems, problem{text: fmt.Sprintf("constraint %s is NOT ENFORCED, so any value passes", checks[i].name)})
 			} else if i < 0 {
 				problems = append(problems, problem{text: fmt.Sprintf("constraint %s, CHECK (%s), is missing", m.checkName(ci), c.tag.check), fix: fixCheck, ref: ci})
@@ -307,10 +324,10 @@ func (m *model) dbChecks(ctx context.Context, db *DB) ([]dbCheck, error) {
 // neither is a constraint the database does not enforce.
 func limitsTo(def, col string, text bool, same func(a, b string) bool) bool {
 	def = strings.TrimSuffix(strings.TrimSuffix(def, " NOT VALID"), " NO INHERIT")
-	def = castTypes.ReplaceAllString(stringLiterals.ReplaceAllString(def, "''"), "")
-	def = isNotNull.ReplaceAllString(def, "$1")
+	def = readPatterns().castTypes.ReplaceAllString(readPatterns().stringLiterals.ReplaceAllString(def, "''"), "")
+	def = readPatterns().isNotNull.ReplaceAllString(def, "$1")
 	found := false
-	for _, w := range checkWords.FindAllString(def, -1) {
+	for _, w := range readPatterns().checkWords.FindAllString(def, -1) {
 		switch name := strings.Trim(w, "`\""); {
 		case same(name, col):
 			found = true
@@ -321,7 +338,7 @@ func limitsTo(def, col string, text bool, same func(a, b string) bool) bool {
 			return false
 		}
 	}
-	return found && strings.Trim(checkWords.ReplaceAllString(def, ""), "()[]=,-' ") == ""
+	return found && strings.Trim(readPatterns().checkWords.ReplaceAllString(def, ""), "()[]=,-' ") == ""
 }
 
 // literals returns the strings in an SQL expression, or its integers when text
