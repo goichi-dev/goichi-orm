@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/goichi-dev/goichi-orm"
 )
@@ -17,6 +18,24 @@ type fullNote struct {
 
 func (fullNote) TableName() string { return "orm_full_notes" }
 
+type fullNoteMySQL struct {
+	ID   int64  `orm:"pk"`
+	Body string `orm:"type=text COLLATE utf8mb4_unicode_ci,index=orm_full_notes_body_idx:fulltext"`
+}
+
+func (fullNoteMySQL) TableName() string { return "orm_full_notes" }
+
+type fullCased struct {
+	ID   int64  `orm:"pk"`
+	Body string `orm:"type=text,index=orm_full_cased_body_idx:fulltext"`
+}
+
+func (fullCased) TableName() string { return "orm_full_cased" }
+
+func searchWords(typed string) []string {
+	return strings.FieldsFunc(typed, func(r rune) bool { return !unicode.In(r, unicode.L, unicode.M, unicode.N) })
+}
+
 // TestFullText has the spelling of each database for a search by words; the
 // README lists them.
 func TestFullText(t *testing.T) {
@@ -24,17 +43,19 @@ func TestFullText(t *testing.T) {
 		ctx := context.Background()
 		db := orm.New(sqlDB, d)
 		dropAll(t, db, "orm_full_notes")
-		if err := orm.AutoMigrate(ctx, db, fullNote{}); err != nil {
+		var model any = fullNoteMySQL{}
+		if isPostgres(d) {
+			model = fullNote{}
+		}
+		if err := orm.AutoMigrate(ctx, db, model); err != nil {
 			t.Fatal(err)
 		}
 		if isPostgres(d) {
 			mustExec(t, db, "CREATE INDEX orm_full_notes_body_idx ON orm_full_notes USING gin (TO_TSVECTOR('simple', body))")
 			mustExec(t, db, "CREATE EXTENSION IF NOT EXISTS pg_trgm")
 			mustExec(t, db, "CREATE INDEX orm_full_notes_trgm_idx ON orm_full_notes USING gin (body gin_trgm_ops)")
-		} else {
-			mustExec(t, db, "CREATE FULLTEXT INDEX orm_full_notes_body_idx ON orm_full_notes (body)")
 		}
-		if err := orm.Check(ctx, db, fullNote{}); err != nil {
+		if err := orm.Check(ctx, db, model); err != nil {
 			t.Errorf("Check: %v", err)
 		}
 		for _, body := range []string{"Fever and cough for three days", "High fever since Monday", "Dry cough at night", "ร้านไก่ทอดหน้าตลาด"} {
@@ -81,56 +102,84 @@ func TestFullText(t *testing.T) {
 		}
 
 		var where orm.Filter
-		for _, word := range strings.Fields("cough fever") {
+		for _, word := range searchWords("cough, (fever") {
 			where.Add(orm.Unsafe(plain), word)
 		}
 		if got, err := orm.Select[int64](ctx, db, "SELECT id FROM orm_full_notes WHERE ?", where); err != nil || !slices.Equal(got, []int64{1}) {
 			t.Errorf("a Filter with a condition for each word: got %v %v", got, err)
 		}
 
-		for _, typed := range []string{"fever +", `"fever`, "(fever", "+-fever", "fever &", "'", "fever@", "*", "", "a:b", `\`, "<>~"} {
-			if _, err := ids(db, plain, typed); err != nil {
-				t.Errorf("typed %q: %v", typed, err)
+		for _, typed := range []string{"fever +", `"fever`, "(fever", "+-fever", "fever &", "'", "fever@", "*", "", "a:b", `\`, "<>~", "ไก่*"} {
+			var where orm.Filter
+			for _, word := range searchWords(typed) {
+				where.Add(orm.Unsafe(plain), word)
 			}
+			if _, err := orm.Select[int64](ctx, db, "SELECT id FROM orm_full_notes WHERE ?", where); err != nil {
+				t.Errorf("the words of %q: %v", typed, err)
+			}
+		}
+		for _, typed := range []string{"fever +", "(fever", "<>~"} {
 			strict := operator
 			if isPostgres(d) {
 				strict = query
 			}
-			_, err := ids(db, strict, typed)
-			t.Logf("ASK %s operators, typed %q: %v", d, typed, err)
+			if got, err := ids(db, strict, typed); err == nil {
+				t.Errorf("typed %q as operators: got %v, want a syntax error", typed, got)
+			}
+		}
+		if _, err := ids(db, plain, "*"); (err == nil) != isPostgres(d) {
+			t.Errorf("typed *: %v", err)
 		}
 
-		got, err := ids(db, plain, "ไก่ทอด")
-		t.Logf("ASK %s Thai word inside a sentence: %v %v", d, got, err)
+		if got, err := ids(db, plain, "ไก่ทอด"); err != nil || len(got) != 0 {
+			t.Errorf("a Thai word inside a sentence: got %v %v", got, err)
+		}
 		if got, err := ids(db, "body LIKE ?", "%"+orm.EscapeLike("ไก่ทอด")+"%"); err != nil || !slices.Equal(got, []int64{4}) {
 			t.Errorf("LIKE for a Thai word: got %v %v", got, err)
 		}
-		got, err = ids(db, plain, "for")
-		t.Logf("ASK %s stopword for: %v %v", d, got, err)
+		if got, err := ids(db, plain, "for"); err != nil || (len(got) == 1) != isPostgres(d) {
+			t.Errorf("a stopword: got %v %v", got, err)
+		}
 
-		err = db.Tx(ctx, func(tx *orm.DB) error {
+		if !isPostgres(d) {
+			dropAll(t, db, "orm_full_cased")
+			if err := orm.AutoMigrate(ctx, db, fullCased{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := orm.Insert(ctx, db, &fullCased{Body: "Fever"}); err != nil {
+				t.Fatal(err)
+			}
+			for word, want := range map[string]int64{"Fever": 1, "fever": 0} {
+				if n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_full_cased WHERE MATCH(body) AGAINST (?)", word); err != nil || n != want {
+					t.Errorf("%s in the collation of Draft: got %d %v, want %d", word, n, err, want)
+				}
+			}
+		}
+
+		err := db.Tx(ctx, func(tx *orm.DB) error {
 			if err := orm.Insert(ctx, tx, &fullNote{Body: "Fever again"}); err != nil {
 				return err
 			}
 			got, err := ids(tx, plain, "fever")
-			t.Logf("ASK %s own row before commit: %v %v", d, got, err)
+			if err != nil || (len(got) == 3) != isPostgres(d) {
+				t.Errorf("a row of this transaction: got %v %v", got, err)
+			}
 			if !isPostgres(d) {
-				return err
+				return nil
 			}
 			if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
 				return err
 			}
-			for index, q := range map[string][2]string{
-				"orm_full_notes_body_idx": {web, "fever"},
-				"orm_full_notes_trgm_idx": {"body LIKE ?", "%fever%"},
-				"thai":                    {"body LIKE ?", "%ไก่ทอด%"},
+			for _, q := range [][3]string{
+				{"orm_full_notes_body_idx", web, "fever"},
+				{"orm_full_notes_trgm_idx", "body LIKE ?", "%ไก่ทอด%"},
 			} {
-				plan, err := orm.Select[string](ctx, tx, orm.Unsafe("EXPLAIN SELECT id FROM orm_full_notes WHERE "+q[0]), q[1])
-				t.Logf("ASK plan %s: %v %v", index, plan, err)
+				plan, err := orm.Select[string](ctx, tx, orm.Unsafe("EXPLAIN SELECT id FROM orm_full_notes WHERE "+q[1]), q[2])
+				if err != nil || !strings.Contains(strings.Join(plan, "\n"), q[0]) {
+					t.Errorf("%s is not used: %v %v", q[0], plan, err)
+				}
 			}
-			tsv, err := orm.Get[string](ctx, tx, "SELECT TO_TSVECTOR('simple', body)::text || ' ' || SHOW_TRGM(body)::text FROM orm_full_notes WHERE id = 4")
-			t.Logf("ASK tsvector: %s %v", tsv, err)
-			return err
+			return nil
 		})
 		if err != nil {
 			t.Error(err)
