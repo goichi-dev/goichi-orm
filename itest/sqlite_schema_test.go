@@ -354,6 +354,43 @@ func TestSQLiteMigrateInMemory(t *testing.T) {
 	}
 }
 
+func TestSQLiteWrappedPool(t *testing.T) {
+	ctx := context.Background()
+	_, sqlDB := emptySQLite(t, keysOn)
+	db := orm.New(onlyQuerier{sqlDB}, orm.SQLite)
+	mustExec(t, db, "CREATE TABLE w (id INTEGER PRIMARY KEY, name TEXT UNIQUE) STRICT")
+	mustExec(t, db, "INSERT INTO w VALUES (1, 'a')")
+	if _, err := db.Exec(ctx, "INSERT INTO w VALUES (2, 'a')"); !errors.Is(err, orm.ErrDuplicate) {
+		t.Fatal(err)
+	}
+	mustExec(t, db, "INSERT INTO w VALUES (3, 'c')")
+}
+
+func TestSQLiteAfterTrigger(t *testing.T) {
+	ctx := context.Background()
+	db, _ := emptySQLite(t, keysOn)
+	mustExec(t, db, "CREATE TABLE w (n INTEGER) STRICT")
+	if _, err := db.Exec(ctx, "CREATE TRIGGER tr AFTER INSERT ON w BEGIN DELETE FROM w WHERE n < 0; END; BEGIN"); err == nil || !strings.Contains(err.Error(), "use Tx") {
+		t.Errorf("a BEGIN after a trigger: %v", err)
+	}
+	mustExec(t, db, "CREATE TRIGGER tr AFTER INSERT ON w BEGIN DELETE FROM w WHERE n < 0; DELETE FROM w WHERE n > 9; END;")
+}
+
+func TestSQLiteCheckReadOnly(t *testing.T) {
+	ctx := context.Background()
+	db, sqlDB := emptySQLite(t, keysOn)
+	if err := orm.AutoMigrate(ctx, db, liteOwner{}, shopV2{}); err != nil {
+		t.Fatal(err)
+	}
+	ro := orm.New(sqlDB, orm.SQLite, orm.ReadOnly())
+	if err := orm.Check(ctx, ro, liteOwner{}, shopV2{}); err != nil {
+		t.Error(err)
+	}
+	if _, err := ro.Exec(ctx, "DELETE FROM shops"); !errors.Is(err, orm.ErrReadOnly) {
+		t.Errorf("Check left the DB writable: %v", err)
+	}
+}
+
 func TestSQLitePartialUnique(t *testing.T) {
 	ctx := context.Background()
 	db, _ := emptySQLite(t, keysOn)

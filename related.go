@@ -71,7 +71,11 @@ func related[P, T any, K comparable](ctx context.Context, db *DB, of []P, key fu
 			keys = append(keys, k)
 		}
 	}
-	for part := range slices.Chunk(keys, maxRelatedKeys) {
+	most := maxRelatedKeys
+	if db.dialect.d1 {
+		most = d1Keys(args)
+	}
+	for part := range slices.Chunk(keys, most) {
 		rows, err := Select[T](ctx, db, query, append(slices.Clone(args), part)...)
 		if err != nil {
 			return err

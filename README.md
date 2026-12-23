@@ -3,7 +3,7 @@
 [![CI](https://github.com/goichi-dev/goichi-orm/actions/workflows/ci.yml/badge.svg)](https://github.com/goichi-dev/goichi-orm/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/goichi-dev/goichi-orm.svg)](https://pkg.go.dev/github.com/goichi-dev/goichi-orm)
 
-SQL for Postgres, MySQL/MariaDB and SQLite with the placeholders you already know,
+SQL for Postgres, MySQL/MariaDB, SQLite and Cloudflare D1 with the placeholders you already know,
 results scanned into typed structs, transactions that cannot be left open, and
 SQL built from a request refused by the compiler.
 Part of [goichi](https://github.com/goichi-dev/goichi), usable on its own.
@@ -35,7 +35,8 @@ column of `information_schema.STATISTICS` (8.0.13), and `Upsert` writes the
 MariaDB servers are not tested.
 
 SQLite is tested with `modernc.org/sqlite` (SQLite 3.54) only; `Draft` and `Check` need
-SQLite 3.37. See [SQLite](#sqlite).
+SQLite 3.37. See [SQLite](#sqlite). [D1](#cloudflare-d1) is tested on a driver that keeps its
+rules, and was run by hand on D1 in `wrangler dev`.
 
 ## Example
 
@@ -1410,6 +1411,14 @@ itself, so `New` panics there.
   own when it meets that error, which does not help the others in time.
 - A statement is prepared when it comes a second time, so a list `IN (?)` of a new
   length each time, or a report built once, takes no place.
+- A statement is kept for each combination of the kinds of its values. NULL is one, and so
+  is a text of digits: MySQL settles what a parameter is at the first run, and would read
+  a text after a number as 0 without an error. An `INSERT` with many columns that may be
+  NULL takes more places.
+- Give a value of the column's type. MySQL can answer a number compared with a `DATETIME`
+  column, or `''` with a number, otherwise at the second run than at the first.
+- Do not add `interpolateParams=true`: it already saves the round trip, and a column read into a
+  `map[string]any` could then change its type from one query to the next.
 - In a transaction only statements already prepared outside one are used, as preparing
   one there would wait for a second connection.
 - A statement keeps the database and `sql_mode` its connection had when it was
@@ -1468,11 +1477,39 @@ which has no round trip to save, and what this list says.
   CASCADE`, and SQLite ignores `PRAGMA foreign_keys = OFF` inside a transaction. The keys
   are checked before the commit: a file that leaves new rows pointing at nothing is
   `ErrForeignKey` and rolled back. So `ON DELETE` does not run in a migration; delete
-  the rows on both sides there.
+  the rows on both sides there. Make the new table under another name, copy, drop the old
+  one and rename the new one, in that order: renaming the old one first takes the keys
+  that point at it along.
 - `VACUUM` and `PRAGMA journal_mode` go in a file that starts with
   `-- orm:no-transaction`. Instances do not wait for each other during such a file:
   another one that starts meanwhile finds it dirty and stops with an error.
 - `Constraint` gives the columns, such as `users.email`, and `""` for a foreign key.
+
+## Cloudflare D1
+
+```go
+import _ "github.com/syumai/workers-go/cloudflare/d1"
+
+sqlDB, err := sql.Open("d1", "DB") // the binding's name
+db := orm.New(sqlDB, orm.D1)
+```
+
+D1 is SQLite, so [the section above](#sqlite) holds, with these differences:
+
+- **No transactions.** `Tx`, `TxRetry`, `AutoMigrate` and `Migrate` are errors. One statement
+  is still all or nothing, and `InsertAll` and `UpsertAll` always send one: rows with more
+  than 100 values go as one JSON text, up to 2,000,000 bytes. Rows that differ in which
+  `omitzero` columns they leave to the `DEFAULT` need two calls.
+- **100 values a statement.** `Related` asks in several queries. For a longer list
+  write `IN (SELECT value FROM json_each(?))` and give `orm.NewJSON(ids)`.
+- **Numbers pass through JavaScript.** An integer above 2^53 would lose its last digits, so
+  it is an error both when sent and when read: keep such an id as text, or read it with
+  `CAST(id AS TEXT)`. Infinity, and text that is not UTF-8, are errors too, and so
+  is reading a float of 2^63 or more.
+- An integer value arrives as a float. In an `INTEGER` column that is the same number, but
+  `? || ''` gives `5.0`, `? / 2` is not whole, and an `int` never equals a `TEXT` column:
+  give a string for that, or write `CAST(? AS INTEGER)`.
+- `Check` and `Draft` work. Save what `Draft` writes as a file for `wrangler d1 migrations`.
 
 ## Seeing the SQL
 

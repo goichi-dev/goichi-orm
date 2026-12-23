@@ -11,9 +11,17 @@ version is bumped for breaking changes.
 
 - `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so
   one that comes again takes one round trip instead of two.
+- `orm.D1`: SQLite at Cloudflare. `InsertAll` and `UpsertAll` write all rows or none without
+  a transaction, and what D1 would change without an error is refused.
 - `orm.SQLite`: everything but `CacheStatements` on SQLite, with `STRICT` tables and
   times kept as UTC text. `Migrate` can make a table anew without deleting the rows
   that point at it.
+
+### Fixed
+
+- `Check` works on a DB with `orm.ReadOnly()`; a declared unique key was `ErrReadOnly`.
+- `Check` no longer takes `CHECK (s IN (...) OR 1)`, `= 0` or `IS NOT NULL` after the
+  list for the values of `oneof=`.
 
 ## [0.5.0] - 2026-12-22
 

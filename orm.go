@@ -35,16 +35,19 @@ var (
 	MariaDB = Dialect{kind: kindMySQL, name: "mariadb", maria: true}
 	// SQLite (3.35 or later): ? placeholders, times kept as UTC text.
 	SQLite = Dialect{kind: kindSQLite, name: "sqlite"}
+	// D1 is SQLite at Cloudflare: 100 values a statement, no transactions.
+	D1 = Dialect{kind: kindSQLite, name: "d1", d1: true}
 )
 
-// Dialect is the SQL flavour of a database: Postgres, MySQL, MariaDB or SQLite.
+// Dialect is the SQL flavour of a database: Postgres, MySQL, MariaDB, SQLite or D1.
 type Dialect struct {
 	kind  byte
 	name  string
 	maria bool
+	d1    bool
 }
 
-// String returns "postgres", "mysql", "mariadb" or "sqlite".
+// String returns "postgres", "mysql", "mariadb", "sqlite" or "d1".
 func (d Dialect) String() string { return d.name }
 
 // Querier runs SQL. *sql.DB, *sql.Conn and *sql.Tx satisfy it, and so do
@@ -105,7 +108,7 @@ type DB struct {
 // New returns a DB over q, usually a *sql.DB, for the dialect d.
 func New(q Querier, d Dialect, opts ...Option) *DB {
 	if d.kind == 0 {
-		panic("orm: New needs orm.Postgres, orm.MySQL, orm.MariaDB or orm.SQLite")
+		panic("orm: New needs orm.Postgres, orm.MySQL, orm.MariaDB, orm.SQLite or orm.D1")
 	}
 	if q == nil {
 		panic("orm: New needs a database")
@@ -252,6 +255,9 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
 // changed inside a transaction. SQLite drivers ignore ReadOnly, so there it is
 // checked as the option ReadOnly does.
 func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB) error) (err error) {
+	if db.dialect.d1 {
+		return errD1Tx
+	}
 	if db.inTx {
 		if opts != nil {
 			return errors.New("orm: transaction options cannot change inside a transaction")

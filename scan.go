@@ -94,6 +94,7 @@ type scanner struct {
 type scanMore struct {
 	json   []jsonDest
 	times  []timeDest
+	exact  bool
 	cols   []string
 	vals   []any
 	binary []bool
@@ -109,6 +110,9 @@ func newScanner[T any](d Dialect, rows *sql.Rows) (*scanner, error) {
 		return nil, err
 	}
 	s := &scanner{plan: plan, dest: make([]any, len(cols))}
+	if d.d1 {
+		s.more = &scanMore{exact: true}
+	}
 	if plan.isMap {
 		return s, s.forMap(rows, cols)
 	}
@@ -171,7 +175,7 @@ func (s *scanner) forMap(rows *sql.Rows, cols []string) error {
 	if err != nil {
 		return err
 	}
-	m := &scanMore{cols: cols, vals: make([]any, len(cols)), binary: make([]bool, len(cols))}
+	m := &scanMore{cols: cols, vals: make([]any, len(cols)), binary: make([]bool, len(cols)), exact: s.more != nil}
 	s.more = m
 	for i, ct := range types {
 		m.binary[i] = slices.Contains(binaryTypes, strings.ToUpper(ct.DatabaseTypeName()))
@@ -185,6 +189,13 @@ func (s *scanner) scanMap(rows *sql.Rows, out *map[string]any) error {
 	clear(sm.vals)
 	if err := rows.Scan(s.dest...); err != nil {
 		return err
+	}
+	if sm.exact {
+		for i := range sm.vals {
+			if changedNumber(reflect.ValueOf(sm.vals[i])) {
+				return errRounded(sm.cols[i])
+			}
+		}
 	}
 	m := make(map[string]any, len(sm.cols))
 	for i, col := range sm.cols {
@@ -220,7 +231,21 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 			s.dest[i] = s.to(i, v.FieldByIndex(index))
 		}
 	}
-	return rows.Scan(s.dest...)
+	if err := rows.Scan(s.dest...); err != nil || s.more == nil || !s.more.exact {
+		return err
+	}
+	if s.plan.scalar {
+		if changedNumber(v) {
+			return errRounded("of the query")
+		}
+		return nil
+	}
+	for _, index := range s.index {
+		if f := v.FieldByIndex(index); changedNumber(f) {
+			return errRounded("of field " + v.Type().FieldByIndex(index).Name)
+		}
+	}
+	return nil
 }
 
 func (s *scanner) to(i int, f reflect.Value) any {

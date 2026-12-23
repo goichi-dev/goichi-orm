@@ -178,8 +178,8 @@ func (dr *draft) sqliteType(t reflect.Type) string {
 }
 
 // foreignSQL is the constraint of a key inside CREATE TABLE, the only place
-// SQLite takes one of several columns.
-func (dr *draft) foreignSQL(m *model, k foreignKey) (string, string) {
+// SQLite takes one of several columns, or with inline what follows its column.
+func (dr *draft) foreignSQL(m *model, k foreignKey, inline bool) (string, string) {
 	schema, _ := splitTable(dr.d, m.table)
 	refSchema, refTable := splitTable(dr.d, k.table)
 	if strings.Contains(k.table, ".") && !strings.EqualFold(schema, refSchema) {
@@ -189,11 +189,15 @@ func (dr *draft) foreignSQL(m *model, k foreignKey) (string, string) {
 	for i, ci := range k.cols {
 		cols[i], refs[i] = m.cols[ci].quoted.in(dr.d), quoteIdent(dr.d, k.refs[i])
 	}
-	s := "CONSTRAINT " + quoteIdent(dr.d, k.name) + " FOREIGN KEY (" + strings.Join(cols, ", ") + ") REFERENCES " + quoteIdent(dr.d, refTable) + " (" + strings.Join(refs, ", ") + ")"
+	s := " REFERENCES " + quoteIdent(dr.d, refTable) + " (" + strings.Join(refs, ", ") + ")"
 	if k.onDelete != "" {
 		s += " ON DELETE " + k.onDelete
 	}
-	return s, ""
+	name := "CONSTRAINT " + quoteIdent(dr.d, k.name)
+	if inline {
+		return name + s, ""
+	}
+	return name + " FOREIGN KEY (" + strings.Join(cols, ", ") + ")" + s, ""
 }
 
 // sqliteInline is what a column added to a table brings with it, as SQLite
@@ -207,9 +211,8 @@ func (dr *draft) sqliteInline(m *model, ci int, nullable bool) string {
 		if len(k.cols) != 1 || k.cols[0] != ci || !nullable {
 			continue
 		}
-		if full, todo := dr.foreignSQL(m, k); todo == "" {
-			_, ref, _ := strings.Cut(full, " REFERENCES ")
-			s += " CONSTRAINT " + quoteIdent(dr.d, k.name) + " REFERENCES " + ref
+		if ref, todo := dr.foreignSQL(m, k, true); todo == "" {
+			s += " " + ref
 		}
 	}
 	return s

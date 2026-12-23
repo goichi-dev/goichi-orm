@@ -27,9 +27,6 @@ func Unsafe(query string) constSQL { return constSQL(query) }
 
 // checkStatement refuses what ends or starts a transaction behind Tx's back.
 func (db *DB) checkStatement(query string) error {
-	if db.dialect.kind == kindSQLite && isTrigger(db.dialect, query) {
-		return nil
-	}
 	if i := strings.IndexByte(query, ';'); i >= 0 && strings.Trim(query[i:], asciiSpace+";") != "" {
 		if stmts, err := splitSQL(db.dialect, query); err == nil {
 			for _, s := range stmts {

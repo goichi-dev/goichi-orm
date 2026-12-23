@@ -293,7 +293,7 @@ func (dr *draft) createTable(m *model) {
 	}
 	if dr.d.kind == kindSQLite {
 		for _, k := range m.foreign {
-			s, todo := dr.foreignSQL(m, k)
+			s, todo := dr.foreignSQL(m, k, false)
 			if todo != "" {
 				dr.todo(m, "%s", todo)
 				ok = false

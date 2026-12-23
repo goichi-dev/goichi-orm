@@ -212,13 +212,16 @@ func TestLimitsTo(t *testing.T) {
 		`CHECK (((s % 2) = 0))`:                                                                               false,
 		`CHECK ((kind = 's'::text))`:                                                                          false,
 		"CHECK ((`s` in (1,2))) /*!80016 NOT ENFORCED */":                                                     false,
+		`CHECK (s IN ('a','b') OR 1)`:                                                                         false,
+		`CHECK (s IN ('a','b') = 0)`:                                                                          false,
+		`CHECK (s IN ('a','b') IS NOT NULL)`:                                                                  false,
 		`CHECK ((s = 1)) NOT ENFORCED`:                                                                        false,
 	} {
-		if got := limitsTo(def, "s", same); got != want {
+		if got := limitsTo(def, "s", strings.Contains(def, "'a'"), same); got != want {
 			t.Errorf("%s: got %t", def, got)
 		}
 	}
-	if !limitsTo("CHECK (`สถานะ` in ('a'))", "สถานะ", same) {
+	if !limitsTo("CHECK (`สถานะ` in ('a'))", "สถานะ", true, same) {
 		t.Error("a Thai column name")
 	}
 }

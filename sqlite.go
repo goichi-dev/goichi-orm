@@ -16,6 +16,7 @@ import (
 const (
 	sqliteTimeLayout = "2006-01-02 15:04:05.000000"
 	sqliteParams     = 32766
+	uniqueFailed     = "UNIQUE constraint failed: "
 )
 
 var (
@@ -39,10 +40,16 @@ func (db *DB) driverValues(values []any) ([]any, error) {
 	if err != nil || db.dialect.kind != kindSQLite {
 		return values, err
 	}
-	return sqliteValues(values)
+	if values, err = sqliteValues(values); err != nil || !db.dialect.d1 {
+		return values, err
+	}
+	return d1Values(values)
 }
 
 func (d Dialect) maxParams() int {
+	if d.d1 {
+		return d1Params
+	}
 	if d.kind == kindSQLite {
 		return sqliteParams
 	}
@@ -195,13 +202,24 @@ func sqliteCode(err error) (int64, bool) {
 	return 0, false
 }
 
+// holdsTx reports whether q is one connection with a transaction. A Querier that
+// has no Commit may stand for a pool, where BEGIN and ROLLBACK would reach
+// different connections.
+func holdsTx(q Querier) bool {
+	switch q.(type) {
+	case *sql.Conn, interface{ Commit() error }:
+		return true
+	}
+	return false
+}
+
 // sqliteEnded marks the transaction when SQLite has rolled it back by itself,
 // as it can for a full disk, a cancelled write or ON CONFLICT ROLLBACK: every
 // statement after that would be committed on its own. BEGIN is refused while a
 // transaction is open, so one that works says that it was gone; it is undone at
 // once, so that a Commit of the caller's own *sql.Tx fails.
 func (db *DB) sqliteEnded(err error) {
-	if db.ended.cause.Load() != nil {
+	if db.ended.cause.Load() != nil || !holdsTx(db.q) {
 		return
 	}
 	ctx := context.Background()
@@ -219,15 +237,15 @@ func (db *DB) sqliteEnded(err error) {
 // sqliteConstraint is the columns, or the index, in "UNIQUE constraint failed:
 // users.email".
 func sqliteConstraint(msg string) string {
-	const mark = "UNIQUE constraint failed: "
-	i := strings.Index(msg, mark)
+	i := strings.Index(msg, uniqueFailed)
 	if i < 0 {
 		return ""
 	}
-	name := msg[i+len(mark):]
+	name := msg[i+len(uniqueFailed):]
 	if j := strings.LastIndex(name, " ("); j >= 0 {
 		name = name[:j]
 	}
+	name = strings.TrimSuffix(name, ": SQLITE_CONSTRAINT")
 	if index, ok := strings.CutPrefix(name, "index '"); ok {
 		return strings.TrimSuffix(index, "'")
 	}

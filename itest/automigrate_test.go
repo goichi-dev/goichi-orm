@@ -3,6 +3,7 @@ package itest
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -91,7 +92,7 @@ func TestAutoMigrate(t *testing.T) {
 		if err := orm.AutoMigrate(ctx, db, autoItemV1{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := orm.Check(ctx, db, autoItemV1{}); err != nil {
+		if err := errors.Join(orm.Check(ctx, db, autoItemV1{}), orm.Check(ctx, orm.New(sqlDB, d, orm.ReadOnly()), autoItemV1{})); err != nil {
 			t.Fatal(err)
 		}
 		now := time.Now()

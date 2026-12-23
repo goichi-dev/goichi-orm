@@ -17,7 +17,7 @@ import (
 var (
 	stringLiterals = regexp.MustCompile(`'(?:[^'\\]|\\.|'')*'`)
 	castTypes      = regexp.MustCompile(`::[\w ."]+(?:\(\d+\))?(?:\[\])*`)
-	isNotNull      = regexp.MustCompile(`(?i)\bis not null\b`)
+	isNotNull      = regexp.MustCompile(`(?i)([\pL\pM\pN_$"\x60])\s+is not null\b`)
 	checkWords     = regexp.MustCompile("`[^`]*`|\"[^\"]*\"|[\\pL\\pM\\pN_$]+")
 	listWords      = []string{"check", "in", "any", "array", "or", "and", "is", "null"}
 )
@@ -227,7 +227,7 @@ func (m *model) checkFixed(ctx context.Context, db *DB, cols []dbColumn, problem
 				if same(ck.name, storedName(db.dialect, m.checkName(ci))) {
 					own = i
 				}
-				if !missing[ci] && limitsTo(ck.def, c.name, same) && sameSet(values, literals(ck.def, text), equal) {
+				if !missing[ci] && limitsTo(ck.def, c.name, text, same) && sameSet(values, literals(ck.def, text), equal) {
 					found = true
 				}
 			}
@@ -305,10 +305,10 @@ func (m *model) dbChecks(ctx context.Context, db *DB) ([]dbCheck, error) {
 // limitsTo reports whether def does nothing but compare the column with values,
 // as IN does. NOT IN, <, another column or a function is not such a list, and
 // neither is a constraint the database does not enforce.
-func limitsTo(def, col string, same func(a, b string) bool) bool {
+func limitsTo(def, col string, text bool, same func(a, b string) bool) bool {
 	def = strings.TrimSuffix(strings.TrimSuffix(def, " NOT VALID"), " NO INHERIT")
 	def = castTypes.ReplaceAllString(stringLiterals.ReplaceAllString(def, "''"), "")
-	def = isNotNull.ReplaceAllString(def, "")
+	def = isNotNull.ReplaceAllString(def, "$1")
 	found := false
 	for _, w := range checkWords.FindAllString(def, -1) {
 		switch name := strings.Trim(w, "`\""); {
@@ -316,7 +316,7 @@ func limitsTo(def, col string, same func(a, b string) bool) bool {
 			found = true
 		case w != name:
 			return false
-		case strings.HasPrefix(w, "_"), strings.Trim(w, "0123456789") == "":
+		case strings.HasPrefix(w, "_"), !text && strings.Trim(w, "0123456789") == "":
 		case !slices.Contains(listWords, strings.ToLower(w)):
 			return false
 		}

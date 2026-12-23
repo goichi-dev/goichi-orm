@@ -70,7 +70,7 @@ func (e *engine) read(q string) (ok bool, params int, readOnly bool) {
 			continue
 		}
 		params += int(sqlite3.Xsqlite3_bind_parameter_count(e.tls, stmt))
-		readOnly = readOnly && sqlite3.Xsqlite3_stmt_readonly(e.tls, stmt) != 0
+		readOnly = readOnly && (sqlite3.Xsqlite3_stmt_readonly(e.tls, stmt) != 0 || sqlite3.Xsqlite3_stmt_isexplain(e.tls, stmt) != 0)
 		sqlite3.Xsqlite3_finalize(e.tls, stmt)
 	}
 	return true, params, readOnly
@@ -83,6 +83,7 @@ func FuzzSQLiteReader(f *testing.F) {
 	f.Add([]byte{0, 1, 7, 6, 8, 4, 9, 1}, false)
 	f.Add([]byte{0, 40, 10, 1}, false)
 	f.Add([]byte{52, 53, 48}, true)
+	f.Add([]byte(":;"), true)
 	e := newEngine(f)
 	ctx := context.Background()
 	f.Fuzz(func(t *testing.T, in []byte, spaces bool) {
