@@ -33,6 +33,9 @@ func TestWhereNil(t *testing.T) {
 		{"COALESCE(phone = ?, TRUE)", []any{nil}, false},
 		{"phone = COALESCE(?, 'x')", []any{nil}, false},
 		{"tags @> ?", []any{nil}, false},
+		{"phone NOT IN (SELECT a FROM x WHERE a = ?)", []any{nil}, false},
+		{"NOT (id = 1 AND phone = ?)", []any{nil}, false},
+		{"(phone = ?) <=> NULL", []any{nil}, false},
 		{"NOT EXISTS (SELECT 1 FROM x WHERE a = ?)", []any{nil}, false},
 	} {
 		q := &captured{}

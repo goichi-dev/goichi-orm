@@ -44,7 +44,7 @@ var (
 	clauseWords    = []string{"SELECT", "FROM", "WHERE", "SET", "VALUES", "LIMIT", "OFFSET", "RETURNING"}
 
 	// nullWords are what can make a condition true although a part of it is NULL.
-	nullWords = []string{"OR", "XOR", "IS", "ISNULL", "NOTNULL", "CASE", "IF", "IIF", "IFNULL", "COALESCE", "EXISTS", "UNKNOWN"}
+	nullWords = []string{"OR", "XOR", "IS", "ISNULL", "NOTNULL", "CASE", "IF", "IIF", "IFNULL", "NVL", "COALESCE", "SELECT", "UNKNOWN"}
 
 	likeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 
@@ -309,12 +309,15 @@ func comparesOnly(text string, at int) bool {
 	default:
 		return false
 	}
+	and, not := false, false // NOT (a AND NULL) holds when a does not
 	for word := range strings.FieldsFuncSeq(text, func(r rune) bool { return r > 127 || !isIdent(byte(r)) }) {
-		if slices.Contains(nullWords, strings.ToUpper(word)) {
+		word = strings.ToUpper(word)
+		if slices.Contains(nullWords, word) {
 			return false
 		}
+		and, not = and || word == "AND", not || word == "NOT"
 	}
-	return !strings.Contains(text, "||")
+	return !(and && not) && !strings.Contains(text, "||") && !strings.Contains(text, "<=>")
 }
 
 // Order is the result of Sort.
