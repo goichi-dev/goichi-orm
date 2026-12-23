@@ -29,6 +29,8 @@ version is bumped for breaking changes.
 ### Changed
 
 - The README is short, and its sections are pages in [docs](docs).
+- A program that does not call `Check` is linked without `regexp`: 98 KB less in a gzipped
+  Worker, and less work when it starts.
 
 ### Fixed
 
