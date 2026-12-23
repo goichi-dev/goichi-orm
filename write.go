@@ -96,6 +96,7 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 		if err := rows.Scan(field.Addr().Interface()); err != nil {
 			return err
 		}
+		db.filled.add(field, 0)
 		return rows.Close()
 	}
 	res, err := db.run(ctx, b.String(), values)
@@ -106,7 +107,11 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	if err != nil {
 		return err
 	}
-	return setInt(field, id)
+	if err := setInt(field, id); err != nil {
+		return err
+	}
+	db.filled.add(field, 0)
+	return nil
 }
 
 // InsertAll writes rows in as few statements as the database allows, inside
@@ -247,7 +252,10 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 	}
 	n, err := m.changed(db.ofRow(m).run(ctx, b.String(), values))
 	if err == nil && m.version >= 0 {
-		db.raised.bump(rv.FieldByIndex(m.cols[m.version].index))
+		field := rv.FieldByIndex(m.cols[m.version].index)
+		was := intOf(field)
+		bump(field)
+		db.filled.add(field, was)
 	}
 	return n, err
 }
@@ -716,43 +724,43 @@ func (m *model) changed(res sql.Result, err error) (int64, error) {
 	return n, err
 }
 
-// raisedVersions are the versions that Update raised in the structs of a
-// transaction. Undone, they must go back: a version one too high is the one the
-// next writer gives the row, whose change an Update with it would then undo.
-type raisedVersions struct{ list []raisedVersion }
+// filledFields are the versions that Update raised in the structs of a transaction
+// and the keys that Insert read back into them. Undone, they must go back: the
+// database gives the same version, and SQLite the same key, to the next writer,
+// whose row an Update with this struct would then change.
+type filledFields struct{ list []filledField }
 
-type raisedVersion struct {
-	field reflect.Value
-	was   uint64
+type filledField struct {
+	field   reflect.Value
+	was, is uint64
 }
 
-func versionOf(f reflect.Value) uint64 {
+func intOf(f reflect.Value) uint64 {
 	if f.CanInt() {
 		return uint64(f.Int())
 	}
 	return f.Uint()
 }
 
-func (r *raisedVersions) bump(f reflect.Value) {
-	if r != nil {
-		r.list = append(r.list, raisedVersion{field: f, was: versionOf(f)})
+func (l *filledFields) add(f reflect.Value, was uint64) {
+	if l != nil {
+		l.list = append(l.list, filledField{field: f, was: was, is: intOf(f)})
 	}
-	bump(f)
 }
 
-// undo puts back what was raised after the first keep. A field that was given
-// another version since then is left as it is.
-func (r *raisedVersions) undo(keep int) {
-	for _, v := range slices.Backward(r.list[keep:]) {
+// undo puts back what was filled in after the first keep. A field that holds
+// another value by now is left as it is.
+func (l *filledFields) undo(keep int) {
+	for _, v := range slices.Backward(l.list[keep:]) {
 		switch {
-		case versionOf(v.field) != v.was+1:
+		case intOf(v.field) != v.is:
 		case v.field.CanInt():
 			v.field.SetInt(int64(v.was))
 		default:
 			v.field.SetUint(v.was)
 		}
 	}
-	r.list = r.list[:keep]
+	l.list = l.list[:keep]
 }
 
 func bump(f reflect.Value) {

@@ -93,14 +93,14 @@ func (db *DB) Batch(ctx context.Context, fn func(b *DB) error) error {
 	case db.cfg.batch == nil:
 		return errors.New("orm: Batch needs the option D1Batch, as database/sql has no way to reach batch() of D1")
 	}
-	q, raised, written := &batchQueue{}, &raisedVersions{}, false
+	q, filled, written := &batchQueue{}, &filledFields{}, false
 	defer func() {
 		q.ended = true
 		if !written {
-			raised.undo(0)
+			filled.undo(0)
 		}
 	}()
-	if err := fn(&DB{q: batchQuerier{}, dialect: db.dialect, cfg: db.cfg, inTx: true, batch: &batch{batchQueue: q}, raised: raised}); err != nil {
+	if err := fn(&DB{q: batchQuerier{}, dialect: db.dialect, cfg: db.cfg, inTx: true, batch: &batch{batchQueue: q}, filled: filled}); err != nil {
 		return err
 	}
 	q.ended = true
