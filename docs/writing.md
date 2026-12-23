@@ -1,0 +1,203 @@
+# Writing rows
+
+[goichi-orm](../README.md)
+
+  - [Through another table](#through-another-table)
+- [orm.Model and who changed a row](#ormmodel-and-who-changed-a-row)
+- [Two people editing one row](#two-people-editing-one-row)
+- [Upsert](#upsert)
+
+```go
+type Visit struct {
+	Hospcode  string `orm:"pk"`
+	Seq       int64  `orm:"pk"`
+	Status    string `orm:"omitzero"` // zero -> the column's DEFAULT
+	Note      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func (Visit) TableName() string { return "m_visit" }
+
+err := orm.Insert(ctx, db, &v)                       // one row
+err = orm.InsertAll(ctx, db, visits)                 // many, in one transaction
+n, err := orm.Update(ctx, db, &v, "status", "note")  // only these columns, by primary key
+n, err = orm.Update(ctx, db, &v, orm.All)            // every column but the key and CreatedAt
+n, err = orm.UpdateWhere[Visit](ctx, db, map[string]any{"status": "closed"}, "hospcode = ? AND seq < ?", "10001", 100)
+n, err = orm.Delete(ctx, db, &v)
+n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
+```
+
+- The table comes from a `TableName() string` method, which is required:
+  nothing is guessed. The primary key is the fields tagged `orm:"pk"`, or else
+  the field `ID`; composite keys work.
+- **Zero values are written.** `0`, `false` and `""` go to the database as
+  they are, where GORM would skip them and leave the column's default. To
+  get the default for a zero value, tag the field `orm:"omitzero"`.
+  `orm:"readonly"` is never written.
+- A single integer key that is zero is numbered by the database, and `Insert`
+  sets it in the struct (`RETURNING` on Postgres and SQLite, `LastInsertId` on MySQL).
+  `InsertAll` does not read the new keys back. An empty [UUID](models.md#uuid) key is
+  made by `Insert` and `InsertAll` before they write.
+- A zero `CreatedAt` / `UpdatedAt` (`time.Time`) is set to `time.Now()` on
+  insert, and `UpdatedAt` on every update, as in GORM. Which column type to
+  give them: [Dates and times](models.md#dates-and-times).
+- `Update` writes only the columns you list (or `orm.All`), so a field the
+  caller did not mean to change cannot be written by accident. An empty key
+  part is an error, never `WHERE id = 0`.
+- `UpdateWhere` and `DeleteWhere` refuse an empty condition (`ErrNoCondition`);
+  to mean every row, write it: `"1 = 1"`. The keys of `UpdateWhere`'s map
+  are checked against the struct's columns before any SQL is built, and cannot
+  be the primary key. Do not copy the names of a request into it: the client
+  would choose which columns to change.
+- A value of `UpdateWhere` that the database computes is `orm.Expr`, GORM's
+  `gorm.Expr`: `map[string]any{"stock": orm.Expr("stock - ?", n), "seen_at":
+  orm.Expr("NOW()")}`. Its SQL is a constant like every query, and its
+  values are parameters. It is written in parentheses, and a comment or a
+  semicolon in it is an error: `-- note` would hide the `WHERE` after it and
+  change every row. Used anywhere else it is an error.
+- `InsertAll` splits rows so that no statement has more than 65,535 values,
+  and runs the statements in one transaction (a savepoint inside one), so a
+  failure leaves no rows behind.
+- Table and column names are quoted (`"order"`, `` `order` ``).
+
+### Through another table
+
+The rows to change and the new values can come from another table. In this form
+the statement is the same on every database:
+
+```go
+var where orm.Filter
+where.Add("o.hosp = ?", hosp)
+
+_, err := db.Exec(ctx, `
+	UPDATE orders o SET price = (SELECT p.price FROM prices p WHERE p.code = o.code)
+	WHERE o.code IN (SELECT code FROM prices) AND ?`, where)
+
+_, err = db.Exec(ctx, "DELETE FROM orders WHERE hosp = ? AND code NOT IN (SELECT code FROM prices)", hosp)
+```
+
+- Two prices for one order are an error here. The joined forms take one of them
+  without a word: `UPDATE orders o SET price = p.price FROM prices p WHERE ...`
+  on Postgres, `UPDATE orders o JOIN prices p ON ... SET o.price = p.price` on
+  MySQL and MariaDB.
+- Without the second line every order that has no price gets NULL.
+- `NOT IN` finds nothing when the list holds a NULL: add `WHERE code IS NOT NULL`
+  to a subquery whose column can be NULL.
+- An empty `Filter` is `ErrNoCondition` in these too.
+
+## orm.Model and who changed a row
+
+```go
+type Patient struct {
+	orm.Model // ID, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy
+	Name string
+}
+
+ctx = orm.WithUser(ctx, user.ID) // once, where the request is authenticated
+err := orm.Insert(ctx, db, &p)                   // created_by and updated_by
+n, err := orm.Update(ctx, db, &p, "name")        // updated_by
+```
+
+- With `WithUser`, `Insert`, `InsertAll`, `Upsert`, `Update` and `UpdateWhere`
+  write the user over whatever the struct holds, so `"created_by": "admin"` in
+  a request body changes nothing. An empty user is an error.
+- Without it the fields are ordinary ones, written as they are. Give
+  background jobs a user too (`"nightly-import"`), or the row keeps the name
+  of whoever changed it before.
+- It works in any struct with fields `CreatedBy` and `UpdatedBy` that hold
+  text, an integer or a UUID. In `orm.Model` they are `*string`; a database
+  with `uuid` columns takes them as well.
+- `orm.Model` has no `DeletedAt`: `Delete` deletes. For another key, write the
+  fields out instead of embedding it.
+
+## Two people editing one row
+
+Two people open the same record, both save, and the first one's work is gone
+without a trace. A version stops that:
+
+```go
+type Visit struct {
+	ID      int64
+	Note    string
+	Version int64 `orm:"version"`
+}
+
+v, err := orm.Find[Visit](ctx, db, 7)
+v.Note = "..."
+n, err := orm.Update(ctx, db, &v, "note") // ... SET version = version + 1 WHERE id = 7 AND version = 3
+if errors.Is(err, orm.ErrStale) {
+	// 409: someone saved, or deleted it, after v was read
+}
+```
+
+- `Update` and `Delete` check the version. `Update` raises it in the row and in
+  the struct; when its transaction is then rolled back, read the row again.
+- Versions start at 1. A client that forgot to send one leaves 0 in the struct,
+  which is `ErrStale` too. Adding the column by hand to a table with rows, give
+  it `DEFAULT 1`, as `Draft` does.
+- `UpdateWhere` and `Upsert` raise it without checking, so whoever read the row
+  before them gets `ErrStale`. None of them can be told to write it.
+- Send the version to the client with the record and back with the change. One
+  read again just before the update protects nothing.
+
+## Upsert
+
+```go
+type OPDVisit struct {
+	ID       int64
+	Hospcode string `orm:"unique=opd_hospcode_vn_idx"`
+	VN       string `orm:"unique=opd_hospcode_vn_idx"`
+	Note     string
+}
+
+func (OPDVisit) TableName() string { return "opd" }
+
+err := orm.Upsert(ctx, db, &v, orm.OnConflict("hospcode", "vn").DoUpdate("note"))
+err = orm.UpsertAll(ctx, db, visits, orm.OnConflict("hospcode", "vn").DoNothing())
+err = orm.UpsertAll(ctx, db, rows, orm.OnConflict().DoUpdateAll()) // primary key
+```
+
+The conflict key and what to do are both required, and the key is checked
+before any SQL is sent. In GORM a conflict column that is not unique only
+shows up when the statement runs: Postgres fails with 42P10, and MySQL
+silently inserts a duplicate row.
+
+- `OnConflict(columns...)` must be **exactly** the primary key or a unique
+  key declared in the struct, in any order; otherwise the error lists the
+  keys that exist. No columns means the primary key, which is an error when
+  the database numbers it (every row would be inserted).
+- Declare unique keys with `orm:"unique"`, `orm:"unique=name"` for a
+  multi-column one, GORM's `unique` / `uniqueIndex[:name]`, or an
+  `Indexes() []orm.Index` method for what tags cannot say:
+
+  ```go
+  func (Login) Indexes() []orm.Index {
+  	return []orm.Index{
+  		orm.UniqueIndex("logins_email_idx", orm.Lower("email")),               // LOWER(email)
+  		orm.UniqueIndex("tickets_code_idx", orm.Col("code")).Where("active"), // partial (Postgres)
+  		orm.UniqueIndex("shifts_day_idx", orm.Col("ward"), orm.Col("day").Desc()),
+  	}
+  }
+  ```
+
+  and target those with `OnConflictIndex("logins_email_idx")`. Search with
+  the same expression (`WHERE lower(email) = lower(?)`) so the index is used.
+  A GORM `uniqueIndex` with `where:` or `expression:` must be redeclared in
+  `Indexes()` to be a target.
+- `DoUpdate(columns...)` writes only those columns; `DoUpdateAll()` all but
+  the key, the conflict columns, `CreatedAt`, `CreatedBy` and read-only ones;
+  `UpdatedAt` is written in both. `DoNothing()` keeps the existing row.
+- Two rows of one `UpsertAll` with the same conflict key are an error on
+  every database (Postgres would fail, MySQL would keep the last).
+- MySQL and MariaDB cannot name the conflict key: any unique key starts the
+  update. So a struct that has another unique key the rows could hit (the
+  primary key counts unless the database numbers it for these rows) is an
+  error there, and partial indexes, which they do not have, too. MySQL
+  8.0.19 or later is needed (`AS new` row alias); MariaDB uses `VALUES()`.
+- Rows are split and run in one transaction like `InsertAll`; new keys are
+  not read back.
+- The text of `Where(...)` goes into the SQL as written and is read with the
+  placeholder rules, so a literal `?` (a JSONB operator) is written `??`.
+- A unique key declared in the struct but missing in the table is found by
+  [`orm.Check`](migrations.md#checking-structs-against-the-database), not by `Upsert`.

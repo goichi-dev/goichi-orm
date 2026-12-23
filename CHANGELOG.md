@@ -14,8 +14,8 @@ version is bumped for breaking changes.
   `First`, `One`, `Page`, `Count`, `Exists`, `Each`, `Update` and `Delete`. `db.Find[T]`,
   `db.Insert`, `db.Select[T]` and the like are the functions of those names as methods, which
   stay. `SortBy` takes the order a client asks for from the columns you allow, and a
-  `Limit` adds the primary key, so no page repeats a row. The README has a table for moving
-  from GORM.
+  `Limit` adds the primary key, so no page repeats a row. [Moving from GORM](docs/moving-from-gorm.md)
+  has each GORM call next to the one here.
 - `cmd/ormvet` reports a step of such a query whose result is thrown away, which adds
   nothing and which `go vet` lets pass: `go tool ormvet ./...`.
 - `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so
@@ -25,6 +25,10 @@ version is bumped for breaking changes.
 - `orm.SQLite`: everything but `CacheStatements` on SQLite, with `STRICT` tables and
   times kept as UTC text. `Migrate` can make a table anew without deleting the rows
   that point at it.
+
+### Changed
+
+- The README is short, and its sections are pages in [docs](docs).
 
 ### Fixed
 
