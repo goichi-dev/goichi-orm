@@ -31,7 +31,7 @@ Every change is tested on these servers:
 
 MySQL needs 8.0.19 or later: `Check` and `AutoMigrate` read the `EXPRESSION`
 column of `information_schema.STATISTICS` (8.0.13), and `Upsert` writes the
-`AS new` row alias (8.0.19). MySQL 5.7 is not supported. Older Postgres and
+row alias `AS goichi_new` (8.0.19). MySQL 5.7 is not supported. Older Postgres and
 MariaDB servers are not tested.
 
 SQLite is tested with `modernc.org/sqlite` (SQLite 3.54) only; `Draft` and `Check` need
@@ -82,8 +82,8 @@ sql: SELECT id, name FROM patients WHERE id = $1 (1 values)
 missing: true
 ```
 
-`orm.Postgres`, `orm.MySQL` and `orm.MariaDB` read SQL the same way except
-for the upsert syntax.
+`orm.MySQL` and `orm.MariaDB` read SQL the same way and differ in the upsert
+syntax. `orm.Postgres` and `orm.SQLite` read quotes and comments by their own rules.
 
 ## Without writing SQL
 
@@ -231,7 +231,7 @@ if errors.Is(err, orm.ErrSort) {
   the listed columns are allowed, each once. Empty input sorts by the first
   one; `cmp.Or(input, "-created_at")` sets another default.
 - `Sort(...).Thai("name")` sorts that column as a Thai dictionary does, on
-  every database; see [Thai order](#thai-order).
+  Postgres, MySQL and MariaDB; on SQLite it is an error. See [Thai order](#thai-order).
 - Conditions are joined with `AND`, each in its own parentheses, so one may
   hold an `OR`. A copy of a `Filter` can be added to without changing the
   original.
@@ -289,7 +289,8 @@ next, err := p.Next(rows, 20) // for ?after=, "" after the last page
   the end of the order. For a join, or a struct without a table, name columns
   that are unique together: `orm.Keyset[Row](sort, after, "p.id")`. Columns
   that are not unique would lose rows.
-- `Thai`, `desc`, several columns and NULL work, on every database.
+- `Thai`, `desc`, several columns and NULL work, on every database but SQLite,
+  which has no `Thai`.
 - Use `p.Order()` and not the `Sort`, and keep the rest of the `WHERE` the same
   from page to page. It goes forward only, with no page numbers.
 - A cursor is text the client can read and change: it holds the sort values of the
@@ -615,8 +616,10 @@ A field needs no tag when its column is the name in snake_case.
   tag: `db:"default"`.
 - A `db` tag (sqlx) takes the same form, and is added to the `orm` one.
   GORM's `column`, `type`, `size`, `not null`, `default`, `primaryKey`,
-  `comment`, `unique`, `uniqueIndex`, `index`, `serializer:json`, `->` and `-` are read too, so GORM models work
-  unchanged. Where they disagree `orm` wins, then `db`.
+  `comment`, `unique`, `uniqueIndex`, `index`, `serializer:json`, `->` and `-` are read too, so most GORM models work
+  unchanged. Where they disagree `orm` wins, then `db`. Give a field that holds the
+  rows of another table (`Orders []Order`) `gorm:"-"`, and embed a struct without a name
+  instead of `gorm:"embedded"`: both would be read as a column.
 - An index without a name is `<table>_<columns>_idx`. The columns of an index
   named on several fields come in field order. A column given a position,
   `index=name:1`, goes there, and the others fill the places left in field
@@ -647,6 +650,9 @@ A field needs no tag when its column is the name in snake_case.
   | `bloom`, `hnsw`, `ivfflat`, `rum` | with the extension | no |
   | `fulltext`, `spatial` | no: `gin` on `to_tsvector(...)`, `gist` | yes |
   | `ngram` | no | MySQL: a fulltext index `WITH PARSER ngram`; MariaDB has none |
+
+  SQLite has `btree` alone. For an index that lists no type the database has, `Draft`
+  writes a `TODO`.
 
   ```go
   Tags string `orm:"type=jsonb,index=notes_tags_idx:gin"`         // USING gin
@@ -800,8 +806,8 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   values are parameters. It is written in parentheses, and a comment or a
   semicolon in it is an error: `-- note` would hide the `WHERE` after it and
   change every row. Used anywhere else it is an error.
-- `InsertAll` splits rows so that no statement has more than 65,535 values,
-  and runs the statements in one transaction (a savepoint inside one), so a
+- `InsertAll` splits rows so that no statement has more than 65,535 values (32,766 on
+  SQLite; on [D1](#cloudflare-d1) it is always one statement), and runs the statements in one transaction (a savepoint inside one), so a
   failure leaves no rows behind.
 - Table and column names are quoted (`"order"`, `` `order` ``).
 
@@ -1110,7 +1116,7 @@ silently inserts a duplicate row.
   func (Login) Indexes() []orm.Index {
   	return []orm.Index{
   		orm.UniqueIndex("logins_email_idx", orm.Lower("email")),               // LOWER(email)
-  		orm.UniqueIndex("tickets_code_idx", orm.Col("code")).Where("active"), // partial (Postgres)
+  		orm.UniqueIndex("tickets_code_idx", orm.Col("code")).Where("active"), // partial (Postgres and SQLite)
   		orm.UniqueIndex("shifts_day_idx", orm.Col("ward"), orm.Col("day").Desc()),
   	}
   }
@@ -1129,11 +1135,12 @@ silently inserts a duplicate row.
   update. So a struct that has another unique key the rows could hit (the
   primary key counts unless the database numbers it for these rows) is an
   error there, and partial indexes, which they do not have, too. MySQL
-  8.0.19 or later is needed (`AS new` row alias); MariaDB uses `VALUES()`.
+  8.0.19 or later is needed (row alias `AS goichi_new`); MariaDB uses `VALUES()`.
 - Rows are split and run in one transaction like `InsertAll`; new keys are
-  not read back.
-- The text of `Where(...)` goes into the SQL as written and is read with the
-  placeholder rules, so a literal `?` (a JSONB operator) is written `??`.
+  not read back. An empty UUID key is an error, not made as in `Insert`: set it with
+  `uuid.NewV7()`.
+- The text of `Where(...)` goes into the SQL as written, takes no placeholder, and the
+  operator `?` of JSONB is written `??`.
 - A unique key declared in the struct but missing in the table is found by
   [`orm.Check`](#checking-structs-against-the-database), not by `Upsert`.
 
@@ -1407,7 +1414,8 @@ Every statement with values takes two round trips there, one to prepare it and o
 to run it. With `CacheStatements` the statements that come again stay prepared, and
 take one. Values are still sent apart from the SQL, unlike with the driver's
 `interpolateParams=true`, which writes them into it. On Postgres pgx keeps statements
-itself, so `New` panics there.
+itself, and SQLite has no round trip to save, so `New` panics there. It also panics without a
+`*sql.DB`: of a `*sqlx.DB` give the `DB` field.
 
 - **Mind the server's limit.** Each connection prepares its own, so the server holds
   up to `CacheStatements` times the open connections, added up over every pool of
@@ -1501,7 +1509,8 @@ db := orm.New(sqlDB, orm.D1)
 
 D1 is SQLite, so [the section above](#sqlite) holds, with these differences:
 
-- **No transactions.** `Tx`, `TxRetry`, `AutoMigrate` and `Migrate` are errors. One statement
+- **No transactions.** `Tx`, `TxOptions`, `TxRetry`, `AutoMigrate`, `Migrate` and
+  `MigrationStatus` are errors. One statement
   is still all or nothing, and `InsertAll` and `UpsertAll` always send one: rows with more
   than 100 values go as one JSON text, up to 2,000,000 bytes. Rows that differ in which
   `omitzero` columns they leave to the `DEFAULT` need two calls.
