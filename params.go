@@ -60,6 +60,8 @@ type parsed struct {
 	quests []int
 	// locks is set for a SELECT that locks the rows it reads.
 	locks bool
+	// loose is set when a parenthesis is closed that q did not open, or left open.
+	loose bool
 	// text is the query as sent when every value is a single one, built
 	// once: then it does not depend on the values.
 	text atomic.Pointer[string]
@@ -460,10 +462,17 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 		p.style = s
 		return nil
 	}
-	n := len(q)
+	n, depth := len(q), 0
 	for i := 0; i < n; {
 		c := q[i]
 		switch {
+		case c == '(':
+			depth++
+			i++
+		case c == ')':
+			depth--
+			p.loose = p.loose || depth < 0
+			i++
 		case c == '\'':
 			end, ok := skipString(q, i, d.kind)
 			if !ok {
@@ -575,6 +584,7 @@ func parse(d Dialect, q string, named bool) (*parsed, error) {
 			i++
 		}
 	}
+	p.loose = p.loose || depth != 0
 	p.locks = p.locks && firstWord(d, q) == "SELECT"
 	return p, nil
 }

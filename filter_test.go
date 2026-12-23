@@ -278,3 +278,23 @@ func main() {
 		t.Errorf("want each of %d lines refused:\n%s\n%s", len(bad), strings.Join(bad, "\n"), out)
 	}
 }
+
+func TestFilterParentheses(t *testing.T) {
+	for _, d := range []Dialect{Postgres, MySQL, MariaDB, SQLite} {
+		for text, ok := range map[constSQL]bool{
+			"a = 9) OR (1 = 1":       false,
+			"(a = 9":                 false,
+			"a = 9)":                 false,
+			")(":                     false,
+			"(a = 9 OR (b = 1))":     true,
+			"a = ')' OR b = '(('":    true,
+			`"a)" = 1`:               true,
+			"a IN (SELECT 1) OR (b)": true,
+		} {
+			_, _, err := bind(d, "SELECT 1 WHERE ?", []any{Where(text)})
+			if (err == nil) != ok || !ok && !strings.Contains(err.Error(), "parentheses") {
+				t.Errorf("%s: %s: %v", d, text, err)
+			}
+		}
+	}
+}

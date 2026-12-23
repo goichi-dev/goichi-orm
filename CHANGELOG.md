@@ -19,6 +19,8 @@ version is bumped for breaking changes.
 
 ### Fixed
 
+- A `Filter` condition whose parentheses do not match, such as `a = ?) OR (1 = 1`, is an
+  error. It left its own parentheses, and the conditions next to it did not hold.
 - `Check` works on a DB with `orm.ReadOnly()`; a declared unique key was `ErrReadOnly`.
 - `Check` no longer takes `CHECK (s IN (...) OR 1)`, `= 0` or `IS NOT NULL` after the
   list for the values of `oneof=`.
