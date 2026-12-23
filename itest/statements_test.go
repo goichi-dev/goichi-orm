@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -165,4 +167,34 @@ func mysqlDSN(d orm.Dialect) string {
 		return os.Getenv("GOICHI_ORM_MARIADB")
 	}
 	return os.Getenv("GOICHI_ORM_MYSQL")
+}
+
+// MySQL settles the kind of a parameter at the first run of a prepared
+// statement and reads later values as that.
+func TestCacheStatementsKinds(t *testing.T) {
+	forEachMySQL(t, func(t *testing.T, pool *sql.DB, d orm.Dialect) {
+		ctx := context.Background()
+		pool.SetMaxOpenConns(1)
+		plain, kept := orm.New(pool, d), orm.New(pool, d, orm.CacheStatements(50))
+		dropAll(t, plain, "orm_kinds")
+		mustExec(t, plain, "CREATE TABLE orm_kinds (id INT PRIMARY KEY, s VARCHAR(40)) CHARACTER SET utf8mb4")
+		mustExec(t, plain, "INSERT INTO orm_kinds VALUES (1, 'ไทย'), (2, '2026-12-23 01:02:03.000000'), (3, '0')")
+		name := "ไทย"
+		values := []any{5, nil, name, 0.5, "😀", true, &name, uint64(1 << 63), []byte("ไทย"), time.Date(2026, 12, 23, 1, 2, 3, 0, time.UTC),
+			orm.NewDate(2026, 1, 2), sql.NullString{}, sql.NullString{String: "😀", Valid: true}, -3}
+		for range 3 {
+			for i := range values {
+				for j, v := range []any{values[i], values[(i*5+3)%len(values)], values[i], values[i]} {
+					for _, q := range []string{"SELECT ? AS v", "SELECT CONCAT(?, 'x') AS v", "SELECT id FROM orm_kinds WHERE s = ? ORDER BY id"} {
+						want, e1 := orm.Select[map[string]any](ctx, plain, orm.Unsafe(q), v)
+						got, e2 := orm.Select[map[string]any](ctx, kept, orm.Unsafe(q), v)
+						if fmt.Sprint(e1) != fmt.Sprint(e2) || !reflect.DeepEqual(got, want) {
+							t.Fatalf("%s with %v (%d.%d): got %v %v, want %v %v", q, v, i, j, got, e2, want, e1)
+						}
+					}
+				}
+			}
+		}
+		mustExec(t, plain, "DROP TABLE orm_kinds")
+	})
 }

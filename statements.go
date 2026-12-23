@@ -4,8 +4,11 @@ import (
 	"container/list"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"hash/maphash"
+	"reflect"
 	"sync"
+	"time"
 )
 
 const (
@@ -21,13 +24,18 @@ type statements struct {
 	seed maphash.Seed
 
 	mu    sync.Mutex
-	items map[string]*list.Element
+	items map[statementKey]*list.Element
 	order list.List
 	seen  [seenSlots]uint64
 }
 
+// statementKey is the SQL and the kind of each value. MySQL settles what a
+// parameter is at the first run, and reads a value of another kind in a later one
+// as that: an emoji after a number became 0, without an error.
+type statementKey struct{ query, kinds string }
+
 type statement struct {
-	query string
+	key   statementKey
 	stmt  *sql.Stmt
 	users int
 	out   bool
@@ -70,17 +78,17 @@ func newStatements(q Querier, d Dialect, n int) *statements {
 	case n <= 0:
 		panic("orm: CacheStatements needs room for at least one statement")
 	}
-	return &statements{db: sqlDB, max: n, seed: maphash.MakeSeed(), items: map[string]*list.Element{}}
+	return &statements{db: sqlDB, max: n, seed: maphash.MakeSeed(), items: map[statementKey]*list.Element{}}
 }
 
 // take returns the prepared statement of q for the caller to release, or nil
 // when q is to be sent as it is.
-func (s *statements) take(ctx context.Context, q string, prepare bool) *statement {
+func (s *statements) take(ctx context.Context, q string, kinds []byte, prepare bool) *statement {
 	if len(q) > maxCachedSQL {
 		return nil
 	}
 	s.mu.Lock()
-	if e, ok := s.items[q]; ok {
+	if e, ok := s.items[statementKey{q, string(kinds)}]; ok {
 		defer s.mu.Unlock()
 		st := e.Value.(*statement)
 		if st.stmt == nil {
@@ -90,12 +98,12 @@ func (s *statements) take(ctx context.Context, q string, prepare bool) *statemen
 		st.users++
 		return st
 	}
-	if !prepare || !s.again(q) {
+	if !prepare || !s.again(q, kinds) {
 		s.mu.Unlock()
 		return nil
 	}
-	st := &statement{query: q, users: 1}
-	s.items[q] = s.order.PushFront(st)
+	st := &statement{key: statementKey{q, string(kinds)}, users: 1}
+	s.items[st.key] = s.order.PushFront(st)
 	var unused *sql.Stmt
 	if s.order.Len() > s.max {
 		unused = s.remove(s.order.Back().Value.(*statement))
@@ -115,10 +123,10 @@ func (s *statements) take(ctx context.Context, q string, prepare bool) *statemen
 	return st
 }
 
-// again reports whether q came before, as far as a table of fixed size
+// again reports whether q came before with values of these kinds, as far as a table of fixed size
 // remembers.
-func (s *statements) again(q string) bool {
-	h := maphash.String(s.seed, q)
+func (s *statements) again(q string, kinds []byte) bool {
+	h := maphash.String(s.seed, q)*31 + maphash.Bytes(s.seed, kinds)
 	slot := &s.seen[h%seenSlots]
 	if *slot == h {
 		*slot = 0
@@ -134,8 +142,8 @@ func (s *statements) remove(st *statement) *sql.Stmt {
 		return nil
 	}
 	st.out = true
-	s.order.Remove(s.items[st.query])
-	delete(s.items, st.query)
+	s.order.Remove(s.items[st.key])
+	delete(s.items, st.key)
 	if st.users > 0 {
 		return nil
 	}
@@ -216,18 +224,89 @@ func (t *txStatements) forget(st *statement) {
 	t.mu.Unlock()
 }
 
-func (db *DB) prepared(ctx context.Context, q string, values []any) (*statement, *sql.Stmt) {
+func (db *DB) prepared(ctx context.Context, q string, values []any) (*statement, *sql.Stmt, []any) {
 	if db.stmts == nil || len(values) == 0 {
-		return nil, nil
+		return nil, nil, values
 	}
-	st := db.stmts.take(ctx, q, !db.inTx)
+	var buf [64]byte
+	values, kinds, ok := valueKinds(values, buf[:0])
+	if !ok {
+		return nil, nil, values
+	}
+	st := db.stmts.take(ctx, q, kinds, !db.inTx)
 	switch {
 	case st == nil:
-		return nil, nil
+		return nil, nil, values
 	case !db.inTx:
-		return st, st.stmt
+		return st, st.stmt, values
 	}
-	return st, db.ended.stmts.of(ctx, db.q.(*sql.Tx), st)
+	return st, db.ended.stmts.of(ctx, db.q.(*sql.Tx), st), values
+}
+
+// valueKinds adds a letter for the kind of each value to kinds, and gives the
+// values with what each driver.Valuer holds. ok is false for a value it does not
+// know, which goes without a kept statement.
+func valueKinds(values []any, kinds []byte) (out []any, _ []byte, ok bool) {
+	out = values
+	for i, v := range values {
+		if val, isValuer := v.(driver.Valuer); isValuer {
+			var held any
+			if rv := reflect.ValueOf(v); rv.Kind() != reflect.Pointer || !rv.IsNil() {
+				var err error
+				if held, err = val.Value(); err != nil {
+					return values, nil, false
+				}
+			}
+			if &out[0] == &values[0] {
+				out = append([]any(nil), values...)
+			}
+			out[i], v = held, held
+		}
+		k := valueKind(v)
+		if k == 0 {
+			return values, nil, false
+		}
+		kinds = append(kinds, k)
+	}
+	return out, kinds, true
+}
+
+func valueKind(v any) byte {
+	switch v.(type) {
+	case nil:
+		return 'n'
+	case string:
+		return 's'
+	case time.Time:
+		return 't'
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return 'n'
+		}
+		return valueKind(rv.Elem().Interface())
+	case reflect.Bool:
+		return 'b'
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return 'i'
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return 'u'
+	case reflect.Float32, reflect.Float64:
+		return 'f'
+	case reflect.String:
+		return 's'
+	case reflect.Slice:
+		if rv.Type().Elem().Kind() != reflect.Uint8 {
+			return 0
+		}
+		if rv.IsNil() {
+			return 'n'
+		}
+		return 'y'
+	}
+	return 0
 }
 
 // plain finishes the use of st and reports whether the statement must be sent
@@ -244,7 +323,8 @@ func (db *DB) plain(st *statement, err error) bool {
 }
 
 func (db *DB) queryContext(ctx context.Context, q string, values []any) (*sql.Rows, error) {
-	if st, stmt := db.prepared(ctx, q, values); st != nil {
+	st, stmt, values := db.prepared(ctx, q, values)
+	if st != nil {
 		rows, err := stmt.QueryContext(ctx, values...)
 		if !db.plain(st, err) {
 			return rows, err
@@ -258,7 +338,8 @@ func (db *DB) queryContext(ctx context.Context, q string, values []any) (*sql.Ro
 }
 
 func (db *DB) execContext(ctx context.Context, q string, values []any) (sql.Result, error) {
-	if st, stmt := db.prepared(ctx, q, values); st != nil {
+	st, stmt, values := db.prepared(ctx, q, values)
+	if st != nil {
 		res, err := stmt.ExecContext(ctx, values...)
 		if !db.plain(st, err) {
 			return res, err

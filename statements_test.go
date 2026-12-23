@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -209,7 +210,7 @@ func TestCacheStatementsConcurrent(t *testing.T) {
 	}
 	for _, e := range db.stmts.items {
 		if st := e.Value.(*statement); st.users != 0 {
-			t.Errorf("%s still has %d users", st.query, st.users)
+			t.Errorf("%s still has %d users", st.key.query, st.users)
 		}
 	}
 }
@@ -303,8 +304,8 @@ func TestCacheStatementsTakenWhileLeaving(t *testing.T) {
 	ctx := context.Background()
 	db, d := stmtDB(t, 1, 1)
 	const q = "SELECT a WHERE x = ?"
-	db.stmts.take(ctx, q, true)
-	st := db.stmts.take(ctx, q, true)
+	db.stmts.take(ctx, q, nil, true)
+	st := db.stmts.take(ctx, q, nil, true)
 	for range 2 {
 		if _, err := Get[int64](ctx, db, "SELECT b WHERE x = ?", 1); err != nil {
 			t.Fatal(err)
@@ -375,5 +376,37 @@ func TestCacheStatementsMakeRoomForOthers(t *testing.T) {
 	d.fail.Store(&always)
 	if _, err := Get[int64](ctx, db, "SELECT c WHERE x = ?", 1); err == nil {
 		t.Error("the error of a server that stays full was lost")
+	}
+}
+
+func TestValueKinds(t *testing.T) {
+	type name string
+	var none *string
+	var unset *Date
+	text := "a"
+	now := time.Now()
+	in := []any{1, uint8(2), 1.5, true, "a", name("a"), []byte("a"), []byte(nil), nil, none, unset, &text, now, &now,
+		sql.NullString{}, sql.NullString{String: "a", Valid: true}, sql.NullInt64{Int64: 1, Valid: true}, NewDate(2026, 1, 2), json.RawMessage("{}")}
+	out, kinds, ok := valueKinds(in, nil)
+	if !ok || string(kinds) != "iufbssynnnnsttnsisy" {
+		t.Errorf("got %s %t", kinds, ok)
+	}
+	if in[15] != (sql.NullString{String: "a", Valid: true}) || out[15] != "a" {
+		t.Errorf("the caller's values changed, or the held one is not used: %v %v", in[15], out[15])
+	}
+	if _, _, ok := valueKinds([]any{struct{}{}}, nil); ok {
+		t.Error("a value of an unknown kind took a kept statement")
+	}
+}
+
+func TestValueKindsAllocs(t *testing.T) {
+	values := []any{1, "a", 2.5, time.Now(), nil}
+	if n := testing.AllocsPerRun(100, func() {
+		var buf [64]byte
+		if _, _, ok := valueKinds(values, buf[:0]); !ok {
+			t.Fatal("not ok")
+		}
+	}); n > 1 {
+		t.Errorf("%v allocations", n)
 	}
 }
