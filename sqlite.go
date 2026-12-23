@@ -202,13 +202,24 @@ func sqliteCode(err error) (int64, bool) {
 	return 0, false
 }
 
+// holdsTx reports whether q is one connection with a transaction. A Querier that
+// has no Commit may stand for a pool, where BEGIN and ROLLBACK would reach
+// different connections.
+func holdsTx(q Querier) bool {
+	switch q.(type) {
+	case *sql.Conn, interface{ Commit() error }:
+		return true
+	}
+	return false
+}
+
 // sqliteEnded marks the transaction when SQLite has rolled it back by itself,
 // as it can for a full disk, a cancelled write or ON CONFLICT ROLLBACK: every
 // statement after that would be committed on its own. BEGIN is refused while a
 // transaction is open, so one that works says that it was gone; it is undone at
 // once, so that a Commit of the caller's own *sql.Tx fails.
 func (db *DB) sqliteEnded(err error) {
-	if db.ended.cause.Load() != nil {
+	if db.ended.cause.Load() != nil || !holdsTx(db.q) {
 		return
 	}
 	ctx := context.Background()

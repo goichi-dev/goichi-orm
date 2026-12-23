@@ -34,6 +34,17 @@ func ReadOnly() Option {
 	return func(c *config) { c.readOnly = true }
 }
 
+// writable is db without ReadOnly, for an EXPLAIN of an INSERT, which runs nothing.
+func (db *DB) writable() *DB {
+	if !db.cfg.readOnly {
+		return db
+	}
+	cfg, own := *db.cfg, *db
+	cfg.readOnly = false
+	own.cfg = &cfg
+	return &own
+}
+
 func (db *DB) readOnlyErr(q string) error {
 	if !db.cfg.readOnly {
 		return nil

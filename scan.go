@@ -192,7 +192,7 @@ func (s *scanner) scanMap(rows *sql.Rows, out *map[string]any) error {
 	}
 	if sm.exact {
 		for i := range sm.vals {
-			if roundedInt(reflect.ValueOf(sm.vals[i])) {
+			if changedNumber(reflect.ValueOf(sm.vals[i])) {
 				return errRounded(sm.cols[i])
 			}
 		}
@@ -235,13 +235,13 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 		return err
 	}
 	if s.plan.scalar {
-		if roundedInt(v) {
+		if changedNumber(v) {
 			return errRounded("of the query")
 		}
 		return nil
 	}
 	for _, index := range s.index {
-		if f := v.FieldByIndex(index); roundedInt(f) {
+		if f := v.FieldByIndex(index); changedNumber(f) {
 			return errRounded("of field " + v.Type().FieldByIndex(index).Name)
 		}
 	}

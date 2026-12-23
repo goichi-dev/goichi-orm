@@ -1469,7 +1469,9 @@ which has no round trip to save, and what this list says.
   CASCADE`, and SQLite ignores `PRAGMA foreign_keys = OFF` inside a transaction. The keys
   are checked before the commit: a file that leaves new rows pointing at nothing is
   `ErrForeignKey` and rolled back. So `ON DELETE` does not run in a migration; delete
-  the rows on both sides there.
+  the rows on both sides there. Make the new table under another name, copy, drop the old
+  one and rename the new one, in that order: renaming the old one first takes the keys
+  that point at it along.
 - `VACUUM` and `PRAGMA journal_mode` go in a file that starts with
   `-- orm:no-transaction`. Instances do not wait for each other during such a file:
   another one that starts meanwhile finds it dirty and stops with an error.
@@ -1494,7 +1496,8 @@ D1 is SQLite, so [the section above](#sqlite) holds, with these differences:
   write `IN (SELECT value FROM json_each(?))` and give `orm.NewJSON(ids)`.
 - **Numbers pass through JavaScript.** An integer above 2^53 would lose its last digits, so
   it is an error both when sent and when read: keep such an id as text, or read it with
-  `CAST(id AS TEXT)`. Infinity, and text that is not UTF-8, are errors too.
+  `CAST(id AS TEXT)`. Infinity, and text that is not UTF-8, are errors too, and so
+  is reading a float of 2^63 or more.
 - An integer value arrives as a float. In an `INTEGER` column that is the same number, but
   `? || ''` gives `5.0`, `? / 2` is not whole, and an `int` never equals a `TEXT` column:
   give a string for that, or write `CAST(? AS INTEGER)`.

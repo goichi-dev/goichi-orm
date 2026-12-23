@@ -405,10 +405,10 @@ func (m *model) checkUpserts(ctx context.Context, db *DB, problems []problem, mi
 			return rows.Close()
 		}
 		var err error
-		if db.dialect.d1 {
-			err = explain(db)
+		if asking := db.writable(); db.dialect.d1 {
+			err = explain(asking)
 		} else {
-			err = db.Tx(ctx, explain)
+			err = asking.Tx(ctx, explain)
 		}
 		if err == nil {
 			continue

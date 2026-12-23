@@ -390,6 +390,18 @@ func TestD1Values(t *testing.T) {
 			t.Errorf("read %d of a rounded integer: %v", i+1, err)
 		}
 	}
+	const far = "SELECT 1e20 AS v"
+	_, f1 := orm.Get[float64](ctx, db, far)
+	_, f2 := orm.Get[sql.NullFloat64](ctx, db, far)
+	_, f3 := orm.Get[map[string]any](ctx, db, far)
+	for i, err := range []error{f1, f2, f3} {
+		if err == nil || !strings.Contains(err.Error(), "D1 may have changed it") {
+			t.Errorf("read %d of a float the driver changes: %v", i+1, err)
+		}
+	}
+	if f, err := orm.Get[float64](ctx, db, "SELECT 1e18"); err != nil || f != 1e18 {
+		t.Errorf("a large float: %v %v", f, err)
+	}
 	if s, err := orm.Get[string](ctx, db, "SELECT CAST(9007199254740993 AS TEXT)"); err != nil || s != "9007199254740993" || !utf8.ValidString(s) {
 		t.Errorf("as text: %q %v", s, err)
 	}

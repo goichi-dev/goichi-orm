@@ -17,6 +17,12 @@ version is bumped for breaking changes.
   times kept as UTC text. `Migrate` can make a table anew without deleting the rows
   that point at it.
 
+### Fixed
+
+- `Check` works on a DB with `orm.ReadOnly()`; a declared unique key was `ErrReadOnly`.
+- `Check` no longer takes `CHECK (s IN (...) OR 1)`, `= 0` or `IS NOT NULL` after the
+  list for the values of `oneof=`.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

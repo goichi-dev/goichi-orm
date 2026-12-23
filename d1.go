@@ -72,8 +72,9 @@ func d1Value(v any) (driver.Value, error) {
 
 func safeInt(n int64) bool { return n >= -maxSafeInt && n <= maxSafeInt }
 
-// roundedInt reports an integer D1 gave back that may have lost its last digits.
-func roundedInt(v reflect.Value) bool {
+// changedNumber reports a number D1 gave back that may not be the one it holds: an
+// integer that lost its last digits, or a float its driver made an int64 of.
+func changedNumber(v reflect.Value) bool {
 	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
 		if v.IsNil() {
 			return false
@@ -85,11 +86,13 @@ func roundedInt(v reflect.Value) bool {
 		return !safeInt(v.Int())
 	case v.CanUint():
 		return v.Uint() > maxSafeInt
-	case v.Kind() == reflect.Struct && v.Type() != timeType:
+	case v.CanFloat():
+		return math.Abs(v.Float()) >= 1<<63
+	case v.Kind() == reflect.Struct && v.Type() != timeType && !isJSON(v.Type()):
 		if val, ok := v.Interface().(driver.Valuer); ok {
 			held, err := val.Value()
-			if n := reflect.ValueOf(held); err == nil && (n.CanInt() || n.CanUint()) {
-				return roundedInt(n)
+			if n := reflect.ValueOf(held); err == nil && (n.CanInt() || n.CanUint() || n.CanFloat()) {
+				return changedNumber(n)
 			}
 		}
 	}
@@ -97,7 +100,7 @@ func roundedInt(v reflect.Value) bool {
 }
 
 func errRounded(column string) error {
-	return fmt.Errorf("orm: the integer in column %s is above 2^53, and D1 may have rounded it; read it with CAST(... AS TEXT) into a string", column)
+	return fmt.Errorf("orm: the number in column %s is above 2^53, and D1 may have changed it; read it with CAST(... AS TEXT) into a string", column)
 }
 
 // d1Keys is how many keys Related can ask for beside args, half of the most when
