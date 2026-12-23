@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"strings"
@@ -167,4 +168,32 @@ func FuzzKeysetCursor(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestListAfterNeedsItsOrder(t *testing.T) {
+	ctx := context.Background()
+	c := &captured{}
+	db := New(c, Postgres)
+	cursor, err := Keyset[listRow](Sort("name", "name"), "").Next([]listRow{{ID: 1, Name: "a"}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Keyset[listRow](Sort("name", "name"), cursor)
+	list := func(o Order, limit int) error {
+		_, err := List[listRow](ctx, db, o, limit, Where("ok"), p.After())
+		return err
+	}
+	for what, o := range map[string]Order{"the Sort": Sort("name", "name"), "another": Sort("score", "score"), "descending": Sort("-name,-id", "name", "id"), "Thai": Sort("name,id", "name", "id").Thai("name"), "one before": Sort("score,name,id", "score", "name", "id")} {
+		if err := list(o, 5); !errors.Is(err, errAfterOrder) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if _, _, err := ListPage[listRow](ctx, db, Sort("score", "score"), 1, 5, p.After()); !errors.Is(err, errAfterOrder) {
+		t.Errorf("ListPage: %v", err)
+	}
+	for what, err := range map[string]error{"its Order": list(p.Order(), 5), "the same terms": list(Sort("name,id,score", "name", "id", "score"), 5), "no limit": list(Sort("score", "score"), NoLimit)} {
+		if err == nil || err.Error() != "captured" {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
 }
