@@ -66,7 +66,8 @@ func TestTablePicked(t *testing.T) {
 		}
 	}
 	m, _ := modelOf(reflect.TypeFor[listRow]())
-	if m.table != (listRow{}).TableName() || m.withTable("a") != m.withTable("a") || m.withTable(m.table) != m {
+	first, again := m.withTable("a"), m.withTable("a")
+	if first != again || m.table != (listRow{}).TableName() || m.withTable(m.table) != m {
 		t.Error("the model of another table")
 	}
 }
