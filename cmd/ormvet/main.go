@@ -179,7 +179,7 @@ func check(cfg config) ([]string, error) {
 			default:
 				return true
 			}
-			if name := step(info.TypeOf(call)); name != "" {
+			if name := step(info.TypeOf(call)); name != "" && called(call) != "New" {
 				found = append(found, fmt.Sprintf("%s: the orm.%s that %s returns is thrown away, so the call changes nothing; keep it, as in q = q.Where(...)", fset.Position(call.Pos()), name, called(call)))
 			}
 			return true
