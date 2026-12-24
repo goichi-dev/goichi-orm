@@ -15,6 +15,7 @@ func FuzzTable(f *testing.F) {
 	f.Add([]byte{}, "", uint8(1))
 	f.Add([]byte{9, 9, 0}, "name' OR 1=1 --", uint8(2))
 	f.Add([]byte{8, 7, 10, 11}, "-name,id", uint8(3))
+	f.Add([]byte{2}, "\x00", uint8(3))
 	f.Fuzz(func(t *testing.T, steps []byte, input string, dialect uint8) {
 		if len(steps) > 12 {
 			return
@@ -25,7 +26,7 @@ func FuzzTable(f *testing.F) {
 		q := New(c, d).From[listRow]()
 		conds, values := 0, 0
 		text := input + fuzzMark
-		failed := false
+		failed, refused := false, false
 		for _, s := range steps {
 			before := q
 			switch s % 12 {
@@ -35,8 +36,10 @@ func FuzzTable(f *testing.F) {
 				q, values = q.In("name", []string{text, text}), values+2
 			case 2:
 				q, values = q.Contains("name", text), values+1
+				refused = refused || d == SQLite && strings.Contains(text, "\x00")
 			case 3:
 				q, values = q.StartsWith("name", text), values+1
+				refused = refused || d == SQLite && strings.Contains(text, "\x00")
 			case 4:
 				q, values = q.Where("name = ? OR phone = ?", text, text), values+2
 			case 5:
@@ -71,6 +74,12 @@ func FuzzTable(f *testing.F) {
 		} {
 			*c = captured{}
 			err := run.do()
+			if refused {
+				if err == nil || c.query != "" {
+					t.Fatalf("%s searched for a zero byte on SQLite: %v", run.what, err)
+				}
+				continue
+			}
 			if failed {
 				if !errors.Is(err, ErrSort) || c.query != "" {
 					t.Fatalf("%s ran with a sort that is not allowed: %v", run.what, err)
