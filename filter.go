@@ -164,6 +164,9 @@ func (c cond) written(d Dialect) (cond, error) {
 	if c.text == likeOp && strings.Trim(c.args[0].(string), "%") == "" {
 		return c, errors.New("orm: a search for no text finds every row; leave the condition out")
 	}
+	if c.text == likeOp && d.kind == kindSQLite && strings.Contains(c.args[0].(string), "\x00") {
+		return c, errors.New("orm: a zero byte ends a LIKE pattern on SQLite, so this search would find other rows")
+	}
 	list := strings.HasSuffix(string(c.text), "(?)")
 	for _, v := range c.args {
 		items, isList := listItems(v)
@@ -204,7 +207,8 @@ func isNull(v any) bool {
 //
 // It escapes with a backslash, the default on Postgres, MySQL and MariaDB; MySQL in
 // NO_BACKSLASH_ESCAPES mode and SQLite need LIKE ? ESCAPE '\', without which
-// a query with LIKE ? is an error on SQLite.
+// a query with LIKE ? is an error on SQLite. There a zero byte in text ends the
+// pattern, which then finds more: refuse such text, as Contains does.
 func EscapeLike(text string) string { return likeEscaper.Replace(text) }
 
 // Empty reports whether nothing was added.
