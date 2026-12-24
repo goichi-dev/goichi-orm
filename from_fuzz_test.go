@@ -57,10 +57,10 @@ func FuzzTable(f *testing.F) {
 				failed = failed || errors.Is(Sort(input, "name", "id").err, ErrSort)
 			case 12:
 				q, values = q.ContainsFold("name", text), values+1+foldedBy(d, text)
-				refused = refused || d == SQLite && strings.Contains(text, "\x00")
+				refused = refused || d == SQLite && (strings.Contains(text, "\x00") || tooManyFolded(text))
 			case 13:
 				q, values = q.StartsWithFold("name", text), values+1+foldedBy(d, text)
-				refused = refused || d == SQLite && strings.Contains(text, "\x00")
+				refused = refused || d == SQLite && (strings.Contains(text, "\x00") || tooManyFolded(text))
 			case 11:
 				_ = before.Eq("name", "elsewhere").Where("id > 0")
 				conds--

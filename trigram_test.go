@@ -2,10 +2,12 @@ package orm
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 type trgmGORM struct {
@@ -39,7 +41,11 @@ func foldedBy(d Dialect, text string) int {
 	if d != SQLite {
 		return 0
 	}
-	return len(foldLike(d, "c", text).args) - 1
+	c, err := foldLike(d, "c", text)
+	if err != nil {
+		return 0
+	}
+	return len(c.args) - 1
 }
 
 func TestTrigramTags(t *testing.T) {
@@ -117,6 +123,20 @@ func TestContainsFold(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	var many strings.Builder
+	for r := 'А'; r < 'А'+maxFolded+1; r++ {
+		many.WriteRune(unicode.ToUpper(r))
+	}
+	for r := 'Α'; r < 'Α'+maxFolded; r++ {
+		many.WriteRune(unicode.ToUpper(r))
+	}
+	c := &captured{}
+	if _, err := New(c, SQLite).From[listRow]().ContainsFold("name", many.String()).All(ctx); !errors.Is(err, ErrValue) || c.query != "" {
+		t.Errorf("a REPLACE for each of too many letters: %v", err)
+	}
+	if _, err := New(c, SQLite).From[listRow]().ContainsFold("name", strings.Repeat("АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ", 9)).All(ctx); errors.Is(err, ErrValue) || c.query == "" {
+		t.Errorf("a long text in one alphabet: %v", err)
+	}
 	base := Where("id = ?", 1)
 	a, b := base, base
 	a.Contains("name", "x")
@@ -124,4 +144,9 @@ func TestContainsFold(t *testing.T) {
 	if a.conds[1].fold || !b.conds[1].fold {
 		t.Error("two copies of a Filter share a condition")
 	}
+}
+
+func tooManyFolded(text string) bool {
+	_, err := foldLike(SQLite, "c", text)
+	return err != nil
 }

@@ -145,6 +145,8 @@ type ICD10 struct {
   (`LC_CTYPE 'en_US.utf8'`).
 - A word of fewer than three letters does not use it, and every write takes longer. It suits large
   tables that change seldom, such as lists of diseases and drugs.
+- On SQLite and D1 `ContainsFold` takes at most 48 different letters other than a to z, and is
+  `ErrValue` for more, as each is work for every row.
 - `LOWER(name) LIKE ?` does not use it; `ContainsFold` and `ILIKE` do.
 - GORM's `index:name,type:gin,expression:desc_eng gin_trgm_ops` is read as `trgm`.
 - There is no function for words that are only alike (`similarity`, `<->`): they are an error where

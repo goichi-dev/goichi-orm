@@ -32,6 +32,9 @@ const (
 	maxLookBack = 4096
 
 	likeOp = " LIKE ?"
+
+	// maxFolded keeps a search on D1 within its 100 values.
+	maxFolded = 48
 )
 
 var (
@@ -203,7 +206,7 @@ func (c cond) written(d Dialect) (cond, error) {
 		}
 	}
 	if c.fold {
-		return foldLike(d, quoteIdent(d, c.column), c.args[0].(string)), nil
+		return foldLike(d, quoteIdent(d, c.column), c.args[0].(string))
 	}
 	text := constSQL(quoteIdent(d, c.column)) + c.text
 	if c.text == likeOp && d.kind == kindSQLite {
@@ -214,13 +217,14 @@ func (c cond) written(d Dialect) (cond, error) {
 
 // foldLike is a LIKE that does not tell upper from lower case. The LIKE of SQLite
 // folds the letters of ASCII only, so the others in the pattern are made small
-// here and in the column.
-func foldLike(d Dialect, column, pattern string) cond {
+// here and in the column. Each costs a REPLACE for every row, so a text with more of
+// them than an alphabet has is refused.
+func foldLike(d Dialect, column, pattern string) (cond, error) {
 	switch d.kind {
 	case kindPostgres:
-		return cond{text: constSQL(column + " ILIKE ?"), args: []any{pattern}}
+		return cond{text: constSQL(column + " ILIKE ?"), args: []any{pattern}}, nil
 	case kindMySQL:
-		return cond{text: constSQL("LOWER(" + column + ") LIKE LOWER(?)"), args: []any{pattern}}
+		return cond{text: constSQL("LOWER(" + column + ") LIKE LOWER(?)"), args: []any{pattern}}, nil
 	}
 	var args []any
 	seen := map[rune]bool{}
@@ -232,13 +236,19 @@ func foldLike(d Dialect, column, pattern string) cond {
 		for _, up := range []rune{r, unicode.ToUpper(low)} {
 			if up != low && !seen[up] && unicode.ToLower(up) == low {
 				seen[up] = true
+				if len(seen) > maxFolded {
+					continue
+				}
 				column = "REPLACE(" + column + ", ?, ?)"
 				args = append(args, string(up), string(low))
 			}
 		}
 		return low
 	}, pattern)
-	return cond{text: constSQL(column + ` LIKE ? ESCAPE '\'`), args: append(args, small)}
+	if len(seen) > maxFolded {
+		return cond{}, valueErr(fmt.Errorf("orm: a search on SQLite that ignores case takes at most %d different letters other than a to z", maxFolded))
+	}
+	return cond{text: constSQL(column + ` LIKE ? ESCAPE '\'`), args: append(args, small)}, nil
 }
 
 func isNull(v any) bool {
