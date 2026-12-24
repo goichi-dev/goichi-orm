@@ -23,6 +23,7 @@ var (
 	errBatchOver = errors.New("orm: this batch has ended; its DB cannot be used after the function returns")
 	errBatchRaw  = errors.New("orm: the Querier of a batch runs nothing, as it would write outside the batch")
 	errMust      = errors.New("orm: MustChange is for the DB that Batch gives; elsewhere look at the number of rows returned")
+	errMustRead  = errors.New("orm: MustChange is for INSERT, UPDATE, DELETE and REPLACE; this statement changes no row")
 )
 
 // BatchStatement is one statement of a batch as D1 gets it. Args are nil,
@@ -165,6 +166,9 @@ func (b *batch) add(q string, values []any) (sql.Result, error) {
 	if err := b.usable(); err != nil {
 		return nil, err
 	}
+	if b.must != nil && !countsChanges(q) {
+		return nil, errMustRead
+	}
 	for i, v := range values {
 		if raw, ok := v.([]byte); ok {
 			values[i] = slices.Clone(raw)
@@ -178,6 +182,19 @@ func (b *batch) add(q string, values []any) (sql.Result, error) {
 	b.list = append(b.list, BatchStatement{SQL: "SELECT CASE WHEN changes() = 0 THEN json_extract('{}', '" + batchTag + strconv.Itoa(len(b.batchQueue.must)) + "') END"})
 	b.batchQueue.must = append(b.batchQueue.must, mustRow{kind: b.must, at: b.sent})
 	return batchResult(1), nil
+}
+
+// countsChanges reports whether q sets SQLite's changes(), which otherwise still has
+// the number of the statement before it.
+func countsChanges(q string) bool {
+	word, _ := nextWord(D1, q)
+	switch strings.ToUpper(word) {
+	case "INSERT", "UPDATE", "DELETE", "REPLACE":
+		return true
+	case "WITH":
+		return (&DB{dialect: D1, cfg: &config{readOnly: true}}).readOnlyErr(q) != nil
+	}
+	return false
 }
 
 func (b *batchQueue) failed(err error) error {

@@ -364,3 +364,47 @@ func TestD1BatchRandom(t *testing.T) {
 		t.Fatal("no batch was undone")
 	}
 }
+
+func TestD1BatchFrom(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openBatch(t)
+	if err := db.InsertAll(ctx, []batchStock{{"a", 5}, {"b", 1}}); err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]any{"left": 9}
+	q := db.From[batchStock]()
+	exec := func(query string) func(*orm.DB) error {
+		return func(b *orm.DB) error {
+			if _, err := q.Eq("code", "a").On(b).Update(ctx, set); err != nil {
+				return err
+			}
+			_, err := b.MustChange().Exec(ctx, orm.Unsafe(query))
+			return err
+		}
+	}
+	for what, c := range map[string]struct {
+		fn   func(b *orm.DB) error
+		want string
+	}{
+		"Update":           {func(b *orm.DB) error { _, err := b.From[batchStock]().Eq("code", "a").Update(ctx, set); return err }, ""},
+		"Update of no row": {func(b *orm.DB) error { _, err := b.From[batchStock]().Eq("code", "q").Update(ctx, set); return err }, ""},
+		"MustChange": {func(b *orm.DB) error {
+			_, err := b.MustChange().From[batchStock]().Eq("code", "q").Delete(ctx)
+			return err
+		}, "changed no row"},
+		"On":                    {func(b *orm.DB) error { _, err := q.Eq("code", "q").On(b.MustChange()).Delete(ctx); return err }, "changed no row"},
+		"All":                   {func(b *orm.DB) error { _, err := b.From[batchStock]().All(ctx); return err }, "only writes"},
+		"IntoOne":               {func(b *orm.DB) error { _, err := b.From[batchStock]().IntoOne[int](ctx, "COUNT(*)"); return err }, "only writes"},
+		"TxRetry":               {func(b *orm.DB) error { return b.TxRetry(ctx, 2, func(*orm.DB) error { return nil }) }, "no transactions"},
+		"MustChange of SELECT":  {exec("SELECT 1"), "this statement changes no row"},
+		"MustChange of PRAGMA":  {exec("PRAGMA foreign_keys = 0"), "this statement changes no row"},
+		"MustChange of a table": {exec("CREATE TABLE other (a)"), "this statement changes no row"},
+		"MustChange of WITH":    {exec("WITH x AS (SELECT 1) SELECT * FROM x"), "this statement changes no row"},
+		"MustChange of a write": {exec("WITH x AS (SELECT 'b' AS c) UPDATE d1_stock SET `left` = 2 WHERE code IN (SELECT c FROM x)"), ""},
+	} {
+		err := db.Batch(ctx, c.fn)
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", what, err, c.want)
+		}
+	}
+}
