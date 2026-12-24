@@ -485,6 +485,9 @@ func (l *listReader) list(text string) error {
 		if len(item) == 0 {
 			return errors.New("orm: a column is missing")
 		}
+		if last := item[len(item)-1]; last.kind == 'w' && last.text == "" {
+			return errors.New("orm: a column with an empty name")
+		}
 		l.item(item)
 		if n < 0 {
 			return nil

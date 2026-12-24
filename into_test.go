@@ -106,6 +106,7 @@ func TestIntoRefused(t *testing.T) {
 		"parentheses":                   {into(q, "COUNT(*"), "parentheses"},
 		"parentheses closed":            {into(q, "1) FROM (x"), "parentheses"},
 		"a comma too many":              {into(q, "name,"), "column is missing"},
+		"an empty name":                 {into(q, "name AS ``"), "empty name"},
 		"values":                        {into(q, "name, ? AS x"), "0 values given for 1"},
 		"values too many":               {into(q, "name", 1), "1 values given for 0"},
 		"values for nothing":            {into(g, "", 1), "for no columns"},
@@ -249,7 +250,7 @@ func TestLockSQL(t *testing.T) {
 // FuzzIntoColumns reads any list of columns: it ends, and one that is taken has no
 // statement in it but the one it was put in.
 func FuzzIntoColumns(f *testing.F) {
-	for _, s := range []string{"name, COUNT(*)", `"a""b", E'\'' AS x`, "`a`, [b], max(a, b)", "((SELECT 1), $a$)$a$", "DISTINCT name", "CASE WHEN ? THEN 1 END", "'", "a)(b", ",", "x::y"} {
+	for _, s := range []string{"name, COUNT(*)", `"a""b", E'\'' AS x`, "`a`, [b], max(a, b)", "((SELECT 1), $a$)$a$", "DISTINCT name", "CASE WHEN ? THEN 1 END", "'", "a)(b", ",", "x::y", `a AS ""`} {
 		f.Add(s, uint8(0))
 		f.Add(s, uint8(3))
 	}
