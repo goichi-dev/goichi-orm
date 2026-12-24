@@ -43,6 +43,7 @@ version is bumped for breaking changes.
 
 ### Changed
 
+- The error for a NULL read into a field that cannot hold one says what to do about it.
 - The README is short, and its sections are pages in [docs](docs).
 - A program that calls none of `Check`, `Draft` and `AutoMigrate` is linked without `regexp`:
   98 KB less in a gzipped Worker, and less work when it starts.

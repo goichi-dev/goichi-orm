@@ -4,6 +4,7 @@
 
 - [Totals and duplicates](#totals-and-duplicates)
   - [Columns the client picks](#columns-the-client-picks)
+- [Long reports](#long-reports)
 - [Functions](#functions)
 
 ## Totals and duplicates
@@ -120,6 +121,44 @@ if errors.Is(err, orm.ErrGroup) || errors.Is(err, orm.ErrSort) {
   yourself that each `SELECT` with a total has its own.
 - To group by a month, name it in a subquery: `FROM (SELECT v.*, TO_CHAR(day,
   'YYYY-MM') AS month FROM visits v) x`, and list `"month"`.
+
+## Long reports
+
+A report tends to grow until the same joins, the same formula and the same conditions
+stand in every branch of a `UNION`. Constants can be added to each other with `+` and stay
+constants, so write each part once. `@where` can stand in several places and is given once:
+
+```go
+const (
+	cols = `l.id AS id, l.customer, s.name AS staff, b.no AS bill,
+		f.fixed * l.cash / NULLIF(l.cash + l.debt, 0) AS cash_fee`
+	from = `
+		FROM lines l
+		LEFT JOIN staff s ON s.id = l.staff_id
+		LEFT JOIN fees f ON f.item_id = l.item_id `
+	query = "SELECT 'cash' AS part, " + cols + from + `
+		JOIN bills b ON b.no = l.cash_bill WHERE @where
+		UNION ALL
+		SELECT 'debt' AS part, ` + cols + from + `
+		JOIN bills b ON b.no = l.debt_bill WHERE @where
+		ORDER BY @sort`
+)
+
+where := orm.Where("l.sold_on BETWEEN ? AND ?", first, last)
+if kind != "" {
+	where.Eq("l.kind", kind)
+}
+if bill != "" {
+	where.Contains("b.no", bill)
+}
+rows, err := db.Select[Row](ctx, query, map[string]any{
+	"where": where, "sort": orm.Sort(sort, "bill", "id")})
+```
+
+- `NULLIF(x, 0)` gives NULL where a division by zero is an error on Postgres.
+- What comes from a `LEFT JOIN` can be NULL: read it into a pointer, or write `COALESCE`.
+- Two columns with one name, such as `i.name, s.name`, are an error: name them with `AS`.
+- `UNION` drops rows that are alike in every column. `UNION ALL` keeps them, and is faster.
 
 ## Functions
 

@@ -43,8 +43,8 @@ func TestLock(t *testing.T) {
 				if _, err := hold(tx.From[lockStock]().Eq("id", 1)).One(ctx); err != nil {
 					return err
 				}
-				return db.Tx(ctx, func(other *orm.DB) error { fn(other); return nil })
-			}); err != nil {
+				return db.Tx(ctx, func(other *orm.DB) error { fn(other); return errUndo })
+			}); !errors.Is(err, errUndo) {
 				t.Fatal(err)
 			}
 		}

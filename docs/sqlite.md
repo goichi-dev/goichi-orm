@@ -99,6 +99,7 @@ which has no round trip to save, and what this list says.
   `at <= DATETIME(?)` misses the row of that very second. Pass a `time.Time`.
 - A date that is none moves on without an error: `DATE('2026-02-31')` and a month after
   31 January are 3 March. A text it cannot read, such as `22/12/2026`, is NULL.
+- `ORDER BY` after a `UNION` finds a column by its name after `AS`: write `l.id AS id`, not `l.id`.
 - NULL sorts first, as on MySQL. There is no `FOR UPDATE` (`ForUpdate` is an error), `DISTINCT ON`, `ILIKE` or
   `ROLLUP`, and `REGEXP` only if the driver brings it.
 - Full-text search is an FTS5 table, made by hand in a migration:
