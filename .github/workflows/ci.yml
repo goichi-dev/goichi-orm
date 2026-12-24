@@ -59,6 +59,8 @@ jobs:
           go vet ./...
           GOOS=js GOARCH=wasm go vet ./...
           (cd itest && go vet ./...)
+          go run ./cmd/ormvet ./...
+          go build -o /tmp/ormvet ./cmd/ormvet && (cd itest && /tmp/ormvet ./...)
 
       - name: test
         run: go test -race ./...
@@ -164,6 +166,10 @@ jobs:
           - target: FuzzFragments
             dir: .
           - target: FuzzKeysetCursor
+            dir: .
+          - target: FuzzTable
+            dir: .
+          - target: FuzzIntoColumns
             dir: .
           - target: FuzzSplitSQL
             dir: .

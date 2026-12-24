@@ -1,0 +1,624 @@
+package orm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+var (
+	// totalNames are the functions that make one value of many rows.
+	totalNames = []string{
+		"COUNT", "SUM", "MIN", "MAX", "AVG", "TOTAL", "ANY_VALUE", "GROUP_CONCAT", "STRING_AGG", "ARRAY_AGG",
+		"JSON_AGG", "JSONB_AGG", "JSON_OBJECT_AGG", "JSONB_OBJECT_AGG", "JSON_ARRAYAGG", "JSON_OBJECTAGG",
+		"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT", "BIT_AND", "BIT_OR", "BIT_XOR", "BOOL_AND", "BOOL_OR", "EVERY",
+		"STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP",
+		"PERCENTILE_CONT", "PERCENTILE_DISC", "MODE",
+	}
+	// plainNames are what can stand before a parenthesis without making one value
+	// of many rows of what is inside.
+	plainNames = []string{
+		"AND", "OR", "NOT", "IN", "CASE", "WHEN", "THEN", "ELSE", "BETWEEN", "LIKE", "DISTINCT",
+		"ABS", "CAST", "CEIL", "CEILING", "CHAR_LENGTH", "COALESCE", "CONCAT", "CONCAT_WS", "DATE", "DATE_FORMAT",
+		"FLOOR", "GREATEST", "IF", "IFNULL", "IIF", "LEAST", "LEFT", "LENGTH", "LOWER", "LPAD", "MOD", "NULLIF",
+		"REPLACE", "RIGHT", "ROUND", "STRFTIME", "SUBSTR", "SUBSTRING", "TO_CHAR", "TRIM", "UPPER", "YEAR", "MONTH", "DAY",
+	}
+	afterColumns = []string{"SELECT", "FROM", "WHERE", "GROUP", "HAVING", "WINDOW", "ORDER", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT", "INTO"}
+)
+
+// Into reads columns of the rows into another struct, or into one value a row:
+// what is written between SELECT and FROM, a constant, with values in place of ?.
+// Every column needs a field in R, by the name it has after AS.
+//
+//	type Contact struct{ Name, Phone string }
+//
+//	list, err := q.Into[Contact](ctx, "name, COALESCE(phone, '') AS phone")
+//	hosps, err := q.Into[string](ctx, "DISTINCT hosp")
+//
+// After GroupBy it reads a row for each group, and columns holds the totals only.
+// OrderBy also takes a name given with AS. A JOIN or a UNION is written whole, for
+// Select.
+func (t Table[T]) Into[R any](ctx context.Context, columns constSQL, args ...any) ([]R, error) {
+	query, args, err := t.into(columns, args, false)
+	if err != nil {
+		return nil, err
+	}
+	return Select[R](ctx, t.db, query, args...)
+}
+
+// IntoOne is Into for the one row there is, such as a total. No row is
+// sql.ErrNoRows and more than one is ErrManyRows.
+//
+//	type Sums struct{ Visits, Price int64 }
+//
+//	s, err := q.IntoOne[Sums](ctx, "COUNT(*) AS visits, COALESCE(SUM(price), 0) AS price")
+//
+// Most totals of no rows are NULL, which an int64 cannot hold: write COALESCE, or
+// read them into a pointer.
+func (t Table[T]) IntoOne[R any](ctx context.Context, columns constSQL, args ...any) (R, error) {
+	query, args, err := t.into(columns, args, true)
+	if err != nil {
+		return *new(R), err
+	}
+	return Get[R](ctx, t.db, query, args...)
+}
+
+// GroupBy makes one row of all rows alike in these columns of T, "hosp" or several
+// with a comma, for Into and IntoOne, which read them before the totals:
+//
+//	type HospTotal struct {
+//		Hosp   string
+//		Visits int64
+//	}
+//
+//	totals, err := db.From[Visit]().Gte("day", from).GroupBy("hosp").
+//		OrderBy("visits DESC").Into[HospTotal](ctx, "COUNT(*) AS visits")
+//
+// For columns that a client picks use Group.
+func (t Table[T]) GroupBy(columns constSQL) Table[T] {
+	var terms []term
+	for part := range strings.SplitSeq(string(columns), ",") {
+		terms = append(terms, term{column: strings.TrimSpace(part)})
+	}
+	return t.grouped("GroupBy", terms)
+}
+
+// Group is GroupBy with the columns a client picked from a list, from orm.GroupBy.
+// Those not picked keep their zero value in R.
+//
+//	by := orm.GroupBy(input, "hosp", "ward")
+//	totals, err := q.Group(by).Sort(by.Sort(sort, "visits")).Into[Total](ctx, "COUNT(*) AS visits")
+func (t Table[T]) Group(by Group) Table[T] {
+	if by.order.err != nil {
+		return t.failed(by.order.err)
+	}
+	if len(by.order.terms) == 0 {
+		return t.failed(errors.New("orm: a Group comes from orm.GroupBy"))
+	}
+	return t.grouped("Group", by.order.terms)
+}
+
+func (t Table[T]) grouped(what string, terms []term) Table[T] {
+	m, err := modelOf(reflect.TypeFor[T]())
+	if err != nil {
+		return t.failed(err)
+	}
+	group := slices.Clone(t.group)
+	for _, g := range terms {
+		ci, ok := m.byName[strings.ToLower(g.column)]
+		if !ok {
+			return t.failed(fmt.Errorf("orm: %s: %q is not a column of %s; to group by an expression write the query for Select", what, g.column, m.typ))
+		}
+		if !slices.Contains(group, ci) {
+			group = append(group, ci)
+		}
+	}
+	t.group = group
+	return t
+}
+
+// Having keeps the groups of GroupBy that meet condition, written as for Where:
+//
+//	q.GroupBy("hosp").Having("COUNT(*) >= ?", 10)
+func (t Table[T]) Having(condition constSQL, args ...any) Table[T] {
+	t.having.Add(condition, args...)
+	return t
+}
+
+func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []any, error) {
+	if t.db == nil {
+		return "", nil, errNoFrom
+	}
+	if t.err != nil {
+		return "", nil, t.err
+	}
+	if err := softDelete[T](); err != nil {
+		return "", nil, err
+	}
+	m, err := modelOf(reflect.TypeFor[T]())
+	if err != nil {
+		return "", nil, err
+	}
+	d := t.db.dialect
+	r, err := m.readColumns(d, string(columns), args, len(t.group) > 0)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w (in the columns %q)", err, string(columns))
+	}
+	if single && (t.limit != 0 || t.offset != 0) {
+		return "", nil, errors.New("orm: IntoOne reads the one row there is and takes no Limit or Offset")
+	}
+	if t.offset > 0 && t.limit == 0 {
+		return "", nil, errOffset
+	}
+	if len(t.group) == 0 && !t.having.Empty() {
+		return "", nil, errors.New("orm: Having needs GroupBy; Where is for the rows")
+	}
+	if err := t.oneValue(m, r); err != nil {
+		return "", nil, err
+	}
+	if err := t.oneInGroup(m, t.having); err != nil {
+		return "", nil, err
+	}
+	lock, err := t.lock.sql(d)
+	if err != nil {
+		return "", nil, err
+	}
+	if lock != "" && (len(t.group) > 0 || r.totals || r.distinct) {
+		return "", nil, errors.New("orm: a total, a group or DISTINCT is no row that ForUpdate or ForShare could lock; lock the rows with All first")
+	}
+	order, err := t.intoOrder(m, r)
+	if err != nil {
+		return "", nil, err
+	}
+
+	var group strings.Builder
+	for i, ci := range t.group {
+		if i > 0 {
+			group.WriteString(", ")
+		}
+		group.WriteString(m.cols[ci].quoted.in(d))
+	}
+	list := group.String()
+	if r.text != "" {
+		if list != "" {
+			list += ", "
+		}
+		list += r.text
+	}
+	query, where, _, err := tableQuery[T](t.db, list, []Filter{t.where})
+	if err != nil {
+		return "", nil, err
+	}
+	args = append(slices.Clone(args), where...)
+	if len(t.group) > 0 {
+		query += " GROUP BY " + group.String()
+	}
+	if !t.having.Empty() {
+		query += " HAVING ?"
+		args = append(args, t.having)
+	}
+	if len(order.terms) > 0 {
+		query += " ORDER BY ?"
+		args = append(args, order)
+	}
+	switch {
+	case single:
+		query += " LIMIT 2"
+	case t.limit > 0:
+		if err := checkAfter(order, []Filter{t.where}); err != nil {
+			return "", nil, err
+		}
+		query += " LIMIT ?"
+		args = append(args, t.limit)
+	}
+	if t.offset > 0 {
+		query += " OFFSET ?"
+		args = append(args, t.offset)
+	}
+	return constSQL(query + lock), args, nil
+}
+
+// oneValue refuses a column that has no one value in a group or a total. MariaDB
+// and SQLite would answer with that of any one row.
+func (t Table[T]) oneValue(m *model, r *readList) error {
+	if len(t.group) == 0 && !r.totals {
+		return nil
+	}
+	if len(t.group) == 0 && (len(t.order.terms) > 0 || t.limit > 0) {
+		return errors.New("orm: a total without GroupBy is one row, which takes no OrderBy or Limit; use IntoOne")
+	}
+	if t.byKey(m) {
+		return nil
+	}
+	for _, ci := range r.cols {
+		if !slices.Contains(t.group, ci) {
+			return fmt.Errorf("orm: column %s has many values in a total; add it to GroupBy, or write MAX(%[1]s) or the like", m.cols[ci].name)
+		}
+	}
+	if r.all {
+		return errors.New("orm: * has many values in a total; name the columns in GroupBy")
+	}
+	return nil
+}
+
+// byKey reports whether each group is one row, as the primary key is in GroupBy.
+func (t Table[T]) byKey(m *model) bool {
+	return len(m.pk) > 0 && !slices.ContainsFunc(m.pk, func(ci int) bool { return !slices.Contains(t.group, ci) })
+}
+
+// oneInGroup is oneValue for the conditions of Having. SQLite would compare the
+// value of any one row of the group.
+func (t Table[T]) oneInGroup(m *model, having Filter) error {
+	if t.byKey(m) {
+		return nil
+	}
+	d := t.db.dialect
+	for _, c := range having.conds {
+		if c.typed {
+			var err error
+			if c, err = c.written(d); err != nil {
+				return err
+			}
+		}
+		for _, v := range c.args {
+			if f, ok := asFragment(v); ok && f.kind == filterFragment {
+				if err := t.oneInGroup(m, f.filter); err != nil {
+					return err
+				}
+			}
+		}
+		if p, err := parseCached(d, string(c.text), false); err != nil {
+			return err
+		} else if p.loose {
+			return errors.New("orm: the parentheses of Having do not match")
+		}
+		l := &listReader{d: d, m: m, r: &readList{}}
+		l.scan(l.tokens(string(c.text)), true)
+		for _, ci := range l.r.cols {
+			if !slices.Contains(t.group, ci) {
+				return fmt.Errorf("orm: Having(%q): column %s has many values in a group; write MAX(%[2]s) or the like, or use Where for a condition on the rows", string(c.text), m.cols[ci].name)
+			}
+		}
+	}
+	return nil
+}
+
+// intoOrder is the order of an Into: by what it reads, or by any column when each
+// row stands for itself. With Limit it goes on until no two rows are alike.
+func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
+	order := t.order
+	grouped := len(t.group) > 0
+	known := make([]string, 0, len(r.names)+len(t.group))
+	for _, name := range r.names {
+		if name != "" {
+			known = append(known, name)
+		}
+	}
+	for _, ci := range t.group {
+		known = append(known, m.cols[ci].name)
+	}
+	if t.other != nil || grouped || r.distinct {
+		order.terms = slices.Clone(order.terms)
+		for i, o := range order.terms {
+			at := slices.IndexFunc(known, func(name string) bool { return strings.EqualFold(name, o.column) })
+			ci, own := m.byName[strings.ToLower(o.column)]
+			switch {
+			case at >= 0:
+				order.terms[i].column = known[at]
+			case own && !grouped && !r.distinct:
+				order.terms[i].column = m.cols[ci].name
+			default:
+				return Order{}, fmt.Errorf("orm: cannot sort by %q, which is not read; name it in GroupBy or in the columns, with AS for an expression", o.column)
+			}
+		}
+	}
+	if t.limit == 0 {
+		return order, nil
+	}
+	if r.distinct {
+		if r.all {
+			return Order{}, errors.New("orm: DISTINCT * with Limit; name the columns")
+		}
+		order.terms = slices.Clone(order.terms)
+		for i := range r.names {
+			order.terms = append(order.terms, term{at: i + 1})
+		}
+		return order, nil
+	}
+	last := m.pk
+	if grouped {
+		last = t.group
+	}
+	if len(order.terms) == 0 && len(last) == 0 {
+		return keyOrder[T]()
+	}
+	terms := slices.Clone(order.terms)
+	desc := len(terms) > 0 && terms[len(terms)-1].desc
+	for _, ci := range last {
+		name := m.cols[ci].name
+		if slices.ContainsFunc(r.renamed, func(s string) bool { return strings.EqualFold(s, name) }) {
+			name = m.table + "." + name
+		}
+		if !slices.ContainsFunc(terms, func(o term) bool { return o.column == name }) {
+			terms = append(terms, term{column: name, desc: desc})
+		}
+	}
+	order.terms = terms
+	return order, nil
+}
+
+// readList is what stands between SELECT and FROM.
+type readList struct {
+	text string
+	// names has an entry for each column that is read: its name, or "" when
+	// it has none that is written there.
+	names []string
+	// renamed are the names given with AS.
+	renamed []string
+	// cols are the columns of the table that stand outside a total.
+	cols     []int
+	totals   bool
+	distinct bool
+	all      bool
+}
+
+func (m *model) readColumns(d Dialect, text string, args []any, grouped bool) (*readList, error) {
+	r := &readList{text: strings.TrimSpace(text)}
+	if r.text == "" {
+		if !grouped {
+			return nil, errors.New("orm: Into needs the columns to read")
+		}
+		if len(args) > 0 {
+			return nil, fmt.Errorf("orm: %d values given for no columns", len(args))
+		}
+		return r, nil
+	}
+	if strings.Contains(text, "--") || strings.Contains(text, "/*") || d.kind == kindMySQL && strings.Contains(text, "#") {
+		return nil, errors.New("orm: a comment could hide what comes after it")
+	}
+	if named, err := namedMode(args); named || err != nil {
+		return nil, errors.New("orm: Into takes ? placeholders, not @name")
+	}
+	p, err := parseCached(d, text, false)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case p.style == styleDollar:
+		return nil, errors.New("orm: use ? placeholders")
+	case p.loose:
+		return nil, errors.New("orm: the parentheses do not match")
+	case len(args) != len(p.params):
+		return nil, fmt.Errorf("orm: %d values given for %d placeholders", len(args), len(p.params))
+	}
+	if err := (&listReader{d: d, m: m, r: r}).list(r.text); err != nil {
+		return nil, err
+	}
+	if r.distinct && grouped {
+		return nil, errors.New("orm: DISTINCT with GroupBy; the groups are distinct as they are")
+	}
+	return r, nil
+}
+
+type listReader struct {
+	d Dialect
+	m *model
+	r *readList
+}
+
+// listToken is a word, or a value ('v'), a parenthesis with the text in it ('(')
+// or a sign.
+type listToken struct {
+	kind   byte
+	quoted bool
+	text   string
+}
+
+func (t listToken) is(words ...string) bool {
+	return t.kind == 'w' && !t.quoted && slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, t.text) })
+}
+
+func (l *listReader) tokens(text string) []listToken {
+	var out []listToken
+	for i := 0; i < len(text); {
+		c, from := text[i], i
+		switch {
+		case strings.IndexByte(asciiSpace, c) >= 0:
+			i++
+		case c == '(':
+			i = l.closing(text, i)
+			out = append(out, listToken{kind: '(', text: text[from+1 : i-1]})
+		case c == '[' && l.d.kind == kindSQLite:
+			i += strings.IndexByte(text[i:], ']') + 1
+			out = append(out, listToken{kind: 'w', quoted: true, text: text[from+1 : i-1]})
+		case c == '`' && l.d.kind != kindPostgres || c == '"' && l.d.kind != kindMySQL:
+			i, _ = skipQuoted(text, i, c, false)
+			out = append(out, listToken{kind: 'w', quoted: true, text: strings.ReplaceAll(text[from+1:i-1], string([]byte{c, c}), string(c))})
+		case isIdentStart(c):
+			for i < len(text) && isIdent(text[i]) {
+				i++
+			}
+			out = append(out, listToken{kind: 'w', text: text[from:i]})
+		default:
+			if i = l.value(text, i); i > from {
+				out = append(out, listToken{kind: 'v'})
+				continue
+			}
+			i++
+			out = append(out, listToken{kind: c})
+		}
+	}
+	return out
+}
+
+// value is the end of the text, number or placeholder at i, or i when there is none.
+func (l *listReader) value(text string, i int) int {
+	switch c := text[i]; {
+	case c == '\'':
+		i, _ = skipString(text, i, l.d.kind)
+	case c == '"':
+		i, _ = skipQuoted(text, i, '"', true)
+	case c == '$' && l.d.kind == kindPostgres && (i == 0 || !isIdent(text[i-1])):
+		if end, ok := skipDollarQuote(text, i); ok {
+			i = end
+		}
+	case c == '?':
+		i++
+	case isDigit(c):
+		for i < len(text) && (isIdent(text[i]) || text[i] == '.') {
+			i++
+		}
+	}
+	return i
+}
+
+// closing is the end of the parenthesis that opens at i. The text has been
+// parsed, so there is one.
+func (l *listReader) closing(text string, i int) int {
+	for depth := 0; i < len(text); {
+		switch c := text[i]; {
+		case c == '(':
+			depth++
+			i++
+		case c == ')':
+			depth--
+			i++
+			if depth == 0 {
+				return i
+			}
+		case c == '`' && l.d.kind != kindPostgres || c == '"' && l.d.kind != kindMySQL:
+			i, _ = skipQuoted(text, i, c, false)
+		case c == '[' && l.d.kind == kindSQLite:
+			i += strings.IndexByte(text[i:], ']') + 1
+		case isIdentStart(c):
+			for i < len(text) && isIdent(text[i]) {
+				i++
+			}
+		default:
+			i = max(l.value(text, i), i+1)
+		}
+	}
+	return i
+}
+
+func (l *listReader) list(text string) error {
+	all := l.tokens(text)
+	if len(all) > 0 && all[0].is("DISTINCT") {
+		if len(all) > 1 && all[1].is("ON") {
+			return errors.New("orm: DISTINCT ON depends on the order; write the query for Select")
+		}
+		l.r.distinct = true
+		all = all[1:]
+	}
+	for i, tok := range all {
+		if tok.kind == ';' {
+			return errors.New("orm: a ; ends the statement")
+		}
+		if tok.is(afterColumns...) && !(i > 0 && (all[i-1].is("AS") || all[i-1].kind == '.' || all[i-1].is("DISTINCT", "WITHIN"))) {
+			return fmt.Errorf("orm: %s does not go in the columns; the other steps have methods, and a whole query is for Select", strings.ToUpper(tok.text))
+		}
+	}
+	for {
+		n := slices.IndexFunc(all, func(t listToken) bool { return t.kind == ',' })
+		item := all
+		if n >= 0 {
+			item = all[:n]
+		}
+		if len(item) == 0 {
+			return errors.New("orm: a column is missing")
+		}
+		if last := item[len(item)-1]; last.kind == 'w' && last.text == "" {
+			return errors.New("orm: a column with an empty name")
+		}
+		l.item(item)
+		if n < 0 {
+			return nil
+		}
+		all = all[n+1:]
+	}
+}
+
+// item is one column that is read.
+func (l *listReader) item(item []listToken) {
+	n, name := len(item), ""
+	last := item[n-1]
+	switch {
+	case last.kind == '*' && (n == 1 || item[n-2].kind == '.'):
+		l.r.all = true
+	case last.kind == 'w' && n > 2 && item[n-2].is("AS"):
+		name = l.named(last)
+		l.r.renamed = append(l.r.renamed, name)
+		item = item[:n-2]
+	case last.kind == 'w' && !slices.ContainsFunc(item, func(t listToken) bool { return t.kind != 'w' && t.kind != '.' }) &&
+		(n == 1 || item[n-2].kind == '.'):
+		name = l.named(last)
+	}
+	l.r.names = append(l.r.names, name)
+	l.scan(item, true)
+}
+
+// named is a name as the database gives it back: Postgres folds one without quotes.
+func (l *listReader) named(t listToken) string {
+	if l.d.kind == kindPostgres && !t.quoted {
+		return strings.ToLower(t.text)
+	}
+	return t.text
+}
+
+// scan looks for totals, and for the columns outside them. alone is not set in a
+// function that is not known, which may make one value of many rows.
+func (l *listReader) scan(all []listToken, alone bool) {
+	at := func(i int) listToken {
+		if i < 0 || i >= len(all) {
+			return listToken{}
+		}
+		return all[i]
+	}
+	for i, tok := range all {
+		switch prev, next := at(i-1), at(i+1); tok.kind {
+		case '(':
+			l.parenthesis(tok.text, prev, all[i+1:], alone)
+		case 'w':
+			ci, ok := l.m.byName[strings.ToLower(tok.text)]
+			if ok && alone && next.kind != '(' && next.kind != '.' && next.kind != 'v' && prev.kind != ':' && !prev.is("AS") {
+				l.r.cols = append(l.r.cols, ci)
+			}
+		}
+	}
+}
+
+func (l *listReader) parenthesis(text string, name listToken, after []listToken, alone bool) {
+	inner := l.tokens(text)
+	if len(inner) > 0 && inner[0].is("SELECT", "WITH") || name.is("FILTER", "GROUP") {
+		return
+	}
+	if name.is(totalNames...) && !window(after) {
+		several := slices.ContainsFunc(inner, func(t listToken) bool { return t.kind == ',' })
+		if !(l.d.kind == kindSQLite && several && name.is("MIN", "MAX")) {
+			l.r.totals = true
+			return
+		}
+	} else if name.kind == 'w' && !name.is("OVER") && !window(after) && (name.quoted || !name.is(plainNames...)) {
+		alone = false
+	}
+	l.scan(inner, alone)
+}
+
+// window reports whether a total is one over a window, which leaves the rows as
+// they are.
+func window(after []listToken) bool {
+	for i, tok := range after {
+		switch {
+		case tok.is("OVER"):
+			return true
+		case tok.is("FILTER", "WITHIN", "GROUP", "RESPECT", "IGNORE", "NULLS"):
+		case tok.kind == '(' && i > 0:
+		default:
+			return false
+		}
+	}
+	return false
+}

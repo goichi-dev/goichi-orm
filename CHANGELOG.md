@@ -7,8 +7,32 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- A `Tx` that is rolled back puts back the versions (`orm:"version"`) that `Update` raised in the
+  structs. In every version up to v0.5.0 the struct kept the raised one, which was also the version
+  the next writer gave the row, so an `Update` tried again with the same struct replaced that
+  writer's change without `ErrStale`. Code that reads the row again before every attempt is not
+  affected; on an older version, do that.
+
 ### Added
 
+- `db.From[T]()` builds a query in steps, as people know it from GORM:
+  `db.From[Patient]().Where("hosp = ?", h).OrderBy("id DESC").Limit(20).All(ctx)`, with
+  `First`, `One`, `Page`, `Count`, `Exists`, `Each`, `Update` and `Delete`. `db.Find[T]`,
+  `db.Insert`, `db.Select[T]` and the like are the functions of those names as methods, which
+  stay. `SortBy` takes the order a client asks for from the columns you allow, and a
+  `Limit` adds the primary key, so no page repeats a row. [Moving from GORM](docs/moving-from-gorm.md)
+  has each GORM call next to the one here.
+- `Into` and `IntoOne` read other columns than those of the struct in such a query, totals
+  included: `db.From[Visit]().GroupBy("hosp").OrderBy("visits DESC").Into[HospTotal](ctx,
+  "COUNT(*) AS visits")`. `GroupBy`, `Group` (columns the client picks) and `Having` go with
+  them. A column that has many values in a group is an error, where MariaDB and SQLite answer
+  with any one of them.
+- `ForUpdate`, `ForShare`, `SkipLocked` and `NoWait` lock the rows that such a query reads.
+  Outside a transaction, and on SQLite and D1, they are an error.
+- `cmd/ormvet` reports a step of such a query whose result is thrown away, which adds
+  nothing and which `go vet` lets pass: `go tool ormvet ./...`.
 - `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so
   one that comes again takes one round trip instead of two.
 - `orm.D1`: SQLite at Cloudflare. `InsertAll` and `UpsertAll` write all rows or none without
@@ -22,16 +46,18 @@ version is bumped for breaking changes.
 
 ### Changed
 
+- The error for a NULL read into a field that cannot hold one says what to do about it.
+- The README is short, and its sections are pages in [docs](docs).
 - A program that calls none of `Check`, `Draft` and `AutoMigrate` is linked without `regexp`:
   98 KB less in a gzipped Worker, and less work when it starts.
 
 ### Fixed
 
-- A `Tx` that is rolled back puts back the versions (`orm:"version"`) that `Update` raised in the
-  structs. One too high was the version the next writer gave the row, so an `Update` tried again
-  with the same struct undid that writer's change without an error, and `TxRetry` could not
-  repeat an `Update`: it got `ErrStale` from its own first attempt. The key that `Insert` read
-  back is 0 again too: SQLite gives it to the next row.
+- `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It
+  found no rows, since nothing equals NULL. `? IS NULL OR name = ?` and `<=>` work as before.
+- `TxRetry` can repeat an `Update` whose struct was read outside the function: it got `ErrStale`
+  from its own first attempt. The key that `Insert` read back is 0 again after a rollback:
+  SQLite gives it to the next row.
 - `??` in the `Where` of an `Index` reaches the database as the operator `?` from `Upsert`,
   `Draft` and `AutoMigrate` too, not only from `Check`. A placeholder there is an error.
 - `List` and `ListPage` with the `After` of a `Keyset` and another order than its `Order`

@@ -1,0 +1,167 @@
+# Running it
+
+[goichi-orm](../README.md)
+
+- [Connections](#connections)
+- [Transactions](#transactions)
+- [A DB that only reads](#a-db-that-only-reads)
+- [Errors you can act on](#errors-you-can-act-on)
+- [With sqlx or your own transactions](#with-sqlx-or-your-own-transactions)
+- [Fewer round trips on MySQL and MariaDB](#fewer-round-trips-on-mysql-and-mariadb)
+- [Seeing the SQL](#seeing-the-sql)
+- [Finding queries in a loop](#finding-queries-in-a-loop)
+
+## Connections
+
+The pool is `database/sql`'s, so its settings are too. Set them on the `*sql.DB` before or
+after `orm.New`:
+
+```go
+sqlDB, err := sql.Open("pgx", dsn)
+sqlDB.SetMaxOpenConns(25)                  // without it there is no limit
+sqlDB.SetMaxIdleConns(10)                  // kept open for the next query; 2 without it
+sqlDB.SetConnMaxIdleTime(5 * time.Minute)  // closed after this long unused
+sqlDB.SetConnMaxLifetime(30 * time.Minute) // closed at this age
+db := orm.New(sqlDB, orm.Postgres)
+```
+
+- The numbers are a start to measure from. What the server sees is `SetMaxOpenConns` times the
+  copies of the program, times the databases each one opens.
+- On MySQL and MariaDB keep `SetConnMaxLifetime` under the server's `wait_timeout`.
+- A `Tx` holds one connection until it ends. A query on `db` inside it needs another one, and
+  with the pool used up both wait for ever: use `tx`.
+- For a limit on one query pass a `context.WithTimeout`.
+
+## Transactions
+
+`db.Tx(ctx, fn)` commits when `fn` returns nil and rolls back when it returns
+an error or panics (the panic continues after the rollback). `Tx` inside a
+transaction uses a savepoint, so an inner failure undoes only its own part.
+`TxOptions` takes `*sql.TxOptions` for isolation level or read-only.
+
+Three mistakes that databases let pass are errors before anything is sent:
+
+- `SELECT ... FOR UPDATE` (or `FOR SHARE`) outside a transaction: its locks end
+  with it, so they protect nothing. Often it is `db` where `tx` was meant.
+  [`ForUpdate`](from.md#locking-rows) needs no SQL.
+- `CREATE TABLE`, `TRUNCATE` and the other statements that commit the transaction
+  they are in on MySQL and MariaDB, inside `Tx`: what came before them could not be
+  rolled back any more. On Postgres they are part of the transaction.
+- `BEGIN`, `COMMIT` and `ROLLBACK` given to `Exec`.
+
+## A DB that only reads
+
+A reporting service, or a handle on a replica, takes `orm.ReadOnly()`:
+
+```go
+reports := orm.New(sqlDB, orm.Postgres, orm.ReadOnly())
+```
+
+Every write of this package, `Migrate`, `AutoMigrate` and any statement that
+does not start with `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `VALUES`, `TABLE` or
+`DESCRIBE` is `orm.ErrReadOnly` before it is sent. So is a statement with
+`INSERT`, `UPDATE`, `DELETE`, `MERGE` or `INTO` outside strings and quoted names
+(`WITH d AS (DELETE ...)`, `SELECT ... INTO`), `EXPLAIN ANALYZE`, a `SELECT`
+that locks rows, two statements in one, and on MySQL and MariaDB a `/*! ... */`
+comment, whose text they run. `Check` and `AutoMigratePlan` still
+work. `Tx` begins read-only transactions, so the database refuses a write as
+well; a transaction begun elsewhere and given to `With` is as read-only as
+whoever began it.
+
+It reads the SQL text, and reads strings as the server does by default
+(backslash escapes on MySQL, none on Postgres): a function that writes, called
+from a `SELECT`, is not
+seen. Connect it as a database user that can only read too.
+
+## Errors you can act on
+
+The same on every database, without importing its driver:
+
+```go
+err := orm.Insert(ctx, db, &p)
+switch {
+case errors.Is(err, orm.ErrDuplicate) && orm.Constraint(err) == "patients_cid_idx":
+	// 409: this citizen ID is registered already
+case errors.Is(err, orm.ErrForeignKey):
+	// it points at a row that does not exist, or others point at it
+}
+```
+
+`ErrRetry` is a transaction the database ended because of a deadlock or a
+serialization failure. It succeeds when run again from its start, which
+`TxRetry` does after a short wait:
+
+```go
+err := db.TxRetry(ctx, 3, func(tx *orm.DB) error { ... }) // up to 3 times
+```
+
+A deadlock on MySQL and MariaDB rolls the whole transaction back, and every
+statement after it would be committed on its own. So nothing more runs in that
+transaction, and `Tx` returns `ErrRetry` even when `fn` ignored the error.
+
+`fn` starts over each time, so read the rows it updates inside it, and send the
+e-mail after `TxRetry`. The
+driver's error is still there for `errors.As`, with its own text.
+
+## With sqlx or your own transactions
+
+`orm.New` takes anything with `QueryContext` and `ExecContext`, so `*sqlx.DB`
+works as is, and `db.With(tx)` runs on a `*sql.Tx` or `*sqlx.Tx` begun
+elsewhere. Both libraries then work inside the same transaction; `Tx` on such
+a DB uses savepoints. goichi-orm does not import sqlx.
+
+## Fewer round trips on MySQL and MariaDB
+
+```go
+db := orm.New(sqlDB, orm.MySQL, orm.CacheStatements(100))
+```
+
+Every statement with values takes two round trips there, one to prepare it and one
+to run it. With `CacheStatements` the statements that come again stay prepared, and
+take one. Values are still sent apart from the SQL, unlike with the driver's
+`interpolateParams=true`, which writes them into it. On Postgres pgx keeps statements
+itself, and SQLite has no round trip to save, so `New` panics there. It also panics without a
+`*sql.DB`: of a `*sqlx.DB` give the `DB` field.
+
+- **Mind the server's limit.** Each connection prepares its own, so the server holds
+  up to `CacheStatements` times the open connections, added up over every pool of
+  every process. Keep that well under `max_prepared_stmt_count`, 16382 by default:
+  at the limit the server refuses statements of every client. goichi-orm gives up its
+  own when it meets that error, which does not help the others in time.
+- A statement is prepared when it comes a second time, so a list `IN (?)` of a new
+  length each time, or a report built once, takes no place.
+- A statement is kept for each combination of the kinds of its values. NULL is one, and so
+  is a text of digits: MySQL settles what a parameter is at the first run, and would read
+  a text after a number as 0 without an error. An `INSERT` with many columns that may be
+  NULL takes more places.
+- Give a value of the column's type. MySQL can answer a number compared with a `DATETIME`
+  column, or `''` with a number, otherwise at the second run than at the first.
+- Do not add `interpolateParams=true`: it already saves the round trip, and a column read into a
+  `map[string]any` could then change its type from one query to the next.
+- In a transaction only statements already prepared outside one are used, as preparing
+  one there would wait for a second connection.
+- A statement keeps the database and `sql_mode` its connection had when it was
+  prepared: do not use it with `USE` or `SET sql_mode` on connections of the pool.
+
+## Seeing the SQL
+
+`orm.OnQuery(fn)` gets every statement as sent (with placeholders), the number
+of values, the duration and the error. The values themselves are never passed.
+The error is the driver's, and a database can quote a value in it (MySQL:
+`Duplicate entry 'x' for key`), so do not log `q.Err` where personal data may
+not go.
+
+## Finding queries in a loop
+
+```go
+db := orm.New(sqlDB, orm.Postgres, orm.OnRepeat(10, func(r orm.Repeat) {
+	log.Printf("ran %d times in one request: %s", r.Count, r.SQL)
+}))
+
+ctx = orm.WatchRepeats(ctx) // once per request, in a middleware
+```
+
+One query for a list and then one more for each of its rows is the usual reason
+for a slow page (N+1). `OnRepeat` reports a statement when it runs for the
+tenth time in one request, once. [`Related`](queries.md#rows-that-belong-to-a-list) or
+`InsertAll` does it in one.

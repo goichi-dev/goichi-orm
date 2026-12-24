@@ -1,4 +1,4 @@
-// Package orm is goichi-orm: SQL for Postgres, MySQL/MariaDB and SQLite with the
+// Package orm is goichi-orm: SQL for Postgres, MySQL/MariaDB, SQLite and D1 with the
 // placeholders people already know, results scanned into typed structs, and
 // transactions that cannot be left open.
 //

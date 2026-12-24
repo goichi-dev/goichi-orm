@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -42,6 +43,9 @@ var (
 
 	conditionWords = []string{"WHERE", "AND", "OR", "NOT", "ON", "HAVING", "WHEN"}
 	clauseWords    = []string{"SELECT", "FROM", "WHERE", "SET", "VALUES", "LIMIT", "OFFSET", "RETURNING"}
+
+	// nullWords are what can make a condition true although a part of it is NULL.
+	nullWords = []string{"OR", "XOR", "IS", "ISNULL", "NOTNULL", "CASE", "IF", "IIF", "IFNULL", "NVL", "COALESCE", "SELECT", "UNKNOWN"}
 
 	likeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 
@@ -93,7 +97,8 @@ func Where(condition constSQL, args ...any) Filter {
 // Add appends a condition; a row must meet all of them. It uses ?
 // placeholders as queries do, lists included, and may hold an OR: each
 // condition gets its own parentheses. The text must be a constant, so text
-// from a request does not compile; values go in args. A Filter can be copied
+// from a request does not compile; values go in args. A nil compared with = and
+// the like is an error, as nothing equals NULL. A Filter can be copied
 // and each copy added to without changing the others.
 func (f *Filter) Add(condition constSQL, args ...any) {
 	f.conds = append(slices.Clip(f.conds), cond{text: condition, args: slices.Clone(args)})
@@ -244,6 +249,9 @@ func (c cond) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 	if strings.Contains(text, "--") || strings.Contains(text, "/*") || (d.kind == kindMySQL && strings.Contains(text, "#")) {
 		return errors.New("orm: a comment could hide the conditions after it")
 	}
+	if named, err := namedMode(c.args); named || err != nil {
+		return errors.New("orm: a condition of a Filter takes ? placeholders, not @name")
+	}
 	p, err := parseCached(d, text, false)
 	if err != nil {
 		return err
@@ -262,12 +270,55 @@ func (c cond) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 	if len(c.args) != len(p.params) {
 		return fmt.Errorf("orm: %d values given for %d placeholders", len(c.args), len(p.params))
 	}
+	for i, v := range c.args {
+		if isNil(v) && comparesOnly(text, p.params[i].at) {
+			return errNull
+		}
+	}
 	b.WriteByte('(')
 	if err := p.write(d, b, out, func(i int, _ string) (any, error) { return c.args[i], nil }); err != nil {
 		return err
 	}
 	b.WriteByte(')')
 	return nil
+}
+
+// isNil is isNull without asking a driver.Valuer, whose answer may allocate.
+func isNil(v any) bool {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() || slices.Contains(nullableKinds, rv.Kind()) && rv.IsNil() {
+		return true
+	}
+	return rv.Kind() == reflect.Struct && valueType(rv.Type()) != rv.Type() && !rv.FieldByName("Valid").Bool()
+}
+
+// comparesOnly reports whether a NULL for the placeholder at the byte at leaves
+// the condition no row to find: it comes after a comparison, and nothing in the
+// condition, such as (? IS NULL OR name = ?), can hold in spite of that.
+func comparesOnly(text string, at int) bool {
+	before := strings.TrimRight(text[:at], asciiSpace)
+	left := strings.TrimRight(before, "<>=!")
+	switch before[len(left):] {
+	case "=", "==", "<>", "!=", "<", "<=", ">", ">=":
+		if left != "" && strings.IndexByte("-@#~&|?*^%+/:", left[len(left)-1]) >= 0 {
+			return false
+		}
+	case "":
+		if word, _ := lastWord(before); word != "LIKE" && word != "ILIKE" {
+			return false
+		}
+	default:
+		return false
+	}
+	and, not := false, false // NOT (a AND NULL) holds when a does not
+	for word := range strings.FieldsFuncSeq(text, func(r rune) bool { return r > 127 || !isIdent(byte(r)) }) {
+		word = strings.ToUpper(word)
+		if slices.Contains(nullWords, word) {
+			return false
+		}
+		and, not = and || word == "AND", not || word == "NOT"
+	}
+	return !(and && not) && !strings.Contains(text, "||") && !strings.Contains(text, "<=>")
 }
 
 // Order is the result of Sort.
@@ -281,6 +332,8 @@ type term struct {
 	column string
 	desc   bool
 	thai   bool
+	// at sorts by the column read at this place, counted from 1, and not by name.
+	at int
 }
 
 // Sort turns a sort order from a request into the value of the placeholder
@@ -394,6 +447,11 @@ func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
 		dir := ""
 		if t.desc {
 			dir = " DESC"
+		}
+		if t.at > 0 {
+			b.WriteString(strconv.Itoa(t.at))
+			b.WriteString(dir)
+			continue
 		}
 		if t.thai && d.kind == kindSQLite {
 			return errSQLiteThai

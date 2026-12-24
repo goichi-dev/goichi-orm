@@ -1,0 +1,164 @@
+# Without writing SQL
+
+[goichi-orm](../README.md)
+
+One table at a time needs no SQL:
+
+```go
+type Patient struct {
+	ID    int64
+	Name  string
+	Hosp  string
+	Phone *string
+	Born  orm.Date
+}
+
+func (Patient) TableName() string { return "patients" }
+
+// write
+p := Patient{Name: "สมชาย", Hosp: "10001", Born: orm.NewDate(1990, time.May, 4)}
+err := db.Insert(ctx, &p)                  // p.ID is set
+err = db.InsertAll(ctx, patients)          // a slice, in one transaction
+p.Name = "สมชาย ใจดี"
+_, err = db.Update(ctx, &p, "name")        // this column only
+_, err = db.Delete(ctx, &p)
+
+// read by key
+p, err = db.Find[Patient](ctx, 7)          // sql.ErrNoRows when there is none
+
+// read by condition
+q := db.From[Patient]().Where("hosp = ?", "10001").NotNull("phone")
+if name := r.URL.Query().Get("name"); name != "" {
+	q = q.Contains("name", name)
+}
+list, err := q.OrderBy("id DESC").Limit(20).All(ctx)      // the newest 20
+page, total, err := q.OrderBy("name").Page(ctx, 3, 20)    // page 3 of 20 rows, and how many in all
+n, err := q.Count(ctx)
+found, err := q.Exists(ctx)
+first, err := q.OrderBy("born").First(ctx)
+one, err := db.From[Patient]().Eq("phone", phone).One(ctx) // two rows are orm.ErrManyRows
+
+// change or remove many
+_, err = q.Update(ctx, map[string]any{"hosp": "10002"})
+_, err = q.Delete(ctx)
+```
+
+| Condition | SQL |
+|---|---|
+| `Where` | any condition, an `OR` included: `Where("hosp = ? OR ward = ?", a, b)` |
+| `Eq` `NotEq` `Gt` `Gte` `Lt` `Lte` | `=` `<>` `>` `>=` `<` `<=` |
+| `In` `NotIn` | `IN (...)` `NOT IN (...)`, from a slice; an empty one is `ErrEmptyList` |
+| `Null` `NotNull` | `IS NULL` `IS NOT NULL` |
+| `Contains` `StartsWith` | `LIKE '%x%'` `LIKE 'x%'`; a `%` or `_` in the text matches itself |
+
+- **Write `q = q.Where(...)`.** Every step returns a new query and leaves the old
+  one as it was, so one `q` serves the list, its count and the next search without their
+  conditions mixing. `q.Where(...)` on a line of its own adds nothing, and
+  a `q.Delete(ctx)` after it removes more rows than meant. Neither the compiler nor
+  `go vet` reports that, so run `ormvet`, which does, in your CI:
+
+  ```sh
+  go get -tool github.com/goichi-dev/goichi-orm/cmd/ormvet   # once
+  go tool ormvet ./...
+  ```
+- All conditions must be met. Without any, `All` reads the whole table, while `One`,
+  `Update` and `Delete` are `ErrNoCondition`; `Where("1 = 1")` says every row.
+- `Limit` or `Offset` before `Count`, `Exists`, `One`, `Page`, `Update` or `Delete` is an
+  error, since they work on every row that meets the conditions.
+- `First`, `Page` and `Limit` add the primary key to the order, or sort by it when there is
+  no `OrderBy`. Rows alike in the order would otherwise change places between two pages, and
+  one be shown twice and another never.
+- `OrderBy` takes a constant. For an order the client picks give a list it may pick from:
+  `q.SortBy(input, "name", "created_at")` takes `name`, `-created_at` and nothing else; see
+  [Search and sort from a request](search.md#search-and-sort-from-a-request).
+- `Contains` and `StartsWith` with an empty text are an error: every row has it.
+- A nil value in `Eq` and the like, or in `Where("phone = ?", nil)`, is an error, since
+  nothing equals NULL: use `Null`. `Where("? IS NULL OR name = ?", v, v)` is fine.
+- A value of another kind than the field is an error too, such as `"12abc"` for an `int64`,
+  which MySQL reads as 12.
+- `NotEq` and `NotIn` leave out the rows with NULL in that column, as SQL does.
+- `Page` counts from page 1 and runs two queries. For a list that is only scrolled
+  [`Keyset`](search.md#page-by-page) is faster: `q.Sort(p.Order()).Filter(p.After()).Limit(20)`,
+  without an `OrderBy` before it.
+- In a transaction start from `tx`: `tx.From[Patient]()`, or `q.On(tx)` for a query there
+  is already. A `q` started from `db` runs outside the transaction and is not rolled back.
+
+Each of these is also a function that takes the DB, which is how the other pages
+writes them: `db.Find[Patient](ctx, 7)` is `orm.Find[Patient](ctx, db, 7)`. The conditions
+alone are an [`orm.Filter`](search.md#search-and-sort-from-a-request), which also goes into SQL of
+your own, and into a query with `q.Filter(f)`.
+
+## Totals and other columns
+
+`Into` reads what you write between `SELECT` and `FROM` into another struct, or into one
+value a row. `IntoOne` does so for one row, such as a total:
+
+```go
+type Contact struct{ Name, Phone string }
+contacts, err := q.Into[Contact](ctx, "name, COALESCE(phone, ?) AS phone", "-")
+hosps, err := q.Into[string](ctx, "DISTINCT hosp")
+
+type Sums struct{ Visits, Price int64 }
+sums, err := db.From[Visit]().Eq("hosp", hosp).
+	IntoOne[Sums](ctx, "COUNT(*) AS visits, COALESCE(SUM(price), 0) AS price")
+
+type HospTotal struct {
+	Hosp   string
+	Visits int64
+}
+totals, err := db.From[Visit]().Gte("day", from).
+	GroupBy("hosp").Having("COUNT(*) >= ?", 10).
+	OrderBy("visits DESC").Limit(20).
+	Into[HospTotal](ctx, "COUNT(*) AS visits") // hosp is read as well
+```
+
+- The columns are a constant, as a condition is, with values in place of `?`. Every one needs a
+  field of that name, or of the name after `AS`.
+- `GroupBy` puts its columns in the `SELECT` itself, so write only the totals. For columns
+  that the client picks: `q.Group(by).Sort(by.Sort(sort, "visits"))`, with `by` from
+  [`orm.GroupBy`](reports.md#columns-the-client-picks).
+- A column next to a total that is not in `GroupBy`, as in `"name, COUNT(*)"`, is an error.
+  MariaDB and SQLite would give the name of any one row. So it is in `Having` and in the `OVER`
+  of a window. This sees the totals SQL has; around
+  a function of your own it leaves the check to the database.
+- `OrderBy` takes a column, or a name given with `AS`. In groups and with `DISTINCT` it takes only
+  what is read. `Limit` adds the rest of the group, or of the columns of `DISTINCT`, to the
+  order, so no page repeats a row.
+- `SUM`, `MAX` and the like of no rows are NULL, which is an error in an `int64`: write
+  `COALESCE`, or read them into a pointer.
+
+A `JOIN`, a `UNION` or a longer report is written in SQL and read with
+[`Select`](queries.md#reading-rows); there is no builder for those.
+
+## Locking rows
+
+```go
+err := db.TxRetry(ctx, 3, func(tx *orm.DB) error {
+	s, err := tx.From[Stock]().Eq("code", code).ForUpdate().One(ctx) // others wait here
+	if err != nil {
+		return err
+	}
+	if s.Left < n {
+		return errSoldOut
+	}
+	s.Left -= n
+	_, err = tx.Update(ctx, &s, "left")
+	return err
+})
+```
+
+| | |
+|---|---|
+| `ForUpdate()` | no one else can change or lock the rows until the transaction ends |
+| `ForShare()` | others can read them with `ForShare` too, but not change them |
+| `.NoWait()` | a locked row is `ErrRetry` at once |
+| `.SkipLocked()` | locked rows are left out, for workers that share a queue |
+
+- They go before `All`, `Each`, `First`, `One` or `Into`. Outside a transaction they are an
+  error, as the lock would end at once, and so they are with a total, a group or `DISTINCT`.
+- On Postgres, a row that was changed while `First` or `Limit` waited for it is looked at again,
+  and left out when it no longer meets the conditions: fewer rows come back, or
+  `sql.ErrNoRows`, although others would do. A queue takes `SkipLocked`, which does not wait.
+- With `SkipLocked`, `sql.ErrNoRows` can mean that the row is there and locked.
+- SQLite and D1 lock no single rows, and it is an error there.
+- `SKIP LOCKED` needs MySQL 8.0 or MariaDB 10.6.
