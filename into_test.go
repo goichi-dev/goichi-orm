@@ -257,7 +257,7 @@ func TestLockSQL(t *testing.T) {
 // FuzzIntoColumns reads any list of columns: it ends, and one that is taken has no
 // statement in it but the one it was put in.
 func FuzzIntoColumns(f *testing.F) {
-	for _, s := range []string{"name, COUNT(*)", `"a""b", E'\'' AS x`, "`a`, [b], max(a, b)", "((SELECT 1), $a$)$a$", "DISTINCT name", "CASE WHEN ? THEN 1 END", "'", "a)(b", ",", "x::y", `a AS ""`} {
+	for _, s := range []string{"name, COUNT(*)", `"a""b", E'\'' AS x`, "`a`, [b], max(a, b)", "((SELECT 1), $a$)$a$", "DISTINCT name", "CASE WHEN ? THEN 1 END", "'", "a)(b", ",", "x::y", `a AS ""`, "1.$$($$"} {
 		f.Add(s, uint8(0))
 		f.Add(s, uint8(3))
 	}
