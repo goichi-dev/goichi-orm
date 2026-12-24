@@ -19,6 +19,7 @@ GORM's struct tags are [read as they are](models.md#tags), so a model only needs
 | `gorm.Expr("stock - ?", n)` | `orm.Expr("stock - ?", n)` |
 | `db.Where(...).Delete(&Patient{})` | `db.From[Patient]().Where(...).Delete(ctx)` |
 | `db.Clauses(clause.OnConflict{...}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoUpdate("name"))` |
+| `db.Where(Device{Code: c}).Assign(d).FirstOrCreate(&d)` | `db.Upsert(ctx, &d, orm.OnConflict("code").DoUpdate("active"))`, or `.DoNothing()` for `Attrs`; read the row after it for its key |
 | `db.Model(&Visit{}).Select("hosp, COUNT(*) AS n").Group("hosp").Having("COUNT(*) > ?", 9).Scan(&rows)` | `rows, err := db.From[Visit]().GroupBy("hosp").Having("COUNT(*) > ?", 9).Into[Row](ctx, "COUNT(*) AS n")` |
 | `db.Model(&Visit{}).Distinct().Pluck("hn", &hns)` | `hns, err := db.From[Visit]().Into[string](ctx, "DISTINCT hn")` |
 | `tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s)` | `s, err := tx.From[Stock]().Eq("code", c).ForUpdate().One(ctx)` |
@@ -28,6 +29,7 @@ GORM's struct tags are [read as they are](models.md#tags), so a model only needs
 | `db.Preload("Orders")` | [`orm.Related`](queries.md#rows-that-belong-to-a-list) |
 | `db.Transaction(func(tx *gorm.DB) error {...})` | `db.Tx(ctx, func(tx *orm.DB) error {...})` |
 | `gorm.ErrRecordNotFound` | `sql.ErrNoRows` |
+| `gorm.ErrDuplicatedKey`, `gorm.ErrForeignKeyViolated`, `gorm.ErrCheckConstraintViolated` | [`orm.ErrDuplicate`, `orm.ErrForeignKey`, `orm.ErrValue`](running.md#errors-you-can-act-on), without an option |
 | `sqlDB, _ := db.DB()`, then `sqlDB.SetMaxOpenConns(25)` | the same on the `*sql.DB` given to `orm.New`; see [Connections](running.md#connections) |
 
 What works otherwise than in GORM:
@@ -37,8 +39,13 @@ What works otherwise than in GORM:
 - `Insert` writes a `0`, a `false` and an empty text; GORM leaves them to the column's default.
 - `Delete` removes the row; there is no soft delete. A struct with a `gorm.DeletedAt` is an
   error in `From`, `db.Find` and `db.Delete`: make the field a `*time.Time`, read with
-  `Null("deleted_at")` and set it with `Update`.
+  `Null("deleted_at")` and set it with `Update`. Look first whether the program ever sets it;
+  where it only calls `Unscoped().Delete`, the field can go. A deleted row still holds its
+  unique keys, so a unique index needs `WHERE deleted_at IS NULL`, which MySQL and MariaDB do
+  not have.
 - A query with a condition or an order built by joining strings does not compile.
 - `q.Where(...)` does not change `q`: write `q = q.Where(...)`, and let `go tool ormvet ./...`
   find where it was forgotten.
-- There are no hooks and no associations that are saved along.
+- There are no hooks and no associations that are saved along. A `BeforeCreate` that makes a
+  UUID key can go: `Insert` and `InsertAll` [give an empty one a value](models.md#uuid). For who
+  wrote a row there is [`WithUser`](writing.md#ormmodel-and-who-changed-a-row).
