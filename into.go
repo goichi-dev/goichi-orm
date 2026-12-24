@@ -468,7 +468,7 @@ func (l *listReader) value(text string, i int) int {
 	case c == '?':
 		i++
 	case isDigit(c):
-		for i < len(text) && (isIdent(text[i]) || text[i] == '.') {
+		for i < len(text) && text[i] != '$' && (isIdent(text[i]) || text[i] == '.') {
 			i++
 		}
 	}
