@@ -159,6 +159,9 @@ func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []a
 	if err := t.oneValue(m, r); err != nil {
 		return "", nil, err
 	}
+	if err := t.oneInGroup(m, t.having); err != nil {
+		return "", nil, err
+	}
 	lock, err := t.lock.sql(d)
 	if err != nil {
 		return "", nil, err
@@ -227,7 +230,7 @@ func (t Table[T]) oneValue(m *model, r *readList) error {
 	if len(t.group) == 0 && (len(t.order.terms) > 0 || t.limit > 0) {
 		return errors.New("orm: a total without GroupBy is one row, which takes no OrderBy or Limit; use IntoOne")
 	}
-	if len(m.pk) > 0 && !slices.ContainsFunc(m.pk, func(ci int) bool { return !slices.Contains(t.group, ci) }) {
+	if t.byKey(m) {
 		return nil
 	}
 	for _, ci := range r.cols {
@@ -237,6 +240,48 @@ func (t Table[T]) oneValue(m *model, r *readList) error {
 	}
 	if r.all {
 		return errors.New("orm: * has many values in a total; name the columns in GroupBy")
+	}
+	return nil
+}
+
+// byKey reports whether each group is one row, as the primary key is in GroupBy.
+func (t Table[T]) byKey(m *model) bool {
+	return len(m.pk) > 0 && !slices.ContainsFunc(m.pk, func(ci int) bool { return !slices.Contains(t.group, ci) })
+}
+
+// oneInGroup is oneValue for the conditions of Having. SQLite would compare the
+// value of any one row of the group.
+func (t Table[T]) oneInGroup(m *model, having Filter) error {
+	if t.byKey(m) {
+		return nil
+	}
+	d := t.db.dialect
+	for _, c := range having.conds {
+		if c.typed {
+			var err error
+			if c, err = c.written(d); err != nil {
+				return err
+			}
+		}
+		for _, v := range c.args {
+			if f, ok := asFragment(v); ok && f.kind == filterFragment {
+				if err := t.oneInGroup(m, f.filter); err != nil {
+					return err
+				}
+			}
+		}
+		if p, err := parseCached(d, string(c.text), false); err != nil {
+			return err
+		} else if p.loose {
+			return errors.New("orm: the parentheses of Having do not match")
+		}
+		l := &listReader{d: d, m: m, r: &readList{}}
+		l.scan(l.tokens(string(c.text)), true)
+		for _, ci := range l.r.cols {
+			if !slices.Contains(t.group, ci) {
+				return fmt.Errorf("orm: Having(%q): column %s has many values in a group; write MAX(%[2]s) or the like, or use Where for a condition on the rows", string(c.text), m.cols[ci].name)
+			}
+		}
 	}
 	return nil
 }
@@ -547,7 +592,7 @@ func (l *listReader) scan(all []listToken, alone bool) {
 
 func (l *listReader) parenthesis(text string, name listToken, after []listToken, alone bool) {
 	inner := l.tokens(text)
-	if len(inner) > 0 && inner[0].is("SELECT", "WITH") || name.is("OVER", "FILTER", "GROUP") {
+	if len(inner) > 0 && inner[0].is("SELECT", "WITH") || name.is("FILTER", "GROUP") {
 		return
 	}
 	if name.is(totalNames...) && !window(after) {
@@ -556,7 +601,7 @@ func (l *listReader) parenthesis(text string, name listToken, after []listToken,
 			l.r.totals = true
 			return
 		}
-	} else if name.kind == 'w' && !name.is(totalNames...) && (name.quoted || !name.is(plainNames...)) {
+	} else if name.kind == 'w' && !name.is("OVER") && !window(after) && (name.quoted || !name.is(plainNames...)) {
 		alone = false
 	}
 	l.scan(inner, alone)

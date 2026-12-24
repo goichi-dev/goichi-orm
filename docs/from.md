@@ -118,7 +118,8 @@ totals, err := db.From[Visit]().Gte("day", from).
   that the client picks: `q.Group(by).Sort(by.Sort(sort, "visits"))`, with `by` from
   [`orm.GroupBy`](reports.md#columns-the-client-picks).
 - A column next to a total that is not in `GroupBy`, as in `"name, COUNT(*)"`, is an error.
-  MariaDB and SQLite would give the name of any one row. This sees the totals SQL has; around
+  MariaDB and SQLite would give the name of any one row. So it is in `Having` and in the `OVER`
+  of a window. This sees the totals SQL has; around
   a function of your own it leaves the check to the database.
 - `OrderBy` takes a column, or a name given with `AS`. In groups and with `DISTINCT` it takes only
   what is read. `Limit` adds the rest of the group, or of the columns of `DISTINCT`, to the

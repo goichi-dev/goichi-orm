@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -191,17 +192,21 @@ type importFunc func(path string) (*types.Package, error)
 
 func (f importFunc) Import(path string) (*types.Package, error) { return f(path) }
 
-// step names the type of the orm that a step of a query returns, or is empty.
+// step names the type of the orm that a call returns and is worth nothing when
+// it is not kept, or is empty.
 func step(t types.Type) string {
 	if t == nil {
 		return ""
+	}
+	want := []string{"Table", "Order"}
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t, want = p.Elem(), []string{"DB"}
 	}
 	named, ok := types.Unalias(t).(*types.Named)
 	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != ormPath {
 		return ""
 	}
-	switch name := named.Obj().Name(); name {
-	case "Table", "Order":
+	if name := named.Obj().Name(); slices.Contains(want, name) {
 		return name
 	}
 	return ""

@@ -68,6 +68,8 @@ func TestIntoRefused(t *testing.T) {
 	db.inTx = false
 	q := db.From[listRow]().Eq("name", "a")
 	g := q.GroupBy("name")
+	eqScore := Filter{}
+	eqScore.Eq("score", 1)
 	into := func(q Table[listRow], columns constSQL, args ...any) error {
 		_, err := q.Into[map[string]any](ctx, columns, args...)
 		return err
@@ -126,6 +128,10 @@ func TestIntoRefused(t *testing.T) {
 		"All of a group":                {second(g.All(ctx)), "are for Into"},
 		"Count of a group":              {second(g.Count(ctx)), "are for Into"},
 		"Delete of a group":             {second(g.Delete(ctx)), "are for Into"},
+		"Having a column":               {into(g.Having("score > 5"), "COUNT(*)"), "many values in a group"},
+		"Having one next to a total":    {into(g.Having("COUNT(*) > 1 AND score > 5"), "SUM(score) AS score"), "many values in a group"},
+		"Having Filter.Eq":              {into(g.Having("?", eqScore), "COUNT(*)"), "many values in a group"},
+		"a rank by a column":            {into(g, "RANK() OVER (ORDER BY score), COUNT(*)"), "many values"},
 		"All with Having":               {second(q.Having("1 = 1").All(ctx)), "are for Into"},
 		"a total with ForUpdate":        {into(q.ForUpdate(), "COUNT(*)"), "no row that ForUpdate"},
 		"a group with ForUpdate":        {into(g.ForUpdate(), "COUNT(*)"), "no row that ForUpdate"},
@@ -174,8 +180,9 @@ func TestIntoColumns(t *testing.T) {
 		{MySQL, "Name, `CODE`, r.score, 'a, b' AS x, \"it's, \\\" name\"", false, "name CODE score", "Name CODE score x -"},
 		{SQLite, "[name], max(id, score), max(score) AS m", true, "name id score", "name - m"},
 		{Postgres, "MAX(id, score)", true, "", "-"},
-		{Postgres, "SUM(score) OVER (PARTITION BY name) AS s, phone", false, "score phone", "s phone"},
-		{Postgres, "SUM(SUM(score)) OVER (ORDER BY name)", true, "", "-"},
+		{Postgres, "SUM(score) OVER (PARTITION BY name) AS s, phone", false, "score name phone", "s phone"},
+		{Postgres, "SUM(SUM(score)) OVER (ORDER BY name)", true, "name", "-"},
+		{SQLite, "LAG(score) OVER (ORDER BY ok) AS s", false, "score ok", "s"},
 		{Postgres, "SUM(score) FILTER (WHERE ok) AS s", true, "", "s"},
 		{Postgres, "SUM(score) FILTER (WHERE ok) OVER () AS s", false, "score", "s"},
 		{Postgres, "(SELECT COUNT(*) FROM b WHERE b.id = list_rows.id) AS n, name", false, "name", "n name"},
