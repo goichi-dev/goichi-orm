@@ -120,7 +120,7 @@ func randomDoc(depth int, short bool) randDoc {
 		U: []uint64{0, math.MaxUint64}[rand.IntN(2)], B: rand.IntN(2) == 0, P: maybeText(), Tiny: rand.Float32()}
 	d.F = []float64{0, 1, -1.5, 1e300, 5e-324, 0.1, 1e21, rand.NormFloat64(), math.MaxFloat64}[rand.IntN(9)]
 	if short {
-		d.F = math.Round(d.F*1000) / 1000
+		d.F = math.Round(d.F*1000)/1000 + 0 // MySQL keeps no -0
 		if math.Abs(d.F) > 1e9 {
 			d.F = 1e9
 		}
