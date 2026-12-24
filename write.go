@@ -336,7 +336,7 @@ func (e Expression) Value() (driver.Value, error) {
 // now unless set lists it, and UpdatedBy as in Update. A version goes up by one
 // and cannot be set; add "version = ?" to where to check it.
 func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where constSQL, args ...any) (int64, error) {
-	m, err := modelOf(reflect.TypeFor[T]())
+	m, err := modelIn[T](db)
 	if err != nil {
 		return 0, err
 	}
@@ -468,7 +468,7 @@ func Delete[T any](ctx context.Context, db *DB, v *T) (int64, error) {
 // number removed. where is a constant (see Unsafe), uses ? placeholders and
 // cannot be empty.
 func DeleteWhere[T any](ctx context.Context, db *DB, where constSQL, args ...any) (int64, error) {
-	m, err := modelOf(reflect.TypeFor[T]())
+	m, err := modelIn[T](db)
 	if err != nil {
 		return 0, err
 	}

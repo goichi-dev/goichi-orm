@@ -138,7 +138,7 @@ func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []a
 	if err := softDelete[T](); err != nil {
 		return "", nil, err
 	}
-	m, err := modelOf(reflect.TypeFor[T]())
+	m, err := modelIn[T](t.from())
 	if err != nil {
 		return "", nil, err
 	}
@@ -188,7 +188,7 @@ func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []a
 		}
 		list += r.text
 	}
-	query, where, _, err := tableQuery[T](t.db, list, []Filter{t.where})
+	query, where, _, err := tableQuery[T](t.from(), list, []Filter{t.where})
 	if err != nil {
 		return "", nil, err
 	}

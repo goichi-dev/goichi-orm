@@ -1,0 +1,72 @@
+package orm
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestTablePicked(t *testing.T) {
+	ctx := context.Background()
+	c := &captured{}
+	for _, d := range []Dialect{Postgres, MySQL, SQLite} {
+		db := New(c, d)
+		db.inTx = true
+		q := db.From[listRow]().Table("log.b", "a", "log.b").Eq("name", "x")
+		name := quoteIdent(d, "log.b")
+		own := quoteIdent(d, listRow{}.TableName())
+		for what, run := range map[string]func(q Table[listRow]) error{
+			"All":   func(q Table[listRow]) error { _, err := q.All(ctx); return err },
+			"Limit": func(q Table[listRow]) error { _, err := q.Limit(1).All(ctx); return err },
+			"Each": func(q Table[listRow]) error {
+				for _, err := range q.Each(ctx) {
+					return err
+				}
+				return nil
+			},
+			"First":  func(q Table[listRow]) error { _, err := q.First(ctx); return err },
+			"One":    func(q Table[listRow]) error { _, err := q.One(ctx); return err },
+			"Page":   func(q Table[listRow]) error { _, _, err := q.Page(ctx, 1, 5); return err },
+			"Count":  func(q Table[listRow]) error { _, err := q.Count(ctx); return err },
+			"Exists": func(q Table[listRow]) error { _, err := q.Exists(ctx); return err },
+			"Into":   func(q Table[listRow]) error { _, err := q.Limit(2).Into[string](ctx, "UPPER(name) AS id"); return err },
+			"Group":  func(q Table[listRow]) error { _, err := q.GroupBy("name").Into[string](ctx, ""); return err },
+			"Update": func(q Table[listRow]) error { _, err := q.Update(ctx, map[string]any{"name": "y"}); return err },
+			"Delete": func(q Table[listRow]) error { _, err := q.Delete(ctx); return err },
+			"On":     func(q Table[listRow]) error { _, err := q.On(db).Delete(ctx); return err },
+		} {
+			*c = captured{}
+			_ = run(q)
+			if !strings.Contains(c.query, name) || strings.Contains(c.query, own) {
+				t.Errorf("%s on %s: %s", what, d, c.query)
+			}
+			*c = captured{}
+			_ = run(db.From[listRow]().Eq("name", "x"))
+			if !strings.Contains(c.query, own) {
+				t.Errorf("%s on %s without Table: %s", what, d, c.query)
+			}
+			for _, bad := range []string{"", "c", "A", "a ", "log", `a"; DROP TABLE x --`, listRow{}.TableName()} {
+				*c = captured{}
+				if err := run(db.From[listRow]().Table(bad, "a", "log.b").Eq("name", "x")); !errors.Is(err, ErrTable) || c.query != "" {
+					t.Errorf("%s on table %q: %v, ran %q", what, bad, err, c.query)
+				}
+			}
+		}
+		if d != SQLite {
+			*c = captured{}
+			_, _ = q.ForUpdate().One(ctx)
+			if !strings.Contains(c.query, name) || !strings.HasSuffix(c.query, "FOR UPDATE") {
+				t.Errorf("ForUpdate: %s", c.query)
+			}
+		}
+		if err := db.From[listRow]().Table("a"); !errors.Is(err.err, ErrTable) {
+			t.Errorf("no list: %v", err.err)
+		}
+	}
+	m, _ := modelOf(reflect.TypeFor[listRow]())
+	if m.table != (listRow{}).TableName() || m.withTable("a") != m.withTable("a") || m.withTable(m.table) != m {
+		t.Error("the model of another table")
+	}
+}

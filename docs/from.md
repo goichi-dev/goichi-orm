@@ -88,6 +88,61 @@ writes them: `db.Find[Patient](ctx, 7)` is `orm.Find[Patient](ctx, db, 7)`. The 
 alone are an [`orm.Filter`](search.md#search-and-sort-from-a-request), which also goes into SQL of
 your own, and into a query with `q.Filter(f)`.
 
+## One struct, several tables
+
+Tables with the same columns, such as the orders for the laboratory and for X-ray, need one
+struct. `Table` picks one by a name in a variable, from a list of constants:
+
+```go
+func cancel(ctx context.Context, tx *orm.DB, table string, id int64) error {
+	q := tx.From[OrderLine]().Table(table, "lab_orders", "xray_orders").Eq("id", id)
+	line, err := q.ForUpdate().One(ctx)
+	if err != nil {
+		return err
+	}
+	if !line.Active {
+		return errCancelled
+	}
+	_, err = q.Update(ctx, map[string]any{"active": false})
+	return err
+}
+```
+
+- A name that is not in the list, or an empty one, is `ErrTable`, and nothing runs. When the
+  client picks, turn its word into the name with a `switch` or a `map`, so that it does not
+  need to know the names of tables.
+- The struct holds the columns that all of the tables have. `Check` looks at the table of
+  `TableName` only.
+- `Insert`, `Upsert` and the `Update` and `Delete` of one struct write to `TableName`.
+
+Tables whose columns have other names, such as lookups with `unit_code` and `route_code`, get a
+struct each, and one generic function reads them all:
+
+```go
+type Unit struct {
+	Code string `db:"unit_code" orm:"pk"`
+	Name string `db:"unit_name"`
+}
+
+func (Unit) TableName() string        { return "units" }
+func (u Unit) Pair() (string, string) { return u.Code, u.Name }
+
+func names[T interface{ Pair() (string, string) }](ctx context.Context, db *orm.DB, codes []string) (map[string]string, error) {
+	rows, err := orm.FindAll[T](ctx, db, codes)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(rows))
+	for _, r := range rows {
+		code, name := r.Pair()
+		out[code] = name
+	}
+	return out, nil
+}
+
+units, err := names[Unit](ctx, db, codes)
+```
+
 ## Totals and other columns
 
 `Into` reads what you write between `SELECT` and `FROM` into another struct, or into one

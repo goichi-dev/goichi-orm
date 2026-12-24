@@ -146,7 +146,7 @@ func Exists[T any](ctx context.Context, db *DB, where ...Filter) (bool, error) {
 // tableQuery is the SELECT of what, or of T's columns, with the conditions of
 // where. Filters with nothing in them are left out.
 func tableQuery[T any](db *DB, what string, where []Filter) (string, []any, *model, error) {
-	m, err := modelOf(reflect.TypeFor[T]())
+	m, err := modelIn[T](db)
 	if err != nil {
 		return "", nil, nil, err
 	}
