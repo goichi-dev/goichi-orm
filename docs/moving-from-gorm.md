@@ -19,6 +19,9 @@ GORM's struct tags are [read as they are](models.md#tags), so a model only needs
 | `gorm.Expr("stock - ?", n)` | `orm.Expr("stock - ?", n)` |
 | `db.Where(...).Delete(&Patient{})` | `db.From[Patient]().Where(...).Delete(ctx)` |
 | `db.Clauses(clause.OnConflict{...}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoUpdate("name"))` |
+| `db.Model(&Visit{}).Select("hosp, COUNT(*) AS n").Group("hosp").Having("COUNT(*) > ?", 9).Scan(&rows)` | `rows, err := db.From[Visit]().GroupBy("hosp").Having("COUNT(*) > ?", 9).Into[Row](ctx, "COUNT(*) AS n")` |
+| `db.Model(&Visit{}).Distinct().Pluck("hn", &hns)` | `hns, err := db.From[Visit]().Into[string](ctx, "DISTINCT hn")` |
+| `tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s)` | `s, err := tx.From[Stock]().Eq("code", c).ForUpdate().One(ctx)` |
 | `db.Raw(sql, args...).Scan(&rows)` | `rows, err := db.Select[Row](ctx, sql, args...)` |
 | `db.Exec(sql, args...)` | `db.Exec(ctx, sql, args...)` |
 | `db.Preload("Orders")` | [`orm.Related`](queries.md#rows-that-belong-to-a-list) |

@@ -43,6 +43,7 @@ Three mistakes that databases let pass are errors before anything is sent:
 
 - `SELECT ... FOR UPDATE` (or `FOR SHARE`) outside a transaction: its locks end
   with it, so they protect nothing. Often it is `db` where `tx` was meant.
+  [`ForUpdate`](from.md#locking-rows) needs no SQL.
 - `CREATE TABLE`, `TRUNCATE` and the other statements that commit the transaction
   they are in on MySQL and MariaDB, inside `Tx`: what came before them could not be
   rolled back any more. On Postgres they are part of the transaction.

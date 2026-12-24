@@ -82,12 +82,82 @@ _, err = q.Delete(ctx)
   without an `OrderBy` before it.
 - In a transaction start from `tx`: `tx.From[Patient]()`, or `q.On(tx)` for a query there
   is already. A `q` started from `db` runs outside the transaction and is not rolled back.
-- To read a few columns only, make a struct with those and the same `TableName`.
 
 Each of these is also a function that takes the DB, which is how the other pages
 writes them: `db.Find[Patient](ctx, 7)` is `orm.Find[Patient](ctx, db, 7)`. The conditions
 alone are an [`orm.Filter`](search.md#search-and-sort-from-a-request), which also goes into SQL of
 your own, and into a query with `q.Filter(f)`.
 
-A `JOIN`, a `GROUP BY` or a report is written in SQL and read into a struct with
+## Totals and other columns
+
+`Into` reads what you write between `SELECT` and `FROM` into another struct, or into one
+value a row. `IntoOne` does so for one row, such as a total:
+
+```go
+type Contact struct{ Name, Phone string }
+contacts, err := q.Into[Contact](ctx, "name, COALESCE(phone, ?) AS phone", "-")
+hosps, err := q.Into[string](ctx, "DISTINCT hosp")
+
+type Sums struct{ Visits, Price int64 }
+sums, err := db.From[Visit]().Eq("hosp", hosp).
+	IntoOne[Sums](ctx, "COUNT(*) AS visits, COALESCE(SUM(price), 0) AS price")
+
+type HospTotal struct {
+	Hosp   string
+	Visits int64
+}
+totals, err := db.From[Visit]().Gte("day", from).
+	GroupBy("hosp").Having("COUNT(*) >= ?", 10).
+	OrderBy("visits DESC").Limit(20).
+	Into[HospTotal](ctx, "COUNT(*) AS visits") // hosp is read as well
+```
+
+- The columns are a constant, as a condition is, with values in place of `?`. Every one needs a
+  field of that name, or of the name after `AS`.
+- `GroupBy` puts its columns in the `SELECT` itself, so write only the totals. For columns
+  that the client picks: `q.Group(by).Sort(by.Sort(sort, "visits"))`, with `by` from
+  [`orm.GroupBy`](reports.md#columns-the-client-picks).
+- A column next to a total that is not in `GroupBy`, as in `"name, COUNT(*)"`, is an error.
+  MariaDB and SQLite would give the name of any one row. This sees the totals SQL has; around
+  a function of your own it leaves the check to the database.
+- `OrderBy` takes a column, or a name given with `AS`. In groups and with `DISTINCT` it takes only
+  what is read. `Limit` adds the rest of the group, or of the columns of `DISTINCT`, to the
+  order, so no page repeats a row.
+- `SUM`, `MAX` and the like of no rows are NULL, which is an error in an `int64`: write
+  `COALESCE`, or read them into a pointer.
+
+A `JOIN`, a `UNION` or a longer report is written in SQL and read with
 [`Select`](queries.md#reading-rows); there is no builder for those.
+
+## Locking rows
+
+```go
+err := db.TxRetry(ctx, 3, func(tx *orm.DB) error {
+	s, err := tx.From[Stock]().Eq("code", code).ForUpdate().One(ctx) // others wait here
+	if err != nil {
+		return err
+	}
+	if s.Left < n {
+		return errSoldOut
+	}
+	s.Left -= n
+	_, err = tx.Update(ctx, &s, "left")
+	return err
+})
+```
+
+| | |
+|---|---|
+| `ForUpdate()` | no one else can change or lock the rows until the transaction ends |
+| `ForShare()` | others can read them with `ForShare` too, but not change them |
+| `.NoWait()` | a locked row is `ErrRetry` at once |
+| `.SkipLocked()` | locked rows are left out, for workers that share a queue |
+
+- They go before `All`, `Each`, `First`, `One` or `Into`. Outside a transaction they are an
+  error, as the lock would end at once, and so they are with a total, a group or `DISTINCT`.
+- On Postgres, a row that was changed while `First` or `Limit` waited for it is looked at again,
+  and left out when it no longer meets the conditions: fewer rows come back, or
+  `sql.ErrNoRows`, although others would do. A queue takes `SkipLocked`, which does not wait.
+- With `SkipLocked`, `sql.ErrNoRows` can mean that the row is there and locked.
+- SQLite and D1 lock no single rows, and it is an error there.
+- `SKIP LOCKED` needs MySQL 8.0 or MariaDB 10.6.

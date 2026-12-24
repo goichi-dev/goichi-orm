@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -331,6 +332,8 @@ type term struct {
 	column string
 	desc   bool
 	thai   bool
+	// at sorts by the column read at this place, counted from 1, and not by name.
+	at int
 }
 
 // Sort turns a sort order from a request into the value of the placeholder
@@ -444,6 +447,11 @@ func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
 		dir := ""
 		if t.desc {
 			dir = " DESC"
+		}
+		if t.at > 0 {
+			b.WriteString(strconv.Itoa(t.at))
+			b.WriteString(dir)
+			continue
 		}
 		if t.thai && d.kind == kindSQLite {
 			return errSQLiteThai
