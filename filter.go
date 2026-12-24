@@ -166,7 +166,7 @@ func (c cond) written(d Dialect) (cond, error) {
 		return c, errors.New("orm: a search for no text finds every row; leave the condition out")
 	}
 	if c.text == likeOp && d.kind == kindSQLite && strings.Contains(c.args[0].(string), "\x00") {
-		return c, errors.New("orm: a zero byte ends a LIKE pattern on SQLite, so this search would find other rows")
+		return c, valueErr(errors.New("orm: a zero byte ends a LIKE pattern on SQLite, so this search would find other rows"))
 	}
 	list := strings.HasSuffix(string(c.text), "(?)")
 	for _, v := range c.args {

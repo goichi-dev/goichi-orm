@@ -48,6 +48,16 @@ func TestErrorKinds(t *testing.T) {
 		{&MySQLError{Number: 1020, Message: "Record has changed since last read in table 't'"}, ErrRetry, ""},
 		{&MySQLError{Number: 3572, Message: "Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set."}, ErrRetry, ""},
 		{&MySQLError{Number: 1064, Message: "syntax"}, nil, ""},
+		{&PgError{"22021", "encoding", ""}, ErrValue, ""},
+		{&PgError{"23502", "null", "t_a_not_null"}, ErrValue, ""},
+		{&PgError{"23514", "check", "t_n_check"}, ErrValue, "t_n_check"},
+		{&PgError{"22012", "division by zero", ""}, nil, ""},
+		{&MySQLError{Number: 1406, Message: "Data too long for column 'a' at row 1"}, ErrValue, ""},
+		{&MySQLError{Number: 3819, Message: "Check constraint 't_chk_1' is violated."}, ErrValue, "t_chk_1"},
+		{&MySQLError{Number: 4025, Message: "CONSTRAINT `t.n` failed for `d`.`t`"}, ErrValue, "n"},
+		{&MySQLError{Number: 1364, Message: "Field 'a' doesn't have a default value"}, nil, ""},
+		{errors.New("failed to encode args[0]: unable to encode 70000 into binary format for int2 (OID 21): 70000 is greater than maximum value for int2"), ErrValue, ""},
+		{errors.New("failed to encode args[0]: unable to encode true into binary format for int2 (OID 21): cannot find encode plan"), nil, ""},
 		{Error{}, nil, ""},
 		{errors.New("plain"), nil, ""},
 	} {
@@ -56,7 +66,7 @@ func TestErrorKinds(t *testing.T) {
 			if got.Error() != wrapped.Error() || !errors.Is(got, tt.err) {
 				t.Errorf("%v became %v", wrapped, got)
 			}
-			for _, kind := range []error{ErrDuplicate, ErrForeignKey, ErrRetry} {
+			for _, kind := range []error{ErrDuplicate, ErrForeignKey, ErrRetry, ErrValue} {
 				if errors.Is(got, kind) != (kind == tt.kind) {
 					t.Errorf("%v is %v: %v", wrapped, kind, errors.Is(got, kind))
 				}

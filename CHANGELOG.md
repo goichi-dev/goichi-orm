@@ -17,6 +17,9 @@ version is bumped for breaking changes.
 
 ### Added
 
+- `orm.ErrValue`: a value the database does not take, such as text that is too long or not UTF-8,
+  a number out of range or a row that breaks a `CHECK`, for a 400 or 422 on every database.
+  `Constraint` gives the name of the `CHECK`.
 - `db.From[T]()` builds a query in steps, as people know it from GORM:
   `db.From[Patient]().Where("hosp = ?", h).OrderBy("id DESC").Limit(20).All(ctx)`, with
   `First`, `One`, `Page`, `Count`, `Exists`, `Each`, `Update` and `Delete`. `db.Find[T]`,

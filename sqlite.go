@@ -17,6 +17,7 @@ const (
 	sqliteTimeLayout = "2006-01-02 15:04:05.000000"
 	sqliteParams     = 32766
 	uniqueFailed     = "UNIQUE constraint failed: "
+	checkFailed      = "CHECK constraint failed: "
 )
 
 var (
@@ -32,6 +33,7 @@ var (
 	sqliteErrors = map[int64]error{
 		1555: ErrDuplicate, 2067: ErrDuplicate, 2579: ErrDuplicate, 787: ErrForeignKey,
 		5: ErrRetry, 6: ErrRetry, 261: ErrRetry, 262: ErrRetry, 517: ErrRetry, 773: ErrRetry,
+		18: ErrValue, 20: ErrValue, 275: ErrValue, 1299: ErrValue, 3091: ErrValue,
 	}
 )
 
@@ -90,7 +92,7 @@ func sqliteValues(values []any) ([]any, error) {
 			v = text
 		default:
 			if f := reflect.Indirect(reflect.ValueOf(v)); f.IsValid() && f.CanFloat() && math.IsNaN(f.Float()) {
-				return nil, fmt.Errorf("orm: value %d is NaN, which SQLite stores as NULL", i+1)
+				return nil, valueErr(fmt.Errorf("orm: value %d is NaN, which SQLite stores as NULL", i+1))
 			}
 			if _, ok := values[i].(driver.Valuer); !ok {
 				continue
@@ -107,7 +109,7 @@ func sqliteValues(values []any) ([]any, error) {
 func sqliteTime(t time.Time) (string, error) {
 	t = t.UTC()
 	if y := t.Year(); y < 0 || y > 9999 {
-		return "", fmt.Errorf("the year %d would not sort as text", y)
+		return "", valueErr(fmt.Errorf("the year %d would not sort as text", y))
 	}
 	return t.Format(sqliteTimeLayout), nil
 }
@@ -237,19 +239,24 @@ func (db *DB) sqliteEnded(err error) {
 // sqliteConstraint is the columns, or the index, in "UNIQUE constraint failed:
 // users.email".
 func sqliteConstraint(msg string) string {
-	i := strings.Index(msg, uniqueFailed)
-	if i < 0 {
-		return ""
-	}
-	name := msg[i+len(uniqueFailed):]
-	if j := strings.LastIndex(name, " ("); j >= 0 {
-		name = name[:j]
-	}
-	name = strings.TrimSuffix(name, ": SQLITE_CONSTRAINT")
+	name := sqliteFailed(msg, uniqueFailed)
 	if index, ok := strings.CutPrefix(name, "index '"); ok {
 		return strings.TrimSuffix(index, "'")
 	}
 	return name
+}
+
+// sqliteFailed is what stands after failed in an error, without the code.
+func sqliteFailed(msg, failed string) string {
+	i := strings.Index(msg, failed)
+	if i < 0 {
+		return ""
+	}
+	name := msg[i+len(failed):]
+	if j := strings.LastIndex(name, " ("); j >= 0 {
+		name = name[:j]
+	}
+	return strings.TrimSuffix(name, ": SQLITE_CONSTRAINT")
 }
 
 // sqliteParam refuses the placeholders only SQLite knows, which would be NULL

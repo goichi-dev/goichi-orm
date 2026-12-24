@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -21,7 +22,11 @@ const (
 	d1ListHint = "for a list write IN (SELECT value FROM json_each(?)) and give it as orm.NewJSON(list)"
 )
 
-var errD1Tx = errors.New("orm: D1 has no transactions; write with Batch, and InsertAll and UpsertAll write all of their rows or none by themselves")
+var (
+	d1Refused = []string{checkFailed, "NOT NULL constraint failed: ", "cannot store ", "datatype mismatch", "string or blob too big"}
+
+	errD1Tx = errors.New("orm: D1 has no transactions; write with Batch, and InsertAll and UpsertAll write all of their rows or none by themselves")
+)
 
 func errD1Migrate(what string) error {
 	return fmt.Errorf("orm: %s needs transactions, which D1 does not have; save what Draft writes as a file for wrangler d1 migrations", what)
@@ -52,15 +57,15 @@ func d1Value(v any) (driver.Value, error) {
 	switch x := held.(type) {
 	case int64:
 		if !safeInt(x) {
-			return nil, errors.New("is an integer above 2^53, which D1 rounds; keep it as text")
+			return nil, valueErr(errors.New("is an integer above 2^53, which D1 rounds; keep it as text"))
 		}
 	case float64:
 		if math.IsInf(x, 0) || math.IsNaN(x) {
-			return nil, errors.New("is not a finite number, which D1 gives back as NULL")
+			return nil, valueErr(errors.New("is not a finite number, which D1 gives back as NULL"))
 		}
 	case string:
 		if !utf8.ValidString(x) {
-			return nil, errors.New("is not valid UTF-8, which D1 changes; send it as []byte")
+			return nil, valueErr(errors.New("is not valid UTF-8, which D1 changes; send it as []byte"))
 		}
 	case []byte:
 		if x == nil {
@@ -132,6 +137,8 @@ func d1Error(err error) error {
 		return &dbError{err: err, kind: ErrDuplicate, d1: true}
 	case strings.HasPrefix(msg, "FOREIGN KEY constraint failed"):
 		return &dbError{err: err, kind: ErrForeignKey, d1: true}
+	case slices.ContainsFunc(d1Refused, func(s string) bool { return strings.HasPrefix(msg, s) }):
+		return &dbError{err: err, kind: ErrValue, d1: true}
 	}
 	return err
 }

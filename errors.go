@@ -28,13 +28,22 @@ var (
 	// deadlock, a lock wait that took too long or a serialization failure. It can
 	// succeed when run again from its start; TxRetry does that.
 	ErrRetry = errors.New("orm: transaction must be run again")
+	// ErrValue is a value the database does not take: text that is too long, not
+	// UTF-8 or no date or UUID where one is wanted, a number out of range, a NULL
+	// where there can be none, or a row that breaks a CHECK, which Constraint
+	// names. When the value came with a request it is a 400 or 422 in an API.
+	ErrValue = errors.New("orm: value refused")
 
 	stateErrors = map[string]error{
 		"23505": ErrDuplicate, "23503": ErrForeignKey, "23001": ErrForeignKey, "40001": ErrRetry, "40P01": ErrRetry, "55P03": ErrRetry,
+		"22001": ErrValue, "22003": ErrValue, "22007": ErrValue, "22008": ErrValue, "22021": ErrValue, "22P02": ErrValue, "22P05": ErrValue,
+		"23502": ErrValue, "23514": ErrValue,
 	}
 	numberErrors = map[uint64]error{
 		1062: ErrDuplicate, 1586: ErrDuplicate, 1216: ErrForeignKey, 1217: ErrForeignKey, 1451: ErrForeignKey, 1452: ErrForeignKey,
 		1020: ErrRetry, 1205: ErrRetry, 1213: ErrRetry, 3572: ErrRetry,
+		1048: ErrValue, 1264: ErrValue, 1265: ErrValue, 1292: ErrValue, 1300: ErrValue, 1366: ErrValue, 1406: ErrValue, 1525: ErrValue,
+		3140: ErrValue, 3819: ErrValue, 4025: ErrValue,
 	}
 )
 
@@ -140,8 +149,21 @@ func errorKind(err error) error {
 			return numberErrors[n.Uint()]
 		}
 	}
+	if pgxRange(err.Error()) {
+		return ErrValue
+	}
 	return nil
 }
+
+// pgxRange reports a number that pgx itself did not send, as the column is a
+// smaller integer. Its error has no type, only the text.
+func pgxRange(msg string) bool {
+	_, after, ok := strings.Cut(msg, "failed to encode args[")
+	return ok && (strings.Contains(after, " is greater than maximum value for ") || strings.Contains(after, " is less than minimum value for "))
+}
+
+// valueErr is an ErrValue for what the database would take but change.
+func valueErr(err error) error { return &dbError{err: err, kind: ErrValue} }
 
 // driverError finds the struct a driver's error is, in what err wraps.
 func driverError(err error) (reflect.Value, bool) {
@@ -172,10 +194,13 @@ func ownField(v reflect.Value, name string) (reflect.Value, bool) {
 }
 
 // Constraint returns the name of the index or constraint that refused a row
-// (ErrDuplicate, ErrForeignKey), or "" when the database did not say. On MySQL
-// and MariaDB the primary key is "PRIMARY", and SQLite names the columns, as in
-// "users.email".
+// (ErrDuplicate, ErrForeignKey, or ErrValue for a CHECK), or "" when the database
+// did not say. On MySQL and MariaDB the primary key is "PRIMARY". SQLite names the
+// columns, as in "users.email", and gives the condition of a CHECK without a name.
 func Constraint(err error) string {
+	if errors.Is(err, ErrValue) {
+		return checkName(err)
+	}
 	if !errors.Is(err, ErrDuplicate) && !errors.Is(err, ErrForeignKey) {
 		return ""
 	}
@@ -204,6 +229,44 @@ func Constraint(err error) string {
 	if _, after, ok := strings.Cut(msg, " CONSTRAINT `"); ok {
 		name, _, _ := strings.Cut(after, "`")
 		return name
+	}
+	return ""
+}
+
+// checkName is the name of the CHECK that err is about, or "" for another error.
+func checkName(err error) string {
+	known, _ := errors.AsType[*dbError](err)
+	if _, ok := sqliteCode(err); ok || known != nil && known.d1 {
+		return sqliteFailed(err.Error(), checkFailed)
+	}
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) && state.SQLState() != "23514" {
+		return ""
+	}
+	v, ok := driverError(err)
+	if !ok {
+		return ""
+	}
+	for _, field := range []string{"ConstraintName", "Constraint"} {
+		if f, ok := ownField(v, field); ok && f.Kind() == reflect.String {
+			return f.String()
+		}
+	}
+	text, ok := ownField(v, "Message")
+	if !ok || text.Kind() != reflect.String {
+		return ""
+	}
+	switch mysqlNumber(err) {
+	case 3819:
+		if _, after, ok := strings.Cut(text.String(), "Check constraint '"); ok {
+			name, _, _ := strings.Cut(after, "'")
+			return name
+		}
+	case 4025:
+		if _, after, ok := strings.Cut(text.String(), "CONSTRAINT `"); ok {
+			name, _, _ := strings.Cut(after, "`")
+			return name[strings.LastIndexByte(name, '.')+1:]
+		}
 	}
 	return ""
 }

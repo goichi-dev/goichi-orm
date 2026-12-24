@@ -84,8 +84,16 @@ case errors.Is(err, orm.ErrDuplicate) && orm.Constraint(err) == "patients_cid_id
 	// 409: this citizen ID is registered already
 case errors.Is(err, orm.ErrForeignKey):
 	// it points at a row that does not exist, or others point at it
+case errors.Is(err, orm.ErrValue):
+	// 400 or 422: the database does not take a value
 }
 ```
+
+`ErrValue` is text that is too long, not UTF-8, or not a date or UUID where one is wanted, a
+number out of range, a NULL where there can be none, or a row that breaks a `CHECK`, whose
+name `Constraint` gives. Conditions count too: on Postgres a search for text with a zero byte
+is one. It does not say whose fault it is, as a wrong cast in your own SQL gives the same error, so
+log it. Do not send its text to the client: it can hold the names of columns, and values.
 
 `ErrRetry` is a transaction the database ended because of a deadlock or a
 serialization failure. It succeeds when run again from its start, which
