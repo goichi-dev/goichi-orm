@@ -17,6 +17,11 @@ version is bumped for breaking changes.
 
 ### Added
 
+- `ContainsFold` and `StartsWithFold` search without telling `Fever` from `fever`, which
+  `Contains` does on Postgres and in the tables `Draft` makes on MySQL and MariaDB.
+- `index=name:trgm` declares a trigram index for a search inside a text. It is made where
+  Postgres has the extension `pg_trgm` and left out without an error elsewhere. GORM's
+  `type:gin,expression:name gin_trgm_ops` is read as the same.
 - `db.From[T]().Table(name, "lab_orders", "xray_orders")` runs a query on another table with the
   columns of `T`. The name may come from a variable; one that is not in the list is `ErrTable`.
 - `orm.ErrValue`: a value the database does not take, such as text that is too long or not UTF-8,

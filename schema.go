@@ -41,6 +41,7 @@ type dbIndexPart struct {
 type dbIndexColumn struct {
 	Index  string         `db:"index_name"`
 	Method string         `db:"method"`
+	Class  string         `db:"class"`
 	Whole  bool           `db:"whole"`
 	Col    sql.NullString `db:"col"`
 	Desc   bool           `db:"descending"`
@@ -245,16 +246,17 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 	)
 	switch db.dialect.kind {
 	case kindSQLite:
-		rows, err = Select[dbIndexColumn](ctx, db, "SELECT l.name AS index_name, 'btree' AS method, NOT l.partial AS whole, x.name AS col, x.`desc` AS descending FROM pragma_index_list(?, ?) l JOIN pragma_index_xinfo(l.name, ?) x WHERE x.`key` ORDER BY l.name, x.seqno", table, schema, schema)
+		rows, err = Select[dbIndexColumn](ctx, db, "SELECT l.name AS index_name, 'btree' AS method, '' AS class, NOT l.partial AS whole, x.name AS col, x.`desc` AS descending FROM pragma_index_list(?, ?) l JOIN pragma_index_xinfo(l.name, ?) x WHERE x.`key` ORDER BY l.name, x.seqno", table, schema, schema)
 	case kindPostgres:
-		rows, err = Select[dbIndexColumn](ctx, db, `SELECT c.relname AS index_name, am.amname AS method, i.indpred IS NULL AS whole, a.attname AS col,
+		rows, err = Select[dbIndexColumn](ctx, db, `SELECT c.relname AS index_name, am.amname AS method, o.opcname AS class, i.indpred IS NULL AS whole, a.attname AS col,
 			(i.indoption[k.n - 1] & 1) = 1 AS descending
 			FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam
 			CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, n)
+			JOIN pg_opclass o ON o.oid = i.indclass[k.n - 1]
 			LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
 			WHERE i.indrelid = to_regclass(?) AND i.indisvalid AND k.n <= i.indnkeyatts ORDER BY c.relname, k.n`, m.quoted.ansi)
 	default:
-		rows, err = Select[dbIndexColumn](ctx, db, `SELECT INDEX_NAME AS index_name, LOWER(INDEX_TYPE) AS method, TRUE AS whole, COLUMN_NAME AS col,
+		rows, err = Select[dbIndexColumn](ctx, db, `SELECT INDEX_NAME AS index_name, LOWER(INDEX_TYPE) AS method, '' AS class, TRUE AS whole, COLUMN_NAME AS col,
 			COALESCE(COLLATION = 'D', FALSE) AS descending
 			FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
 			ORDER BY INDEX_NAME, SEQ_IN_INDEX`, schema, table)
@@ -262,18 +264,29 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 	if err != nil {
 		return nil, err
 	}
+	class, err := m.trigramClass(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	var have []dbPlainIndex
 	for _, r := range rows {
+		if r.Method == "gin" && r.Class == trigramClass {
+			r.Method = trigram
+		}
 		if n := len(have); n == 0 || have[n-1].name != r.Index {
 			have = append(have, dbPlainIndex{name: r.Index, method: r.Method, usable: r.Whole})
 		}
 		ix := &have[len(have)-1]
+		ix.usable = ix.usable && r.Method == ix.method
 		ix.cols = append(ix.cols, r.Col.String)
 		ix.desc = append(ix.desc, r.Desc)
 		ix.usable = ix.usable && r.Col.Valid
 	}
 	for xi, ix := range m.indexes {
-		method, ok := methodIn(db.dialect, ix.methods)
+		method, ok := methodIn(db.dialect, ix.methods, class)
+		if !ok && !ix.opaque && ix.optional() {
+			continue
+		}
 		if ix.opaque || !ok {
 			if !slices.ContainsFunc(have, func(h dbPlainIndex) bool { return same(h.name, ix.name) }) {
 				why := "its GORM options (where, expression and the like) are not written by this package"

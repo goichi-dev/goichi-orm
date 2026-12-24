@@ -46,6 +46,8 @@ type draft struct {
 	d         Dialect
 	stmts     []string
 	todos     []string
+	notes     []string
+	class     string
 	taken     map[string]bool
 	collation string
 	enums     map[string][]string
@@ -201,6 +203,10 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 				continue
 			}
 		}
+		if dr.class, err = m.trigramClass(ctx, db); err != nil {
+			errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
+			continue
+		}
 		dr.model(m, problems)
 	}
 	if len(errs) > 0 {
@@ -218,6 +224,11 @@ func (dr *draft) String() string {
 	for _, s := range dr.stmts {
 		b.WriteString(s)
 		b.WriteString(";\n")
+	}
+	for _, n := range dr.notes {
+		b.WriteString("\n-- NOTE ")
+		b.WriteString(strings.ReplaceAll(n, "\n", " "))
+		b.WriteByte('\n')
 	}
 	if len(dr.todos) > 0 {
 		if len(dr.stmts) > 0 {
@@ -480,7 +491,13 @@ func (dr *draft) createUnique(m *model, ui int) {
 
 func (dr *draft) createIndex(m *model, xi int) {
 	ix := m.indexes[xi]
-	method, ok := methodIn(dr.d, ix.methods)
+	method, ok := methodIn(dr.d, ix.methods, dr.class)
+	if !ok && ix.optional() {
+		if dr.d.kind == kindPostgres {
+			dr.notes = append(dr.notes, fmt.Sprintf("%s: index %s is left out, as this database has no pg_trgm; searches work without it, only slower. After CREATE EXTENSION pg_trgm draft again", m.table, ix.name))
+		}
+		return
+	}
 	if !ok {
 		hint := fmt.Sprintf("list a type it has after it, as in index=%s:%s:btree, or write it by hand", ix.name, strings.Join(ix.methods, ":"))
 		switch {
@@ -513,6 +530,9 @@ func (dr *draft) createIndex(m *model, xi int) {
 		if p.desc {
 			parts[i] += " DESC"
 		}
+		if method == trigram {
+			parts[i] += " " + dr.class
+		}
 	}
 	s := "CREATE INDEX "
 	switch {
@@ -522,12 +542,18 @@ func (dr *draft) createIndex(m *model, xi int) {
 		s = "CREATE " + strings.ToUpper(method) + " INDEX "
 	}
 	s += indexOn(dr.d, m, ix.name)
-	if dr.d.kind == kindPostgres && method != "" {
+	switch {
+	case method == trigram:
+		s += " USING gin"
+	case dr.d.kind == kindPostgres && method != "":
 		s += " USING " + method
 	}
 	s += " (" + strings.Join(parts, ", ") + ")"
 	if method == "ngram" {
 		s += " WITH PARSER ngram"
+	}
+	if method == trigram {
+		s = whereTrigrams(s)
 	}
 	dr.stmts = append(dr.stmts, s)
 }

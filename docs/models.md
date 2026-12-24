@@ -83,6 +83,7 @@ A field needs no tag when its column is the name in snake_case.
   | `hash` | yes | no: InnoDB makes it a btree without a word (MEMORY and NDB tables have it; write it by hand) |
   | `gin`, `gist`, `spgist`, `brin` | yes | no |
   | `bloom`, `hnsw`, `ivfflat`, `rum` | with the extension | no |
+  | `trgm` | `gin` with `gin_trgm_ops`, where `pg_trgm` is enabled; [left out elsewhere](search.md#search-inside-a-text) | left out |
   | `fulltext`, `spatial` | no: `gin` on `to_tsvector(...)`, `gist` | yes |
   | `ngram` | no | MySQL: a fulltext index `WITH PARSER ngram`; MariaDB has none |
 
@@ -106,7 +107,7 @@ A field needs no tag when its column is the name in snake_case.
   ngram parser: `index=shops_body_idx:ngram:fulltext` gives MySQL ngram and
   MariaDB a plain fulltext index.
 
-  A type the database has none of is never dropped quietly: `Draft` leaves a
+  A type the database has none of is never dropped quietly, but for `trgm`: `Draft` leaves a
   TODO and `Check` looks for the index by name. A type outside the table is
   an error, so a typo cannot pass; GORM's `type:` takes any name, and GORM's
   `class:FULLTEXT` / `class:SPATIAL` are read as `fulltext` / `spatial`.
@@ -117,7 +118,7 @@ A field needs no tag when its column is the name in snake_case.
   indexed at all. `Draft` leaves a TODO for both instead of a statement the
   server refuses (fulltext and spatial indexes are not measured).
 - GORM's `index:name,unique` is a unique key and `sort:desc` is `desc`. An
-  index with GORM's `where`, `expression`, `length` or another `class` is not
+  index with GORM's `where`, `length`, another `class` or an `expression` other than `name gin_trgm_ops` is not
   written for you: `Check` looks for it by name (GORM's `idx_<table>_<column>`
   when it has none), and `Draft` leaves a TODO to write it by hand.
 - An index that a unique key or the primary key already gives, the same

@@ -95,7 +95,7 @@ which has no round trip to save, and what this list says.
 | weekday, Monday 1; ISO week with its year | `STRFTIME('%u', d)`; `STRFTIME('%G%V', d)` |
 
 - `Contains`, `StartsWith` and `LIKE` do not tell `a` from `A`, but only for these 26
-  letters: `é` does not find `É`. `Eq` and `=` do tell them apart.
+  letters: `é` does not find `É`, but with `ContainsFold` it does. `Eq` and `=` do tell them apart.
 - **Do not compare a time with `DATETIME(...)`.** That text has no decimals, so
   `at <= DATETIME(?)` misses the row of that very second. Pass a `time.Time`.
 - A date that is none moves on without an error: `DATE('2026-02-31')` and a month after

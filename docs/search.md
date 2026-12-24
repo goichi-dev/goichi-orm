@@ -5,6 +5,7 @@
 - [Search and sort from a request](#search-and-sort-from-a-request)
   - [Thai order](#thai-order)
   - [Page by page](#page-by-page)
+- [Search inside a text](#search-inside-a-text)
 - [Full-text search](#full-text-search)
 
 ## Search and sort from a request
@@ -109,6 +110,46 @@ next, err := p.Next(rows, 20) // for ?after=, "" after the last page
 - An index on the sort columns and the key, `(hosp, name, id)`, is what makes it
   fast.
 
+## Search inside a text
+
+```go
+q := db.From[ICD10]().ContainsFold("desc_eng", input) // finds Fever, fever and FEVER
+```
+
+| | `Contains`, `StartsWith` | `ContainsFold`, `StartsWithFold` |
+|---|---|---|
+| Postgres | `fever` does not find `Fever` | finds it (`ILIKE`) |
+| MySQL, MariaDB | as the column's collation says; the one `Draft` gives a table does not find it | finds it |
+| SQLite, D1 | finds it for the letters a to z only | finds it, `É` for `é` too |
+
+A search in the middle of a text reads every row. On Postgres a trigram index of the extension
+`pg_trgm` serves it, with `Contains` or `ContainsFold`:
+
+```go
+type ICD10 struct {
+	Code string `orm:"pk"`
+	Eng  string `orm:"desc_eng,index=icd10_desc_idx:trgm"`
+	Thai string `orm:"desc_thai,index=icd10_desc_idx"`
+}
+```
+
+- **The index is optional.** Without `pg_trgm`, and on the other databases, `AutoMigrate` leaves it
+  out, `Check` does not ask for it, and the search finds the same rows, only slower. goichi-orm never runs
+  `CREATE EXTENSION`: whoever runs the database decides that. Afterwards `Check` reports
+  the index as missing and `AutoMigrate` makes it.
+- What `Draft` writes for it does nothing on a database without `pg_trgm`, so one migration file
+  serves both. It leaves the index out, with a `NOTE`, when the database it looks at has no `pg_trgm`.
+- **Thai needs a locale other than `C`.** With `C` Postgres sees no letters in Thai, and the
+  index does not help a search for it. `SELECT CARDINALITY(show_trgm('ไข้'))` is 0 there; `SHOW lc_ctype`
+  names the locale. It is chosen when the database is made, for ICU too
+  (`LC_CTYPE 'en_US.utf8'`).
+- A word of fewer than three letters does not use it, and every write takes longer. It suits large
+  tables that change seldom, such as lists of diseases and drugs.
+- `LOWER(name) LIKE ?` does not use it; `ContainsFold` and `ILIKE` do.
+- GORM's `index:name,type:gin,expression:desc_eng gin_trgm_ops` is read as `trgm`.
+- There is no function for words that are only alike (`similarity`, `<->`): they are an error where
+  the extension is missing.
+
 ## Full-text search
 
 On SQLite it is an FTS5 table; see [SQL on SQLite](sqlite.md#sql-on-sqlite).
@@ -144,7 +185,7 @@ for _, w := range words {
 - **Thai has no spaces between words**, so none of these finds `ไก่ทอด` in
   `ร้านไก่ทอด`. Use `ngram` on MySQL, or `body LIKE ?` with `orm.EscapeLike` anywhere;
   on Postgres `CREATE INDEX ... USING gin (body gin_trgm_ops)` of the `pg_trgm`
-  extension serves that `LIKE`.
+  extension [serves that `LIKE`](#search-inside-a-text).
 - MySQL and MariaDB leave out common words such as `for`, and words shorter than
   three letters, so a condition on one finds nothing. `'simple'` on Postgres
   keeps every word.

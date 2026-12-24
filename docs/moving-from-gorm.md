@@ -10,6 +10,7 @@ GORM's struct tags are [read as they are](models.md#tags), so a model only needs
 | `db.Where("hosp = ?", h).Find(&list)` | `list, err := db.From[Patient]().Where("hosp = ?", h).All(ctx)` |
 | `.Where(...).First(&p)` | `p, err := db.From[Patient]().Where(...).First(ctx)` |
 | `.Order("id DESC").Limit(20).Offset(40)` | `.OrderBy("id DESC").Limit(20).Offset(40)`, or `.Page(ctx, 3, 20)` |
+| `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsFold("name", text)`, where a `%` in the text matches itself |
 | `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
 | `db.Create(&p)` | `db.Insert(ctx, &p)` |
 | `db.CreateInBatches(rows, 100)` | `db.InsertAll(ctx, rows)` |

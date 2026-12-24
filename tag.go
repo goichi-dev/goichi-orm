@@ -17,8 +17,8 @@ var (
 	// Postgres, MySQL's fulltext and spatial, ngram (a MySQL fulltext index
 	// that splits text without spaces, such as Thai, into pieces of two
 	// characters), and those of common Postgres extensions (bloom, pgvector's
-	// hnsw and ivfflat, rum).
-	indexTypes = []string{"btree", "hash", "gin", "gist", "spgist", "brin", "fulltext", "ngram", "spatial", "bloom", "hnsw", "ivfflat", "rum"}
+	// hnsw and ivfflat, rum). trgm is a gin index with the operator class of pg_trgm.
+	indexTypes = []string{"btree", "hash", "gin", "gist", "spgist", "brin", "fulltext", "ngram", "spatial", "bloom", "hnsw", "ivfflat", "rum", trigram}
 )
 
 // fieldTag is what the orm, db and gorm tags of a field say together.
@@ -62,6 +62,8 @@ type indexTag struct {
 	pos      int
 	desc     bool
 	methods  []string
+	gorm     bool
+	trgm     string // the column of GORM's expression:<column> gin_trgm_ops
 	opaque   bool
 }
 
@@ -113,6 +115,11 @@ func readTag(f reflect.StructField) (fieldTag, error) {
 	}
 	if t.name == "" {
 		t.name = snakeCase(f.Name)
+	}
+	for i, ix := range t.indexes {
+		if ix.trgm != "" && !strings.EqualFold(ix.trgm, t.name) {
+			t.indexes[i].opaque = true
+		}
 	}
 	return t, nil
 }
@@ -368,11 +375,11 @@ func (t *fieldTag) readGORM(f reflect.StructField) {
 // unique is a unique key. priority orders the columns of a composite index
 // (GORM's default is 10); sort is asc or desc; type is the index method and
 // class FULLTEXT or SPATIAL the MySQL kind of index. Anything else, such as
-// where, expression, another class or length, makes the index one this
-// package only checks by name.
+// where, an expression other than <column> gin_trgm_ops, another class or length,
+// makes the index one this package only checks by name.
 func (t *fieldTag) readGORMIndex(v string) {
 	group, rest, _ := strings.Cut(v, ",")
-	ix := indexTag{group: strings.TrimSpace(group), priority: 10}
+	ix := indexTag{group: strings.TrimSpace(group), priority: 10, gorm: true}
 	unique := false
 	for opt := range strings.SplitSeq(rest, ",") {
 		k, val, _ := strings.Cut(strings.TrimSpace(opt), ":")
@@ -409,7 +416,21 @@ func (t *fieldTag) readGORMIndex(v string) {
 			default:
 				ix.opaque = true
 			}
+		case "expression":
+			words := strings.Fields(val)
+			if len(words) != 2 || !strings.EqualFold(words[1], trigramClass) {
+				ix.opaque = true
+				continue
+			}
+			ix.trgm = strings.Trim(words[0], `"`)
 		default:
+			ix.opaque = true
+		}
+	}
+	if ix.trgm != "" {
+		if len(ix.methods) == 1 && ix.methods[0] == "gin" {
+			ix.methods = []string{trigram}
+		} else {
 			ix.opaque = true
 		}
 	}

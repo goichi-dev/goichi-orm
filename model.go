@@ -403,6 +403,8 @@ func (m *model) addIndex(ix indexTag, ci int) error {
 		case len(ix.methods) == 0:
 		case len(u.methods) == 0:
 			u.methods = ix.methods
+		case !slices.Equal(u.methods, ix.methods) && ix.gorm && (u.optional() || slices.Contains(ix.methods, trigram)):
+			u.opaque = true // gin with another operator class for each column
 		case !slices.Equal(u.methods, ix.methods):
 			return fmt.Errorf("index %s is given two types, %s and %s", ix.group, strings.Join(u.methods, ":"), strings.Join(ix.methods, ":"))
 		}
@@ -420,8 +422,8 @@ func (m *model) addIndex(ix indexTag, ci int) error {
 // Postgres has its own methods and those of extensions, but not MySQL's
 // fulltext, ngram and spatial; MySQL and MariaDB have btree, fulltext and
 // spatial, MySQL also ngram, and InnoDB makes a hash index a btree. SQLite has
-// btree alone.
-func methodIn(d Dialect, methods []string) (string, bool) {
+// btree alone. trgm is there when class, the operator class of pg_trgm, is not "".
+func methodIn(d Dialect, methods []string, class string) (string, bool) {
 	if len(methods) == 0 {
 		return "", true
 	}
@@ -432,7 +434,7 @@ func methodIn(d Dialect, methods []string) (string, bool) {
 				return m, true
 			}
 		case kindPostgres:
-			if m != "fulltext" && m != "spatial" && m != "ngram" {
+			if (m != trigram || class != "") && m != "fulltext" && m != "spatial" && m != "ngram" {
 				return m, true
 			}
 		default:
