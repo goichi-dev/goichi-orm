@@ -11,11 +11,11 @@ import (
 type draftUser struct {
 	ID        int64
 	Email     string `db:"email,unique"`
-	Name      string `gorm:"size:100"`
+	Name      string `orm:"size=100"`
 	Nick      *string
 	Score     sql.Null[float64]
 	Age       sql.NullInt32
-	Active    bool   `gorm:"default:true"`
+	Active    bool   `orm:"default=true"`
 	Hosp      string `db:"hosp,unique=draft_users_hosp_name_idx"`
 	Code      string `db:"code,unique=draft_users_hosp_name_idx"`
 	Data      []byte
@@ -129,15 +129,14 @@ CREATE UNIQUE INDEX "draft_users_email_idx" ON "draft_users" ("email");
 
 type draftBad struct {
 	ID   int64
-	Name string `gorm:"type:text; DROP TABLE x"`
-	Size string `gorm:"size:abc"`
+	Name string `orm:"type=text; DROP TABLE x"`
 }
 
 func (draftBad) TableName() string { return "draft_bad" }
 
 func TestDraftRefusesTags(t *testing.T) {
 	got := draftOf(t, Postgres, draftBad{}, problem{fix: fixTable})
-	if strings.Contains(got, "CREATE") || !strings.Contains(got, "column size: size") {
+	if strings.Contains(got, "CREATE") || !strings.Contains(got, "column name: type or default") {
 		t.Fatalf("got %s", got)
 	}
 }

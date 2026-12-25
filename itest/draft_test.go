@@ -13,8 +13,8 @@ import (
 
 type draftPatientV1 struct {
 	ID        int64
-	Hosp      string `db:"hosp" gorm:"size:5"`
-	HN        string `db:"hn,unique=draft_patients_hn_idx" gorm:"size:20"`
+	Hosp      string `db:"hosp" orm:"size=5"`
+	HN        string `db:"hn,unique=draft_patients_hn_idx" orm:"size=20"`
 	Name      string
 	CreatedAt time.Time
 }
@@ -23,10 +23,10 @@ func (draftPatientV1) TableName() string { return "draft_patients" }
 
 type draftPatientV2 struct {
 	ID        int64
-	Hosp      string `db:"hosp,unique=draft_patients_hosp_hn_idx" gorm:"size:5"`
-	HN        string `db:"hn,unique=draft_patients_hn_idx,unique=draft_patients_hosp_hn_idx" gorm:"size:20"`
+	Hosp      string `db:"hosp,unique=draft_patients_hosp_hn_idx" orm:"size=5"`
+	HN        string `db:"hn,unique=draft_patients_hn_idx,unique=draft_patients_hosp_hn_idx" orm:"size=20"`
 	Name      string
-	Email     *string `db:"email" gorm:"size:200"`
+	Email     *string `db:"email" orm:"size=200"`
 	Visits    int32
 	Active    bool
 	Score     sql.NullFloat64
@@ -38,7 +38,7 @@ func (draftPatientV2) TableName() string { return "draft_patients" }
 
 type draftLogin struct {
 	UserID int64  `db:"user_id,pk"`
-	Login  string `gorm:"size:100"`
+	Login  string `orm:"size=100"`
 	At     time.Time
 }
 
@@ -50,7 +50,7 @@ func (draftLogin) Indexes() []orm.Index {
 
 type draftVisitV2 struct {
 	ID   int64
-	Hosp string `gorm:"size:5"`
+	Hosp string `orm:"size=5"`
 	Note string `db:"note"`
 }
 
@@ -123,7 +123,7 @@ func TestDraftRoundTrip(t *testing.T) {
 
 type draftVisitNote struct {
 	ID   int64
-	Hosp string `gorm:"size:5"`
+	Hosp string `orm:"size=5"`
 	Note string `db:"note,unique"`
 }
 

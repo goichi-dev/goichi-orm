@@ -11,8 +11,8 @@ import (
 
 type charsetShop struct {
 	ID   int64
-	Name string `orm:"unique" gorm:"size:50"`
-	Note string `gorm:"size:50"`
+	Name string `orm:"unique,size=50"`
+	Note string `orm:"size=50"`
 }
 
 func (charsetShop) TableName() string { return "charset_shops" }

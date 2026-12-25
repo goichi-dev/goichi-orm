@@ -49,17 +49,19 @@ A field needs no tag when its column is the name in snake_case.
   written as zero, where GORM would put the default over a `false`.
 - A column called `pk`, `unique` or like another option is named in the `db`
   tag: `db:"default"`.
-- A `db` tag (sqlx) takes the same form, and is added to the `orm` one.
-  GORM's `column`, `type`, `size`, `not null`, `default`, `primaryKey`,
-  `comment`, `unique`, `uniqueIndex`, `index`, `serializer:json`, `->` and `-` are read too, so most GORM models work
-  unchanged. Where they disagree `orm` wins, then `db`. Give a field that holds the
-  rows of another table (`Orders []Order`) `gorm:"-"`, and embed a struct without a name
-  instead of `gorm:"embedded"`: both would be read as a column.
+- A `db` tag (sqlx) takes the same form, and is added to the `orm` one. Where
+  they disagree `orm` wins.
+- A `gorm` tag is not read, and a field that has one without an `orm` tag beside it is an
+  error: a `primaryKey` passed over in silence would leave the key short.
+  [Moving from GORM](moving-from-gorm.md#tags) has the `orm` option for each of GORM's.
+- Every exported field is a column, also one that holds the rows of another table
+  (`Orders []Order`): tag that one `orm:"-"`. The fields of a struct embedded
+  without a name are columns of the table that embeds it.
 - An index without a name is `<table>_<columns>_idx`. The columns of an index
   named on several fields come in field order. A column given a position,
   `index=name:1`, goes there, and the others fill the places left in field
   order; two columns at one position, or a position past the last column, is
-  an error. GORM's `priority` orders the columns too.
+  an error.
 
   ```go
   type Visit struct {
@@ -108,18 +110,14 @@ A field needs no tag when its column is the name in snake_case.
 
   A type the database has none of is never dropped quietly: `Draft` leaves a
   TODO and `Check` looks for the index by name. A type outside the table is
-  an error, so a typo cannot pass; GORM's `type:` takes any name, and GORM's
-  `class:FULLTEXT` / `class:SPATIAL` are read as `fulltext` / `spatial`.
-  The columns of an index share its type, so one field naming it is enough.
+  an error, so a typo cannot pass. The columns of an index share its type, so one field naming it is enough.
 - On MySQL and MariaDB a key is measured in bytes, 4 a character in utf8mb4,
   and InnoDB takes at most 3072, so four `VARCHAR(255)` columns are too many
   for one index; a `TEXT`, `BLOB` or `JSON` column takes a prefix length to be
   indexed at all. `Draft` leaves a TODO for both instead of a statement the
   server refuses (fulltext and spatial indexes are not measured).
-- GORM's `index:name,unique` is a unique key and `sort:desc` is `desc`. An
-  index with GORM's `where`, `expression`, `length` or another `class` is not
-  written for you: `Check` looks for it by name (GORM's `idx_<table>_<column>`
-  when it has none), and `Draft` leaves a TODO to write it by hand.
+- A tag cannot say an index with a condition or an expression. A unique one goes in
+  [`Indexes()`](writing.md#upsert); write any other in a migration.
 - An index that a unique key or the primary key already gives, the same
   columns in the same order and direction, is not made twice.
 
@@ -158,7 +156,7 @@ spaces, one with a space or a comma in quotes (`oneof='in progress' done`), a
   since 10.2 and 8.0.16.
 - `check=` takes any condition. Databases print one in words of their own, so
   `Check` looks for it by name, `<table>_<column>_check`, and not by what it
-  says. GORM's `check:name,condition` and its `chk_<table>_<column>` are read.
+  says. The name GORM gives one, `chk_<table>_<column>`, is found too.
 - A NOT NULL column with a list, added to an existing table, needs a `default=`
   or the zero value in its list.
 
@@ -206,14 +204,13 @@ pulse := v.Vitals.V.Pulse
 In the JSON of an API the field is the value alone. JSON that does not fit the
 type is an error that names the field and not what was in it.
 
-A field of any type can be kept as JSON with the tag option `json`, or GORM's
-`serializer:json`, so GORM models need no change:
+A field of any type can be kept as JSON with the tag option `json`:
 
 ```go
 type Visit struct {
 	ID     int64
 	Tags   []string `orm:"json"`
-	Vitals Vitals   `gorm:"serializer:json"`
+	Vitals Vitals   `orm:"json"`
 	Extra  *Vitals  `orm:"json"` // NULL-able
 }
 ```
@@ -222,8 +219,7 @@ It is written as JSON text wherever the struct is written (`Insert`, `Update`,
 `Upsert`) and in `UpdateWhere`, which takes a value of the field's type, not
 JSON text (anything else is an error, so it is not encoded twice). NULL
 reads as nil into a pointer, map, slice or interface, and is an error for any
-other type. A key or a version cannot be one, and another GORM serializer
-(`gob`, `unixtime`) is an error.
+other type. A key or a version cannot be one.
 
 **MySQL can change the last digit of a long fraction in JSON**, without an error:
 `1.8804968183854522` comes back as `1.880496818385452`. Everyday numbers of up to 15 digits are kept, and
@@ -268,8 +264,7 @@ id, err := uuid.Parse("0198c5a2-7b1e-7c3d-9f10-2a4b6c8d0e1f")
   not for secrets.
 - `Draft` makes it `UUID` on Postgres, `CHAR(36)` on MySQL and MariaDB and `TEXT` on SQLite.
 - A UUID never set is an error to write or search with, not `00000000-...`.
-- A `string` field tagged `orm:"pk,type=uuid"` (or `gorm:"type:uuid"`) gets a
-  key from `Insert` too. So does a `UUID` type of another package that reads
+- A `string` field tagged `orm:"pk,type=uuid"` gets a key from `Insert` too. So does a `UUID` type of another package that reads
   and writes itself (`sql.Scanner`, `driver.Valuer`), as `google/uuid` does.
 
 ## Dates and times

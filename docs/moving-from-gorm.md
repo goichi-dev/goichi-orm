@@ -2,7 +2,47 @@
 
 [goichi-orm](../README.md)
 
-GORM's struct tags are [read as they are](models.md#tags), so a model only needs its `TableName`.
+- [Tags](#tags)
+- [Calls](#calls)
+- [What works otherwise](#what-works-otherwise)
+
+## Tags
+
+GORM's struct tags are not read. A field with a `gorm` tag and no `orm` tag is an error the
+first time its struct is used: a `primaryKey` passed over in silence would leave `Update` with
+half a key, and it would change rows it should not. Say the same in an [`orm` tag](models.md#tags);
+as long as the program uses GORM too, a field can have both:
+`gorm:"column:hn_code;primaryKey" orm:"hn_code,pk"`. A struct also needs a `TableName`.
+
+| GORM | goichi-orm |
+|---|---|
+| `column:hn_code` | `orm:"hn_code"` |
+| `primaryKey` | `orm:"pk"`, on every field of the key |
+| `autoIncrement` | nothing: a key of one integer is numbered by the database |
+| `type:varchar(20)`, `size:20` | `orm:"type=varchar(20)"`, `orm:"size=20"` |
+| `precision:10;scale:2` | `orm:"type=numeric(10,2)"` |
+| `not null` | nothing: only a pointer or a `sql.Null` can be NULL |
+| `default:0` | `orm:"default=0"`. GORM leaves every zero value to the default; here it takes `orm:"default=now(),omitzero"` |
+| `unique`, `uniqueIndex`, `uniqueIndex:name` | `orm:"unique"`, `orm:"unique=name"` |
+| `index`, `index:name,priority:2,sort:desc,type:gin` | `orm:"index"`, `orm:"index=name:2:desc:gin"` |
+| `uniqueIndex:name,where:...`, `expression:...` | [`Indexes()`](writing.md#upsert) |
+| `check:days >= 0` | `orm:"check=days >= 0"` |
+| `comment:...` | `orm:"comment=..."` |
+| `serializer:json` | `orm:"json"` |
+| `->` | `orm:"readonly"` |
+| `-` | `orm:"-"` |
+| `<-:create` | nothing says it: name the columns in `Update` |
+| `autoCreateTime`, `autoUpdateTime` | nothing on `CreatedAt` and `UpdatedAt`. The name of the field decides, not the column's: `UpdatedAt time.Time` with `orm:"d_update"` |
+| `autoUpdateTime:false` | another name for the field: `ChangedAt time.Time` with `orm:"updated_at"` |
+| `embedded` | embed the struct without a field name |
+| `foreignKey`, `many2many` on a field with rows | `orm:"-"`, and [`orm.Related`](queries.md#rows-that-belong-to-a-list) to read them |
+| `constraint:OnDelete:CASCADE` | on the column: `orm:"references=wards.id,ondelete=cascade"` |
+| `gorm.Model` | `ID int64`, `CreatedAt time.Time` and `UpdatedAt time.Time`; or [`orm.Model`](writing.md#ormmodel-and-who-changed-a-row), which also has who |
+
+Then run [`Check`](migrations.md#checking-structs-against-the-database), which compares the
+struct with the table.
+
+## Calls
 
 | GORM | goichi-orm |
 |---|---|
@@ -32,7 +72,7 @@ GORM's struct tags are [read as they are](models.md#tags), so a model only needs
 | `gorm.ErrDuplicatedKey`, `gorm.ErrForeignKeyViolated`, `gorm.ErrCheckConstraintViolated` | [`orm.ErrDuplicate`, `orm.ErrForeignKey`, `orm.ErrValue`](running.md#errors-you-can-act-on), without an option |
 | `sqlDB, _ := db.DB()`, then `sqlDB.SetMaxOpenConns(25)` | the same on the `*sql.DB` given to `orm.New`; see [Connections](running.md#connections) |
 
-What works otherwise than in GORM:
+## What works otherwise
 
 - The result is what the call returns, with its error next to it: there is no `.Error` to
   forget.

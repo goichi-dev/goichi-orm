@@ -35,8 +35,7 @@ Run it at startup or in CI. It reports:
   declare, since any unique key starts an upsert's update there;
 - an index declared in the struct that no index of the table covers: the same
   columns in the same order and direction, and the same type, under any name,
-  so the `idx_...` names GORM gave count; an index with GORM's `where` or
-  `expression` is looked up by name;
+  so the `idx_...` names GORM gave count;
 - a foreign key declared in the struct that is missing or has another
   `ON DELETE`;
 - a column tagged `oneof` or `enum` that the database does not hold to the same

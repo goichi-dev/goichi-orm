@@ -21,11 +21,11 @@ type audit struct {
 type user struct {
 	ID       int64
 	UserName string `db:"name"`
-	HN       string `gorm:"column:hn_code;not null"`
+	HN       string `orm:"hn_code,notnull" gorm:"column:hn_code;not null"`
 	Email    sql.NullString
 	Ignored  string `db:"-"`
-	Skipped  string `gorm:"-"`
-	Migrated string `gorm:"-:migration"`
+	Skipped  string `orm:"-" gorm:"-"`
+	Migrated string `orm:"migrated" gorm:"-:migration"`
 	secret   string
 	audit
 }
