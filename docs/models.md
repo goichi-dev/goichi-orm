@@ -324,6 +324,11 @@ What each gives back for 08:30:15.123456 in Bangkok (+07:00):
   be read. Set `loc=UTC` too, in every program that uses the database: a
   `DATETIME` has no zone, so one written with `loc=UTC` and read with
   `loc=Asia%2FBangkok` is 7 hours off.
+- A `TIMESTAMP` can take the current time by itself. MariaDB stores it for a NULL in one that is
+  `NOT NULL`, and before 10.10 a plain `TIMESTAMP` is that, and the first one of a table also
+  changes with every update of its row. `Draft` writes what keeps the server from it, and
+  `Check` reports such a column of an existing table. A `DATETIME(6)`, which `Draft` chooses
+  for a `time.Time`, does none of this.
 - Show a time with `t.In(loc)` and compare with `t.Equal(u)`, not `==`: the
   moment comes back, the zone it was written in does not.
 - Databases keep microseconds and Go nanoseconds. Use

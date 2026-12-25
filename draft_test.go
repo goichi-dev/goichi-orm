@@ -205,3 +205,16 @@ func TestDraftMySQLCharsetAndKeys(t *testing.T) {
 		t.Errorf("a character set on Postgres:\n%s", pg)
 	}
 }
+
+func TestTimestampDigits(t *testing.T) {
+	for typ, want := range map[string]string{"timestamp": "", "TIMESTAMP(6)": "(6)", " Timestamp ( 3 ) ": "( 3 )"} {
+		if digits, ok := timestampDigits(typ); !ok || digits != want {
+			t.Errorf("%q: %q %v", typ, digits, ok)
+		}
+	}
+	for _, typ := range []string{"", "datetime(6)", "timestamptz", "timestamptz(0)", "timestamp not null", "timestamp(6) NULL", "timestamp(6) DEFAULT CURRENT_TIMESTAMP(6)", "timestamp with time zone"} {
+		if digits, ok := timestampDigits(typ); ok {
+			t.Errorf("%q is taken for a plain TIMESTAMP: %q", typ, digits)
+		}
+	}
+}
