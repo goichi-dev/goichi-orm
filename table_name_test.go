@@ -61,6 +61,16 @@ func TestTablePicked(t *testing.T) {
 				t.Errorf("ForUpdate: %s", c.query)
 			}
 		}
+		type row struct{ Top, N int64 }
+		q = db.From[listRow]().Table("log.b", "a", "log.b")
+		*c = captured{}
+		if _, err := q.Into[row](ctx, "(SELECT MAX(n) FROM beds WHERE beds.name = b.name) AS top, COUNT(*) AS n"); err == nil || c.query != "" || !strings.Contains(err.Error(), "name has many values") {
+			t.Errorf("a column of the picked table outside the total on %s: %v, ran %q", d, err, c.query)
+		}
+		*c = captured{}
+		if _, _ = q.GroupBy("name").Into[row](ctx, "(SELECT MAX(n) FROM beds WHERE beds.name = b.name) AS top, COUNT(*) AS n"); !strings.Contains(c.query, "GROUP BY") {
+			t.Errorf("a column of the picked table in the group on %s: ran %q", d, c.query)
+		}
 		if err := db.From[listRow]().Table("a"); !errors.Is(err.err, ErrTable) {
 			t.Errorf("no list: %v", err.err)
 		}

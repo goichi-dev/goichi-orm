@@ -159,7 +159,7 @@ syntax. `orm.Postgres` and `orm.SQLite` read quotes and comments by their own ru
 | Page | What is in it |
 |---|---|
 | [Without writing SQL](docs/from.md) | `db.From[T]()` step by step: conditions, orders, pages, totals, row locks, and changing many rows. |
-| [Moving from GORM](docs/moving-from-gorm.md) | Each GORM call next to the one here, and what works otherwise. |
+| [Moving from GORM](docs/moving-from-gorm.md) | Each GORM tag and call next to the one here, and what works otherwise. |
 | [Queries in SQL](docs/queries.md) | Placeholders, why an injection does not compile, reading into structs and maps, rows that belong to a list. |
 | [Search, sort and pages](docs/search.md) | Forms with empty fields, orders the client picks, Thai order, `Keyset` pages, full-text search. |
 | [Reports](docs/reports.md) | Totals, duplicates, groups the client picks, and the functions that differ between databases. |

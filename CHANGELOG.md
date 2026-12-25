@@ -20,8 +20,7 @@ version is bumped for breaking changes.
 - `ContainsFold` and `StartsWithFold` search without telling `Fever` from `fever`, which
   `Contains` does on Postgres and in the tables `Draft` makes on MySQL and MariaDB.
 - `index=name:trgm` declares a trigram index for a search inside a text. It is made where
-  Postgres has the extension `pg_trgm` and left out without an error elsewhere. GORM's
-  `type:gin,expression:name gin_trgm_ops` is read as the same.
+  Postgres has the extension `pg_trgm` and left out without an error elsewhere.
 - `db.From[T]().Table(name, "lab_orders", "xray_orders")` runs a query on another table with the
   columns of `T`. The name may come from a variable; one that is not in the list is `ErrTable`.
 - `orm.ErrValue`: a value the database does not take, such as text that is too long or not UTF-8,
@@ -56,13 +55,32 @@ version is bumped for breaking changes.
 
 ### Changed
 
-- The error for a NULL read into a field that cannot hold one says what to do about it.
+- **Breaking:** GORM's struct tags are no longer read. Only part of them was, so
+  `autoUpdateTime:false` or `<-:create` did nothing, without a word. A field with a `gorm` tag and
+  no `orm` tag is now an error the first time its struct is used, and one with both goes by the
+  `orm` tag alone. [Moving from GORM](docs/moving-from-gorm.md#tags) has the `orm` option for
+  each of GORM's.
+- `CreatedAt` and `UpdatedAt` are set by themselves when they are a `*time.Time` or a
+  `sql.NullTime` too. They stayed NULL.
+- A `time.Time` that was never set takes the default of a column tagged `default=now()`. It was
+  stored as the year 1.
+- The error for a NULL read into a field that cannot hold one says what to do about it, and so
+  does the one for a time that MySQL or MariaDB gives as text.
+- `Check` reports a column that takes the current time by itself on MySQL and MariaDB: one with
+  `ON UPDATE CURRENT_TIMESTAMP` that is neither `UpdatedAt` nor tagged `readonly`, and a
+  `TIMESTAMP NOT NULL` for a field that can be nil, where the server stores the current time for
+  the nil.
 - The README is short, and its sections are pages in [docs](docs).
 - A program that calls none of `Check`, `Draft` and `AutoMigrate` is linked without `regexp`:
   98 KB less in a gzipped Worker, and less work when it starts.
 
 ### Fixed
 
+- On MariaDB before 10.10 a column that `Draft` or `AutoMigrate` made for `type=timestamp`
+  stored the current time for a nil, and changed with every update of its row. They now write it
+  so that the server adds nothing of its own.
+- `Get[*time.Time]`, `Select[*orm.Date]` and the like give nil for a NULL. It was an error that
+  said to use `*time.Time`.
 - `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It
   found no rows, since nothing equals NULL. `? IS NULL OR name = ?` and `<=>` work as before.
 - `TxRetry` can repeat an `Update` whose struct was read outside the function: it got `ErrStale`

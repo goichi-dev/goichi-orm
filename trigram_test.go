@@ -10,14 +10,6 @@ import (
 	"unicode"
 )
 
-type trgmGORM struct {
-	Code string `gorm:"primaryKey"`
-	Eng  string `gorm:"column:desc_eng;type:varchar(300);index:icd_desc_idx,type:gin,expression:desc_eng gin_trgm_ops"`
-	Thai string `gorm:"column:desc_thai;type:varchar(300);index:icd_desc_idx,type:gin,expression:desc_thai gin_trgm_ops"`
-}
-
-func (trgmGORM) TableName() string { return "icd" }
-
 type trgmORM struct {
 	Code string `orm:"pk"`
 	Eng  string `orm:"desc_eng,index=icd_desc_idx:trgm"`
@@ -26,16 +18,13 @@ type trgmORM struct {
 
 func (trgmORM) TableName() string { return "icd" }
 
-type trgmOther struct {
-	Code string `gorm:"primaryKey"`
-	Eng  string `gorm:"index:icd_desc_idx,type:gin,expression:LOWER(eng) gin_trgm_ops"`
-	Thai string `gorm:"index:icd_thai_idx,type:gin,expression:eng gin_trgm_ops"`
-	Hosp int    `gorm:"index:icd_mix_idx,type:gin"`
-	Note string `gorm:"index:icd_mix_idx,type:gin,expression:note gin_trgm_ops"`
-	Area string `gorm:"index:icd_area_idx,type:gist,expression:area gin_trgm_ops"`
+type trgmMixed struct {
+	Code string `orm:"pk"`
+	Hosp string `orm:"index=icd_mix_idx:gin"`
+	Note string `orm:"index=icd_mix_idx:trgm"`
 }
 
-func (trgmOther) TableName() string { return "icd" }
+func (trgmMixed) TableName() string { return "icd" }
 
 func foldedBy(d Dialect, text string) int {
 	if d != SQLite {
@@ -49,20 +38,12 @@ func foldedBy(d Dialect, text string) int {
 }
 
 func TestTrigramTags(t *testing.T) {
-	for _, v := range []any{trgmGORM{}, trgmORM{}} {
-		m, err := modelOf(reflect.TypeOf(v))
-		if err != nil || len(m.indexes) != 1 || m.indexes[0].opaque || len(m.indexes[0].parts) != 2 || !m.indexes[0].optional() {
-			t.Errorf("%T: %+v %v", v, m.indexes, err)
-		}
+	m, err := modelOf(reflect.TypeFor[trgmORM]())
+	if err != nil || len(m.indexes) != 1 || len(m.indexes[0].parts) != 2 || !m.indexes[0].optional() {
+		t.Errorf("%+v %v", m.indexes, err)
 	}
-	m, err := modelOf(reflect.TypeFor[trgmOther]())
-	if err != nil || len(m.indexes) != 4 {
-		t.Fatal(m.indexes, err)
-	}
-	for _, ix := range m.indexes {
-		if !ix.opaque {
-			t.Errorf("%s would be written otherwise than GORM does", ix.name)
-		}
+	if _, err := modelOf(reflect.TypeFor[trgmMixed]()); err == nil || !strings.Contains(err.Error(), "icd_mix_idx is given two types, gin and trgm") {
+		t.Errorf("gin with another operator class for each column: %v", err)
 	}
 	type unique struct {
 		ID   int64

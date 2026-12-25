@@ -16,9 +16,9 @@ type pgTimes struct {
 	ID      int64
 	Moment  time.Time
 	Maybe   *time.Time
-	Wall    time.Time `gorm:"type:timestamp(6)"`
-	Seconds time.Time `gorm:"type:timestamptz(0)"`
-	Day     time.Time `gorm:"type:date"`
+	Wall    time.Time `orm:"type=timestamp(6)"`
+	Seconds time.Time `orm:"type=timestamptz(0)"`
+	Day     time.Time `orm:"type=date"`
 }
 
 func (pgTimes) TableName() string { return "orm_times" }
@@ -27,9 +27,9 @@ type myTimes struct {
 	ID      int64
 	Moment  time.Time
 	Maybe   *time.Time
-	Stamp   time.Time `gorm:"type:timestamp(6)"`
-	Seconds time.Time `gorm:"type:datetime"`
-	Day     time.Time `gorm:"type:date"`
+	Stamp   time.Time `orm:"type=timestamp(6)"`
+	Seconds time.Time `orm:"type=datetime"`
+	Day     time.Time `orm:"type=date"`
 }
 
 func (myTimes) TableName() string { return "orm_times" }

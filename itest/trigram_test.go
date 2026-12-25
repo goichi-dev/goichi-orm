@@ -22,14 +22,6 @@ type icdRow struct {
 
 func (icdRow) TableName() string { return "orm_icd" }
 
-type icdGORM struct {
-	Code string `gorm:"primaryKey;type:varchar(10)"`
-	Eng  string `gorm:"column:desc_eng;type:varchar(300);index:orm_icd_desc_idx,type:gin,expression:desc_eng gin_trgm_ops"`
-	Thai string `gorm:"column:desc_thai;type:varchar(300);index:orm_icd_desc_idx,type:gin,expression:desc_thai gin_trgm_ops"`
-}
-
-func (icdGORM) TableName() string { return "orm_icd" }
-
 // TestTrigramIndex uses databases of its own, made without pg_trgm and in
 // several locales, since a locale says what a letter is.
 func TestTrigramIndex(t *testing.T) {
@@ -91,7 +83,7 @@ func trigramIndex(t *testing.T, db *orm.DB) {
 		if err := orm.AutoMigrate(ctx, db, icdRow{}); err != nil {
 			t.Fatalf("%s: AutoMigrate: %v", when, err)
 		}
-		if err := orm.Check(ctx, db, icdRow{}, icdGORM{}); err != nil {
+		if err := orm.Check(ctx, db, icdRow{}); err != nil {
 			t.Errorf("%s: Check: %v", when, err)
 		}
 		if plan, err := orm.AutoMigratePlan(ctx, db, icdRow{}); err != nil || len(plan) != 0 {
@@ -158,7 +150,7 @@ func trigramIndex(t *testing.T, db *orm.DB) {
 
 	mustExec(t, db, "DROP INDEX orm_icd_desc_idx")
 	mustExec(t, db, "CREATE INDEX by_hand ON orm_icd USING gin (desc_eng ext.gin_trgm_ops, desc_thai ext.gin_trgm_ops)")
-	settled("made by GORM under another name")
+	settled("made by hand under another name")
 }
 
 type foldRow struct {

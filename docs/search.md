@@ -148,7 +148,6 @@ type ICD10 struct {
 - On SQLite and D1 `ContainsFold` takes at most 48 different letters other than a to z, and is
   `ErrValue` for more, as each is work for every row.
 - `LOWER(name) LIKE ?` does not use it; `ContainsFold` and `ILIKE` do.
-- GORM's `index:name,type:gin,expression:desc_eng gin_trgm_ops` is read as `trgm`.
 - There is no function for words that are only alike (`similarity`, `<->`): they are an error where
   the extension is missing.
 

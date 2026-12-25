@@ -67,7 +67,7 @@ func (c *Conflict) DoNothing() *Conflict {
 // Upsert inserts v, or when its key already exists, does what c says.
 // Columns follow Insert's rules. The conflict key must be exactly the primary
 // key or a unique index declared in the struct (tag orm:"unique" or
-// orm:"unique=group", GORM's unique / uniqueIndex, or Indexes()); anything
+// orm:"unique=group", or Indexes()); anything
 // else is an error before SQL is sent, with the keys that exist. On MySQL and
 // MariaDB, where any unique key can trigger the update, a struct with more
 // than one unique key that rows could collide on is an error too. Keys the
@@ -159,7 +159,7 @@ func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*u
 		}
 		for i := range m.uniques {
 			u := &m.uniques[i]
-			if u.where != "" || u.opaque || len(u.parts) != len(want) || len(want) != len(c.cols) {
+			if u.where != "" || len(u.parts) != len(want) || len(want) != len(c.cols) {
 				continue
 			}
 			match := true
@@ -177,9 +177,6 @@ func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*u
 			return nil, fmt.Errorf("orm: no primary key or unique index of %s is exactly (%s); it has: %s",
 				m.typ, strings.Join(c.cols, ", "), m.uniqueList())
 		}
-	}
-	if target.opaque {
-		return nil, fmt.Errorf("orm: index %s of %s has an expression or condition in its gorm tag; declare it with Indexes() to use it in Upsert", target.name, m.typ)
 	}
 	if target.where != "" && d.kind == kindMySQL {
 		return nil, fmt.Errorf("orm: %s has a condition, and %s has no partial indexes", target.name, d)

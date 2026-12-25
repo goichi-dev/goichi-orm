@@ -64,9 +64,9 @@ func TestExprInUpdateWhere(t *testing.T) {
 
 type uniquePrio struct {
 	ID int64
-	A  string `gorm:"uniqueIndex:ab,priority:2"`
-	B  string `gorm:"uniqueIndex:ab,priority:1"`
-	E  string `gorm:"index:,where:e <> ''"`
+	A  string `orm:"unique=ab:2"`
+	B  string `orm:"unique=ab:1"`
+	E  string `orm:"index"`
 }
 
 func (uniquePrio) TableName() string { return "unique_prio" }
@@ -97,7 +97,7 @@ func TestReviewFixes(t *testing.T) {
 		names = append(names, u.name+"("+strings.Join(cols, ",")+")")
 	}
 	got := strings.Join(names, " ")
-	if !strings.Contains(got, "ab(b,a)") || !strings.Contains(got, "idx_unique_prio_e(e)") {
+	if !strings.Contains(got, "ab(b,a)") || !strings.Contains(got, "unique_prio_e_idx(e)") {
 		t.Errorf("indexes: %s", got)
 	}
 }

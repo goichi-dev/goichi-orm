@@ -26,8 +26,8 @@ func (uuidOrder) TableName() string { return "orm_uuid_orders" }
 
 type uuidOrderText struct {
 	ID       string  `orm:"pk,type=uuid"`
-	Customer string  `gorm:"type:uuid"`
-	Coupon   *string `gorm:"type:uuid"`
+	Customer string  `orm:"type=uuid"`
+	Coupon   *string `orm:"type=uuid"`
 	Code     string  `db:"order_code,unique"`
 	Price    float64
 	Status   string

@@ -28,6 +28,8 @@ type dbColumn struct {
 	Type      string         `db:"type"`
 	Nullable  bool           `db:"nullable"`
 	Default   bool           `db:"has_default"`
+	OnUpdate  bool           `db:"on_update"`
+	NullIsNow bool           `db:"null_is_now"`
 	Charset   sql.NullString `db:"charset"`
 	Collation sql.NullString `db:"collation"`
 }
@@ -82,11 +84,11 @@ type dbIndex struct {
 // column without a default that the struct does not write, a primary key
 // that differs, a database-numbered key without a default, a declared unique
 // key the table does not have, a declared index no index of the table covers
-// (the same columns in the same order, direction and method, under any name; one with
-// GORM options such as where or expression is looked up by name), and on
+// (the same columns in the same order, direction and method, under any name), and on
 // MySQL and MariaDB a unique key of the
 // table the struct does not declare, since there any unique key starts an
-// upsert's update, and an sql_mode that is not strict. On SQLite it reports a
+// upsert's update, an sql_mode that is not strict, and a column that takes the
+// current time by itself, with ON UPDATE or for a nil. On SQLite it reports a
 // table that is not STRICT, and foreign keys the connection does not check.
 func Check(ctx context.Context, db *DB, models ...any) error {
 	var errs []error
@@ -194,6 +196,12 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		if dc.Nullable && !canHoldNull(f.Type) {
 			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s]", c.name, f.Name, f.Type, f.Type, f.Type)
 		}
+		if dc.OnUpdate && ci != m.updated && !c.readOnly && !strings.Contains(strings.ToUpper(c.tag.def), "ON UPDATE") {
+			add("column %s takes the current time at every UPDATE of its row (ON UPDATE CURRENT_TIMESTAMP, which an older server gives the first TIMESTAMP of a table by itself); make it DATETIME(6), or tag field %s readonly if that is meant", c.name, f.Name)
+		}
+		if dc.NullIsNow && !c.readOnly && canHoldNull(f.Type) {
+			add("column %s is a TIMESTAMP NOT NULL, in which this server stores the current time for the nil of field %s (%s); let the column be NULL", c.name, f.Name, f.Type)
+		}
 		if dc.Charset.Valid && dc.Charset.String != "utf8mb4" && isText(f.Type) {
 			add("column %s is %s, which cannot hold every character a string can (utf8mb3 has no emoji, latin1 no Thai); convert it to utf8mb4", c.name, dc.Charset.String)
 		}
@@ -284,16 +292,12 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 	}
 	for xi, ix := range m.indexes {
 		method, ok := methodIn(db.dialect, ix.methods, class)
-		if !ok && !ix.opaque && ix.optional() {
+		if !ok && ix.optional() {
 			continue
 		}
-		if ix.opaque || !ok {
+		if !ok {
 			if !slices.ContainsFunc(have, func(h dbPlainIndex) bool { return same(h.name, ix.name) }) {
-				why := "its GORM options (where, expression and the like) are not written by this package"
-				if !ok {
-					why = fmt.Sprintf("%s has no %s index, so this package does not write it", db.dialect, strings.Join(ix.methods, " or "))
-				}
-				problems = append(problems, problem{text: fmt.Sprintf("index %s is missing; %s, so create it by hand", ix.name, why)})
+				problems = append(problems, problem{text: fmt.Sprintf("index %s is missing; %s has no %s index, so this package does not write it, so create it by hand", ix.name, db.dialect, strings.Join(ix.methods, " or "))})
 			}
 			continue
 		}
@@ -343,11 +347,19 @@ func pgCatalog(ctx context.Context, db *DB, table string) ([]dbColumn, []string,
 }
 
 func mysqlCatalog(ctx context.Context, db *DB, schema, table string) ([]dbColumn, []string, []dbIndex, error) {
-	cols, err := Select[dbColumn](ctx, db, `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE = 'YES' AS nullable,
+	// MariaDB stores the current time for a NULL in any TIMESTAMP NOT NULL, MySQL with
+	// explicit_defaults_for_timestamp OFF.
+	nullIsNow := "TRUE"
+	if !db.dialect.maria {
+		nullIsNow = "@@explicit_defaults_for_timestamp = 0"
+	}
+	cols, err := Select[dbColumn](ctx, db, constSQL(`SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE = 'YES' AS nullable,
 		(COLUMN_DEFAULT IS NOT NULL OR EXTRA LIKE '%auto_increment%' OR EXTRA LIKE '%GENERATED%') AS has_default,
+		EXTRA LIKE '%on update%' AS on_update,
+		(DATA_TYPE = 'timestamp' AND IS_NULLABLE = 'NO' AND `+nullIsNow+`) AS null_is_now,
 		CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation
 		FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
-		ORDER BY ORDINAL_POSITION`, schema, table)
+		ORDER BY ORDINAL_POSITION`), schema, table)
 	if err != nil || len(cols) == 0 {
 		return nil, nil, nil, err
 	}
@@ -396,7 +408,7 @@ func normalizeExpr(s string) string {
 // nothing and needs the same unique index an Upsert does.
 func (m *model) checkUpserts(ctx context.Context, db *DB, problems []problem, missing map[int]bool) ([]problem, error) {
 	for ui, u := range m.uniques {
-		if u.pk || u.opaque {
+		if u.pk {
 			continue
 		}
 		if slices.ContainsFunc(u.parts, func(p keyPart) bool { return missing[p.col] }) {
@@ -474,7 +486,7 @@ func (m *model) checkMySQLUniques(d Dialect, indexes []dbIndex, problems []probl
 				matched[i], found = true, true
 			}
 		}
-		if !found && !u.opaque {
+		if !found {
 			problems = append(problems, problem{text: fmt.Sprintf("no unique index matches %s", m.describe(u)), fix: fixUnique, ref: ui})
 		}
 	}
@@ -496,9 +508,6 @@ func (m *model) checkCollations(ctx context.Context, db *DB, cols []dbColumn, pr
 	byCollation := map[string][]use{}
 	var order []string
 	for _, u := range m.uniques {
-		if u.opaque {
-			continue
-		}
 		for _, p := range u.parts {
 			c := m.cols[p.col]
 			if !isText(m.typ.FieldByIndex(c.index).Type) {
