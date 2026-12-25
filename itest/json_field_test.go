@@ -16,10 +16,10 @@ type jsonVitals struct {
 
 type jsonRow struct {
 	ID     int64
-	Tags   []string          `gorm:"serializer:json"`
+	Tags   []string          `orm:"json"`
 	Meta   map[string]string `orm:"json"`
-	Vitals jsonVitals        `gorm:"serializer:json"`
-	Extra  *jsonVitals       `gorm:"serializer:json"`
+	Vitals jsonVitals        `orm:"json"`
+	Extra  *jsonVitals       `orm:"json"`
 }
 
 func (jsonRow) TableName() string { return "json_rows" }

@@ -1,0 +1,204 @@
+ASCII({c})
+BIN({n})
+CHAR(65 USING utf8mb4)
+CHAR_LENGTH({c})
+CONCAT({c}, {n})
+CONCAT_WS('-', {c}, {c})
+CONV({n}, 10, 2)
+ELT({n}, 'a', 'b')
+FIELD({c}, 'a')
+FIND_IN_SET({c}, 'a,b')
+FORMAT({n}, 2)
+FORMAT({n}, 2, 'th_TH')
+HEX({c})
+INSERT({c}, 1, 2, 'x')
+INSTR({c}, 'a')
+LEFT({c}, 1)
+LOCATE('a', {c})
+LPAD({c}, 5, ' ')
+MID({c}, 1, 2)
+POSITION('a' IN {c})
+QUOTE({c})
+REPEAT({c}, 2)
+RIGHT({c}, 1)
+SOUNDEX({c})
+{c} SOUNDS LIKE 'a'
+{c} SOUNDS LIKE {c}
+SPACE({n})
+SUBSTRING({c} FROM 2)
+SUBSTRING({c} FROM 2 FOR 1)
+SUBSTRING_INDEX({c}, '.', 1)
+TO_BASE64({c})
+TRIM({c})
+TRIM(LEADING 'x' FROM {c})
+TRIM(BOTH FROM {c})
+TRIM(TRAILING FROM {c})
+TRIM('x' FROM {c})
+WEIGHT_STRING({c} AS CHAR(3))
+REGEXP_REPLACE({c}, 'a', 'b')
+{c} REGEXP 'a'
+{c} NOT REGEXP 'a'
+{c} NOT REGEXP {c}
+{c} RLIKE 'a'
+{c} LIKE 'a' ESCAPE '!'
+STRCMP({c}, 'a')
+CRC32({c})
+CAST({c} AS CHAR)
+CAST({c} AS CHAR(10) CHARACTER SET utf8mb4)
+CAST({n} AS SIGNED)
+CAST({n} AS SIGNED INTEGER)
+CAST({n} AS UNSIGNED)
+CAST({n} AS DECIMAL(10,2))
+CAST({d} AS DATE)
+CAST({d} AS DATETIME(3))
+CAST({n} AS DOUBLE)
+CONVERT({c}, CHAR)
+CONVERT({c}, CHAR(10))
+CONVERT({c}, CHAR CHARACTER SET utf8mb4)
+CONVERT({d}, DATE)
+CONVERT({d}, DATETIME)
+CONVERT({n}, DECIMAL(10,2))
+CONVERT({n}, UNSIGNED INTEGER)
+CONVERT({c} USING utf8mb4)
+CONVERT({c} USING tis620)
+CONVERT(CONCAT({c}, 'x'), CHAR)
+BINARY {c}
+BINARY {c} = 'a'
+{c} COLLATE utf8mb4_bin
+{c} COLLATE utf8mb4_bin = 'a'
+_utf8mb4'x' = {c}
+_utf8mb4'x' COLLATE utf8mb4_bin
+N'x'
+X'41'
+0x41
+b'1'
+DATE '2020-01-01'
+DATE '2020-01-01' < {d}
+TIME '10:00:00'
+TIMESTAMP '2020-01-01 00:00:00'
+ADDDATE({d}, 1)
+ADDDATE({d}, INTERVAL 1 DAY)
+ADDTIME({d}, '1:0:0')
+CONVERT_TZ({d}, '+00:00', '+07:00')
+CURDATE()
+CURRENT_DATE
+CURRENT_DATE()
+CURRENT_TIMESTAMP
+CURRENT_TIMESTAMP(3)
+DATE({d})
+DATEDIFF(NOW(), {d})
+DATE_ADD({d}, INTERVAL 1 MONTH)
+DATE_ADD({d}, INTERVAL '1 2' DAY_HOUR)
+DATE_ADD({d}, INTERVAL {n} DAY)
+DATE_ADD({d}, INTERVAL orm_forms.{n} DAY)
+DATE_ADD({d}, INTERVAL {n} + 1 DAY)
+DATE_ADD({d}, INTERVAL FLOOR({n}) DAY)
+DATE_SUB({d}, INTERVAL -1 DAY)
+DATE_SUB({d}, INTERVAL (1 + 2) DAY)
+{d} + INTERVAL 1 DAY
+{d} - INTERVAL 1 YEAR
+INTERVAL 1 DAY + {d}
+CASE WHEN {d} < NOW() - INTERVAL 1 DAY THEN {c} ELSE NOW() - INTERVAL 1 DAY END
+DATE_FORMAT({d}, '%Y')
+DAYNAME({d})
+EXTRACT(YEAR FROM {d})
+EXTRACT(YEAR_MONTH FROM {d})
+FROM_UNIXTIME({n})
+GET_FORMAT(DATE, 'EUR')
+HOUR({d})
+LAST_DAY({d})
+LOCALTIME
+LOCALTIMESTAMP
+MAKEDATE(2020, {n})
+MONTH({d})
+NOW()
+QUARTER({d})
+STR_TO_DATE({c}, '%Y')
+SYSDATE()
+TIME({d})
+TIMESTAMP({d})
+TIMESTAMPADD(DAY, 1, {d})
+TIMESTAMPADD(DAY, {n}, {d})
+TIMESTAMPDIFF(MONTH, {d}, NOW())
+TO_DAYS({d})
+UNIX_TIMESTAMP({d})
+UTC_DATE
+UTC_DATE()
+UTC_TIMESTAMP
+WEEK({d}, 1)
+YEAR({d})
+YEAR({d}) + 543
+YEARWEEK({d}, 1)
+IF({c} = 'a', 1, 2)
+IFNULL({c}, 'x')
+NULLIF({c}, 'x')
+NVL({c}, 'x')
+GREATEST({n}, 1)
+INTERVAL({n}, 1, 10)
+INTERVAL({n}, 1, 10) AND {c} = 'a'
+ISNULL({c})
+{n} <=> 1
+{c} IS TRUE
+{c} IS NOT UNKNOWN
+{n} DIV 2
+{n} DIV {n}
+{n} MOD 2
+{n} MOD {n}
+{n} % 2
+MOD({n}, 2)
+{n} XOR 1
+{n} XOR {n}
+NOT {n}
+!{n}
+{n} && 1
+{n} || {n}
+{n} BETWEEN 1 AND {n}
+{c} IS NULL OR {n} > 2
+JSON_EXTRACT({j}, '$.a')
+JSON_UNQUOTE(JSON_EXTRACT({j}, '$.a'))
+JSON_VALUE({j}, '$.a')
+JSON_OBJECT('a', {c})
+JSON_LENGTH({j})
+DATABASE()
+USER()
+CURRENT_USER
+CURRENT_USER()
+CURRENT_ROLE
+RAND()
+MATCH ({c}) AGAINST ('x' IN BOOLEAN MODE)
+MATCH ({c}) AGAINST ('x' IN NATURAL LANGUAGE MODE)
+MATCH ({c}) AGAINST ('x' WITH QUERY EXPANSION)
+{c} IN (SELECT b.hosp FROM orm_form_beds b)
+EXISTS (SELECT 1 FROM orm_form_beds WHERE orm_form_beds.hosp = orm_forms.{c})
+(SELECT COUNT(*) FROM orm_forms v2 WHERE v2.hosp = orm_forms.{c})
+(SELECT COUNT(*) FROM orm_forms v2 WHERE v2.hosp = `orm_forms`.`{c}`)
+(SELECT COUNT(*) FROM orm_form_beds b LEFT JOIN orm_forms ON orm_forms.hosp = b.hosp)
+COUNT(DISTINCT ward, name)
+GROUP_CONCAT(DISTINCT ward ORDER BY ward SEPARATOR ', ')
+GROUP_CONCAT(ward ORDER BY ward DESC LIMIT 3)
+JSON_ARRAYAGG(ward)
+JSON_OBJECTAGG(ward, name)
+BIT_OR(amount)
+STDDEV(amount)
+SUM(ward = 'a')
+SUM(ward = 'a') + {n}
+SUM(amount) / COUNT(*) * 100
+SUM(amount * -1) + {n} * 2
+ROUND(AVG(amount), 2)
+COUNT(*) + 1 > {n}
+RANK() OVER (ORDER BY SUM(amount) DESC)
+RANK() OVER (ORDER BY {c} DESC, {n})
+SUM(SUM(amount)) OVER (PARTITION BY {c} ORDER BY {d} ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+SUM(COUNT(*)) OVER (ORDER BY {c} ROWS UNBOUNDED PRECEDING)
+SUM(COUNT(*)) OVER (ORDER BY {c} RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+LAG(SUM(amount)) OVER (ORDER BY {c})
+NTILE(4) OVER (ORDER BY {c})
+{c} 'a name'
+{c} "a name"
+orm_forms.{c} "a name"
+{c} a_name
+{c} AS 'a name'
+orm_forms.{c}
+`orm_forms`.`{c}`
+CAST({d} AT TIME ZONE '+00:00' AS DATETIME)
+JSON_VALUE({j}, '$.a' RETURNING UNSIGNED)

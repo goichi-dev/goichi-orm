@@ -12,7 +12,7 @@ import (
 
 type roItem struct {
 	ID   int64
-	Name string `gorm:"size:20"`
+	Name string `orm:"size=20"`
 }
 
 func (roItem) TableName() string { return "ro_items" }

@@ -10,21 +10,21 @@ import (
 
 type jsonFields struct {
 	ID     int64
-	Tags   []string          `gorm:"serializer:json"`
+	Tags   []string          `orm:"json"`
 	Meta   map[string]any    `orm:"json"`
-	Vitals vitals            `gorm:"serializer:json"`
-	Extra  *vitals           `gorm:"type:jsonb;serializer:json"`
+	Vitals vitals            `orm:"json"`
+	Extra  *vitals           `orm:"type=jsonb,json"`
 	Labels map[string]string `orm:"json" gorm:"serializer:json"`
 }
 
 func (jsonFields) TableName() string { return "json_fields" }
 
-type jsonGob struct {
+type jsonGORM struct {
 	ID   int64
-	Data []byte `gorm:"serializer:gob"`
+	Data []string `gorm:"serializer:json"`
 }
 
-func (jsonGob) TableName() string { return "json_gob" }
+func (jsonGORM) TableName() string { return "json_gorm" }
 
 type jsonKey struct {
 	ID map[string]int `orm:"pk,json"`
@@ -113,7 +113,7 @@ func TestJSONFieldMistakes(t *testing.T) {
 		typ  reflect.Type
 		want string
 	}{
-		{reflect.TypeFor[jsonGob](), `serializer "gob" is not supported`},
+		{reflect.TypeFor[jsonGORM](), "a gorm tag is not read"},
 		{reflect.TypeFor[jsonKey](), "a json field is not a key"},
 	} {
 		if _, err := modelOf(c.typ); err == nil || !strings.Contains(err.Error(), c.want) {

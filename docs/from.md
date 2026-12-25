@@ -169,18 +169,25 @@ totals, err := db.From[Visit]().Gte("day", from).
 
 - The columns are a constant, as a condition is, with values in place of `?`. Every one needs a
   field of that name, or of the name after `AS`.
-- `GroupBy` puts its columns in the `SELECT` itself, so write only the totals. For columns
+- `GroupBy` puts its columns in the `SELECT` itself, so write only the totals; one that is
+  written too is not read twice. For columns
   that the client picks: `q.Group(by).Sort(by.Sort(sort, "visits"))`, with `by` from
   [`orm.GroupBy`](reports.md#columns-the-client-picks).
 - A column next to a total that is not in `GroupBy`, as in `"name, COUNT(*)"`, is an error.
-  MariaDB and SQLite would give the name of any one row. So it is in `Having` and in the `OVER`
-  of a window. This sees the totals SQL has; around
-  a function of your own it leaves the check to the database.
+  MariaDB and SQLite would give the name of any one row. So it is in `Having`, in the `OVER`
+  of a window, and when it is a column of the table that the struct has no field for.
+- In a subquery write such a column with its table, as in
+  `(SELECT n FROM beds WHERE beds.hosp = visits.hosp)`. Without it only the database knows whose
+  column it is, and MariaDB and SQLite do not say.
+- A total that you added to the database yourself is known on Postgres only. Elsewhere its query
+  is one for `Select`.
 - `OrderBy` takes a column, or a name given with `AS`. In groups and with `DISTINCT` it takes only
   what is read. `Limit` adds the rest of the group, or of the columns of `DISTINCT`, to the
   order, so no page repeats a row.
 - `SUM`, `MAX` and the like of no rows are NULL, which is an error in an `int64`: write
   `COALESCE`, or read them into a pointer.
+- On MariaDB a time out of an expression with a value in it comes as text, which a `time.Time`
+  does not take: write `CAST(COALESCE(seen, ?) AS DATETIME(6))`.
 
 A `JOIN`, a `UNION` or a longer report is written in SQL and read with
 [`Select`](queries.md#reading-rows); there is no builder for those.

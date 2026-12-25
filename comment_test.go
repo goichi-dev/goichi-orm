@@ -9,7 +9,7 @@ type commentPatient struct {
 	ID    int64  `orm:"pk,comment=รหัส"`
 	HN    string `orm:"size=20,comment='เลข HN, ไม่ซ้ำ'"`
 	Note  string `orm:"note,size=50,default='-',comment='patient''s note; -- ok?'"`
-	Old   string `gorm:"size:10;comment:from GORM"`
+	Old   string `orm:"size=10,comment=two words"`
 	Plain string `orm:"size=10"`
 }
 
@@ -25,7 +25,7 @@ func (commentNamed) TableName() string { return "comment_named" }
 type commentBad struct {
 	ID    int64
 	Slash string `orm:"size=9,comment=a\\b"`
-	Line  string `gorm:"size:9;comment:a\nb"`
+	Line  string `orm:"size=9,comment=a\nb"`
 	UTF8  string `orm:"size=9,comment=\xff"`
 }
 
@@ -37,7 +37,7 @@ func TestDraftComments(t *testing.T) {
 		`COMMENT ON COLUMN "app"."comment_patients"."id" IS 'รหัส';`,
 		`COMMENT ON COLUMN "app"."comment_patients"."hn" IS 'เลข HN, ไม่ซ้ำ';`,
 		`COMMENT ON COLUMN "app"."comment_patients"."note" IS 'patient''s note; -- ok?';`,
-		`COMMENT ON COLUMN "app"."comment_patients"."old" IS 'from GORM';`,
+		`COMMENT ON COLUMN "app"."comment_patients"."old" IS 'two words';`,
 	} {
 		if !strings.Contains(pg, want) {
 			t.Errorf("no %s in\n%s", want, pg)
@@ -51,7 +51,7 @@ func TestDraftComments(t *testing.T) {
 		for _, want := range []string{
 			"AUTO_INCREMENT COMMENT 'รหัส',",
 			"DEFAULT '-' COMMENT 'patient''s note; -- ok?',",
-			"NOT NULL COMMENT 'from GORM',",
+			"NOT NULL COMMENT 'two words',",
 		} {
 			if !strings.Contains(my, want) {
 				t.Errorf("%s: no %s in\n%s", d, want, my)
