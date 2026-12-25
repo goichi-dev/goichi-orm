@@ -240,7 +240,7 @@ func checkTypes(t *testing.T, db *orm.DB) {
 	count("rows of the times", n, err, len(rows))
 
 	asTime := "COALESCE(last_at, ?) AS x"
-	if d := db.Dialect(); d == orm.MySQL || d == orm.MariaDB {
+	if db.Dialect() == orm.MariaDB {
 		if _, err := q.Into[time.Time](ctx, "COALESCE(last_at, ?) AS x", cut); err == nil || !strings.Contains(err.Error(), "AS DATETIME(6)") {
 			t.Errorf("a time that comes as text: %v", err)
 		}

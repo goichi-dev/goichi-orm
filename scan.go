@@ -18,6 +18,7 @@ var (
 	timeType    = reflect.TypeFor[time.Time]()
 	mapType     = reflect.TypeFor[map[string]any]()
 	binaryTypes = []string{"BYTEA", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY", "VECTOR"}
+	nullTexts   = []string{"converting NULL to ", "driver.Value type <nil> into type ", "convert <nil> (<nil>) into type ", "cannot scan NULL into "}
 )
 
 type typePlan struct {
@@ -251,13 +252,15 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 	return nil
 }
 
-// scanErr adds to database/sql's error for a NULL what to do about it.
+// scanErr adds what to do about it to the error for a NULL, which database/sql and
+// pgx word in four ways, and to the one for a time that comes as text.
 func scanErr(err error) error {
-	if strings.Contains(err.Error(), "converting NULL to ") {
+	text := err.Error()
+	if slices.ContainsFunc(nullTexts, func(s string) bool { return strings.Contains(text, s) }) {
 		return fmt.Errorf("orm: %w; a column can be NULL here, as that of a LEFT JOIN or the SUM of no rows: read it into a pointer, or write COALESCE", err)
 	}
-	if strings.Contains(err.Error(), "type []uint8 into type *time.Time") {
-		return fmt.Errorf("orm: %w; MySQL gives times as text without parseTime=true in the DSN, and with it for an expression with a value in it, such as COALESCE(at, ?): write CAST(... AS DATETIME(6))", err)
+	if strings.Contains(text, "type []uint8 into type *time.Time") {
+		return fmt.Errorf("orm: %w; MySQL and MariaDB give times as text without parseTime=true in the DSN, and MariaDB also out of an expression with a value in it, such as COALESCE(at, ?): write CAST(... AS DATETIME(6))", err)
 	}
 	return err
 }

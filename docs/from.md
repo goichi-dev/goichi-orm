@@ -131,8 +131,8 @@ totals, err := db.From[Visit]().Gte("day", from).
   order, so no page repeats a row.
 - `SUM`, `MAX` and the like of no rows are NULL, which is an error in an `int64`: write
   `COALESCE`, or read them into a pointer.
-- On MySQL and MariaDB a time out of an expression with a value in it comes as text, which a
-  `time.Time` does not take: write `CAST(COALESCE(seen, ?) AS DATETIME(6))`.
+- On MariaDB a time out of an expression with a value in it comes as text, which a `time.Time`
+  does not take: write `CAST(COALESCE(seen, ?) AS DATETIME(6))`.
 
 A `JOIN`, a `UNION` or a longer report is written in SQL and read with
 [`Select`](queries.md#reading-rows); there is no builder for those.
