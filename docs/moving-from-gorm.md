@@ -29,12 +29,13 @@ as long as the program uses GORM too, a field can have both:
 | `check:days >= 0` | `orm:"check=days >= 0"` |
 | `comment:...` | `orm:"comment=..."` |
 | `serializer:json` | `orm:"json"` |
-| `->` | `orm:"readonly"` |
+| `->`, `<-:false` | `orm:"readonly"` |
 | `-` | `orm:"-"` |
 | `<-:create` | nothing says it: name the columns in `Update` |
 | `autoCreateTime`, `autoUpdateTime` | nothing on `CreatedAt` and `UpdatedAt`. The name of the field decides, not the column's: `UpdatedAt time.Time` with `orm:"d_update"` |
 | `autoUpdateTime:false` | another name for the field: `ChangedAt time.Time` with `orm:"updated_at"` |
-| `embedded` | embed the struct without a field name |
+| `CreatedAt int64`, filled in as Unix seconds | set it yourself: only a time is filled in |
+| `embedded` | embed the struct without a field name; for an `embeddedPrefix`, name each column in it |
 | `foreignKey`, `many2many` on a field with rows | `orm:"-"`, and [`orm.Related`](queries.md#rows-that-belong-to-a-list) to read them |
 | `constraint:OnDelete:CASCADE` | on the column: `orm:"references=wards.id,ondelete=cascade"` |
 | `gorm.Model` | `ID int64`, `CreatedAt time.Time` and `UpdatedAt time.Time`; or [`orm.Model`](writing.md#ormmodel-and-who-changed-a-row), which also has who |
