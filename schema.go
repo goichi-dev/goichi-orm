@@ -83,8 +83,7 @@ type dbIndex struct {
 // column without a default that the struct does not write, a primary key
 // that differs, a database-numbered key without a default, a declared unique
 // key the table does not have, a declared index no index of the table covers
-// (the same columns in the same order, direction and method, under any name; one with
-// GORM options such as where or expression is looked up by name), and on
+// (the same columns in the same order, direction and method, under any name), and on
 // MySQL and MariaDB a unique key of the
 // table the struct does not declare, since there any unique key starts an
 // upsert's update, an sql_mode that is not strict, and a column that takes the
@@ -283,13 +282,9 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 	}
 	for xi, ix := range m.indexes {
 		method, ok := methodIn(db.dialect, ix.methods)
-		if ix.opaque || !ok {
+		if !ok {
 			if !slices.ContainsFunc(have, func(h dbPlainIndex) bool { return same(h.name, ix.name) }) {
-				why := "its GORM options (where, expression and the like) are not written by this package"
-				if !ok {
-					why = fmt.Sprintf("%s has no %s index, so this package does not write it", db.dialect, strings.Join(ix.methods, " or "))
-				}
-				problems = append(problems, problem{text: fmt.Sprintf("index %s is missing; %s, so create it by hand", ix.name, why)})
+				problems = append(problems, problem{text: fmt.Sprintf("index %s is missing; %s has no %s index, so this package does not write it, so create it by hand", ix.name, db.dialect, strings.Join(ix.methods, " or "))})
 			}
 			continue
 		}
@@ -400,7 +395,7 @@ func normalizeExpr(s string) string {
 // nothing and needs the same unique index an Upsert does.
 func (m *model) checkUpserts(ctx context.Context, db *DB, problems []problem, missing map[int]bool) ([]problem, error) {
 	for ui, u := range m.uniques {
-		if u.pk || u.opaque {
+		if u.pk {
 			continue
 		}
 		if slices.ContainsFunc(u.parts, func(p keyPart) bool { return missing[p.col] }) {
@@ -478,7 +473,7 @@ func (m *model) checkMySQLUniques(d Dialect, indexes []dbIndex, problems []probl
 				matched[i], found = true, true
 			}
 		}
-		if !found && !u.opaque {
+		if !found {
 			problems = append(problems, problem{text: fmt.Sprintf("no unique index matches %s", m.describe(u)), fix: fixUnique, ref: ui})
 		}
 	}
@@ -500,9 +495,6 @@ func (m *model) checkCollations(ctx context.Context, db *DB, cols []dbColumn, pr
 	byCollation := map[string][]use{}
 	var order []string
 	for _, u := range m.uniques {
-		if u.opaque {
-			continue
-		}
 		for _, p := range u.parts {
 			c := m.cols[p.col]
 			if !isText(m.typ.FieldByIndex(c.index).Type) {

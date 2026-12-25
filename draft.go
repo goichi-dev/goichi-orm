@@ -75,7 +75,7 @@ type colSpec struct {
 //
 // Column types come from the Go types (*T and sql.Null types are NULL-able,
 // everything else NOT NULL), or from the tag options type, size, notnull and
-// default, as in `orm:"price,type=numeric(10,2),default=0"`, or GORM's. A column added to an existing table gets a DEFAULT of its zero
+// default, as in `orm:"price,type=numeric(10,2),default=0"`. A column added to an existing table gets a DEFAULT of its zero
 // value when it is NOT NULL, so rows already there can take it. A comment is
 // written with a new column; the comment of an existing one is left alone, and
 // neither Draft nor Check reports that it differs.
@@ -342,17 +342,9 @@ func (dr *draft) createTable(m *model) {
 		if u.pk {
 			continue
 		}
-		if u.opaque {
-			dr.todo(m, "unique key %s uses a GORM where or expression; write it by hand, or declare it with Indexes()", u.name)
-			continue
-		}
 		dr.createUnique(m, ui)
 	}
-	for xi, ix := range m.indexes {
-		if ix.opaque {
-			dr.todo(m, "index %s uses GORM options this package does not write (where, expression and the like); write it by hand", ix.name)
-			continue
-		}
+	for xi := range m.indexes {
 		dr.createIndex(m, xi)
 	}
 	if dr.d.kind == kindSQLite {
@@ -440,10 +432,6 @@ func (dr *draft) addColumn(m *model, ci int) {
 
 func (dr *draft) createUnique(m *model, ui int) {
 	u := m.uniques[ui]
-	if u.opaque {
-		dr.todo(m, "unique key %s uses a GORM where or expression; write it by hand, or declare it with Indexes()", u.name)
-		return
-	}
 	if dr.taken[u.name] {
 		dr.todo(m, "index %s already exists but is not %s; drop or rename it by hand, then draft again", u.name, m.describe(u))
 		return
@@ -554,7 +542,7 @@ func (m *model) takenIndexNames(ctx context.Context, db *DB, problems []problem)
 	schema, table := splitTable(db.dialect, m.table)
 	taken := map[string]bool{}
 	for _, u := range slices.Concat(m.uniques, m.indexes) {
-		if u.pk || u.opaque {
+		if u.pk {
 			continue
 		}
 		var (
@@ -661,12 +649,7 @@ func (dr *draft) column(m *model, ci int) colSpec {
 	spec.typ, spec.def = c.tag.typ, c.tag.def
 	size := 0
 	if c.tag.size != "" {
-		n, err := strconv.Atoi(c.tag.size)
-		if err != nil || n <= 0 {
-			spec.todo = fmt.Sprintf("column %s: size %q is not a positive number", c.name, c.tag.size)
-			return spec
-		}
-		size = n
+		size, _ = strconv.Atoi(c.tag.size)
 	}
 	for _, s := range []string{spec.typ, spec.def} {
 		if strings.ContainsAny(s, ";") || strings.Contains(s, "--") || strings.Contains(s, "/*") {

@@ -169,8 +169,8 @@ silently inserts a duplicate row.
   keys that exist. No columns means the primary key, which is an error when
   the database numbers it (every row would be inserted).
 - Declare unique keys with `orm:"unique"`, `orm:"unique=name"` for a
-  multi-column one, GORM's `unique` / `uniqueIndex[:name]`, or an
-  `Indexes() []orm.Index` method for what tags cannot say:
+  multi-column one, or an `Indexes() []orm.Index` method for what tags
+  cannot say:
 
   ```go
   func (Login) Indexes() []orm.Index {
@@ -184,8 +184,6 @@ silently inserts a duplicate row.
 
   and target those with `OnConflictIndex("logins_email_idx")`. Search with
   the same expression (`WHERE lower(email) = lower(?)`) so the index is used.
-  A GORM `uniqueIndex` with `where:` or `expression:` must be redeclared in
-  `Indexes()` to be a target.
 - `DoUpdate(columns...)` writes only those columns; `DoUpdateAll()` all but
   the key, the conflict columns, `CreatedAt`, `CreatedBy` and read-only ones;
   `UpdatedAt` is written in both. `DoNothing()` keeps the existing row.

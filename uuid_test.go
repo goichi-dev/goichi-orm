@@ -17,7 +17,7 @@ type uuidRow struct {
 func (uuidRow) TableName() string { return "uuid_rows" }
 
 type uuidText struct {
-	ID   string `gorm:"type:uuid;default:gen_random_uuid();primaryKey"`
+	ID   string `orm:"pk,type=uuid,default=gen_random_uuid()"`
 	Name string
 }
 

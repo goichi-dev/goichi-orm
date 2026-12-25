@@ -38,8 +38,8 @@ type fieldRef struct {
 }
 
 // Select runs a query and returns every row as a T: a struct (columns go to
-// fields by the name in their `orm` or `db` tag, then `gorm:"column:..."`, then
-// the field name in snake_case), a pointer to one, a single-column value such as int64,
+// fields by the name in their `orm` or `db` tag, or else the field name in
+// snake_case), a pointer to one, a single-column value such as int64,
 // string or time.Time, or a pointer to that, which is nil for NULL, or a
 // map[string]any keyed by column name. A column that
 // has no field is an error, not dropped, and so is one returned twice, as SELECT *
@@ -309,6 +309,9 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 		if tag.skip {
 			continue
 		}
+		if err != nil && (f.IsExported() || f.Anonymous) {
+			return fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
+		}
 		if f.Anonymous && !tag.tagged {
 			ft := f.Type
 			if ft.Kind() == reflect.Struct && ft != timeType && !reflect.PointerTo(ft).Implements(scannerType) {
@@ -323,9 +326,6 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 				return fmt.Errorf("orm: %s.%s: %w", t, f.Name, errHidden)
 			}
 			continue
-		}
-		if err != nil {
-			return fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
 		}
 		key := strings.ToLower(tag.name)
 		ref := fieldRef{index: index, depth: len(index), json: tag.json}

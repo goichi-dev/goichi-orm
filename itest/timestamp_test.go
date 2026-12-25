@@ -13,8 +13,8 @@ import (
 type stamped struct {
 	ID     int64
 	Name   string
-	SeenAt time.Time  `gorm:"type:timestamp(6)"`
-	LeftAt *time.Time `gorm:"type:timestamp(6)"`
+	SeenAt time.Time  `orm:"type=timestamp(6)"`
+	LeftAt *time.Time `orm:"type=timestamp(6)"`
 	EndsAt *time.Time `orm:"type=timestamp"`
 }
 
@@ -32,7 +32,7 @@ func (stampedReadOnly) TableName() string { return "orm_stamped" }
 type stampedByTag struct {
 	ID     int64
 	Name   string
-	SeenAt time.Time `gorm:"type:timestamp(6);default:CURRENT_TIMESTAMP(6) on update CURRENT_TIMESTAMP(6)"`
+	SeenAt time.Time `orm:"type=timestamp(6),default=CURRENT_TIMESTAMP(6) on update CURRENT_TIMESTAMP(6)"`
 }
 
 func (stampedByTag) TableName() string { return "orm_stamped" }

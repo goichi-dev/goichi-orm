@@ -13,6 +13,9 @@ var (
 	// errHidden is for an orm tag on a field reflection cannot set, which would
 	// otherwise do nothing.
 	errHidden = errors.New("has an orm tag but is not exported")
+	// errGORM is for a field that only GORM's tag speaks of. Passed over in silence, a
+	// primaryKey would be missing from the key and a "-" would be a column.
+	errGORM = errors.New("a gorm tag is not read; say the same in an orm tag, such as orm:\"pk\" for primaryKey and orm:\"-\" for -")
 	// indexTypes are the index methods an orm tag takes: those built into
 	// Postgres, MySQL's fulltext and spatial, ngram (a MySQL fulltext index
 	// that splits text without spaces, such as Thai, into pieces of two
@@ -21,7 +24,7 @@ var (
 	indexTypes = []string{"btree", "hash", "gin", "gist", "spgist", "brin", "fulltext", "ngram", "spatial", "bloom", "hnsw", "ivfflat", "rum"}
 )
 
-// fieldTag is what the orm, db and gorm tags of a field say together.
+// fieldTag is what the orm and db tags of a field say together.
 type fieldTag struct {
 	name     string
 	tagged   bool
@@ -41,34 +44,27 @@ type fieldTag struct {
 	refs     []refTag
 	onDelete string
 	check    string
-	chkName  string
 	uniques  []uniqueTag
 	indexes  []indexTag
-
-	serializer string
 }
 
 type uniqueTag struct {
-	group    string
-	opaque   bool
-	priority int
-	pos      int
-	desc     bool
+	group string
+	pos   int
+	desc  bool
 }
 
 type indexTag struct {
-	group    string
-	priority int
-	pos      int
-	desc     bool
-	methods  []string
-	opaque   bool
+	group   string
+	pos     int
+	desc    bool
+	methods []string
 }
 
 // readTag reads `orm:"name,option,..."`. The db tag, which sqlx reads too, has
-// the same form and adds to it; the gorm tag fills in what neither says. In
-// the orm tag the name may be left out, so `orm:"pk"` is an option; a column
-// with the name of an option is named in the db tag.
+// the same form and adds to it. In the orm tag the name may be left out, so
+// `orm:"pk"` is an option; a column with the name of an option is named in the
+// db tag. A gorm tag is not read, and is an error without an orm tag beside it.
 func readTag(f reflect.StructField) (fieldTag, error) {
 	var t fieldTag
 	own, hasOwn := f.Tag.Lookup("orm")
@@ -77,6 +73,9 @@ func readTag(f reflect.StructField) (fieldTag, error) {
 	if own == "-" || (!hasOwn && db == "-") {
 		t.skip = true
 		return t, nil
+	}
+	if !hasOwn && f.Tag.Get("gorm") != "" {
+		return t, errGORM
 	}
 	if hasOwn {
 		parts, err := splitTag(own)
@@ -106,10 +105,6 @@ func readTag(f reflect.StructField) (fieldTag, error) {
 		if err := t.options("db", parts[1:]); err != nil {
 			return t, err
 		}
-	}
-	t.readGORM(f)
-	if t.serializer != "" {
-		return t, fmt.Errorf("GORM serializer %q is not supported; json is", t.serializer)
 	}
 	if t.name == "" {
 		t.name = snakeCase(f.Name)
@@ -262,7 +257,7 @@ func unquoteComment(v string) (string, error) {
 // and unique=. The position is where the column goes in the index, from 1;
 // columns without one fill the places left in field order. Each type, such as
 // gin or fulltext, is an index method; a database takes the first one it has.
-// Only known types are taken, so a typo is an error; GORM's type: takes any.
+// Only known types are taken, so a typo is an error.
 func indexRef(k, v string) (name string, pos int, desc bool, methods []string, err error) {
 	fail := func(format string, args ...any) (string, int, bool, []string, error) {
 		return "", 0, false, nil, fmt.Errorf("tag option %s=%s: "+format, append([]any{k, v}, args...)...)
@@ -299,125 +294,6 @@ func indexRef(k, v string) (name string, pos int, desc bool, methods []string, e
 		}
 	}
 	return name, pos, desc, methods, nil
-}
-
-func isMethodName(s string) bool {
-	return s != "" && s[0] >= 'a' && s[0] <= 'z' && strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
-}
-
-func (t *fieldTag) readGORM(f reflect.StructField) {
-	for part := range strings.SplitSeq(f.Tag.Get("gorm"), ";") {
-		k, v, hasValue := strings.Cut(strings.TrimSpace(part), ":")
-		v = strings.TrimSpace(v)
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "-":
-			if !t.tagged && (!hasValue || v == "all") {
-				t.skip = true
-			}
-		case "column":
-			if t.name == "" {
-				t.name = v
-			}
-		case "primarykey", "primary_key":
-			t.pk = true
-		case "->":
-			t.readOnly = true
-		case "serializer":
-			if strings.EqualFold(v, "json") {
-				t.json = true
-			} else {
-				t.serializer = v
-			}
-		case "not null":
-			t.notNull = true
-		case "type":
-			if t.typ == "" {
-				t.typ = v
-			}
-		case "size":
-			if t.size == "" {
-				t.size = v
-			}
-		case "default":
-			if t.def == "" {
-				t.def = v
-			}
-		case "comment":
-			if t.comment == "" {
-				t.comment = v
-			}
-		case "check":
-			if t.check == "" {
-				name, cond, named := strings.Cut(v, ",")
-				if named && isIdentifier(strings.TrimSpace(name)) {
-					t.chkName, v = strings.TrimSpace(name), strings.TrimSpace(cond)
-				}
-				t.check = v
-			}
-		case "unique":
-			t.uniques = append(t.uniques, uniqueTag{})
-		case "uniqueindex":
-			t.readGORMIndex(v + ",unique")
-		case "index":
-			t.readGORMIndex(v)
-		}
-	}
-}
-
-// readGORMIndex reads GORM's index:name,option:value,... An index with
-// unique is a unique key. priority orders the columns of a composite index
-// (GORM's default is 10); sort is asc or desc; type is the index method and
-// class FULLTEXT or SPATIAL the MySQL kind of index. Anything else, such as
-// where, expression, another class or length, makes the index one this
-// package only checks by name.
-func (t *fieldTag) readGORMIndex(v string) {
-	group, rest, _ := strings.Cut(v, ",")
-	ix := indexTag{group: strings.TrimSpace(group), priority: 10}
-	unique := false
-	for opt := range strings.SplitSeq(rest, ",") {
-		k, val, _ := strings.Cut(strings.TrimSpace(opt), ":")
-		val = strings.TrimSpace(val)
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "":
-		case "unique":
-			unique = true
-		case "priority":
-			n, err := strconv.Atoi(val)
-			if err != nil {
-				ix.opaque = true
-				continue
-			}
-			ix.priority = n
-		case "sort":
-			switch strings.ToLower(val) {
-			case "asc":
-			case "desc":
-				ix.desc = true
-			default:
-				ix.opaque = true
-			}
-		case "type":
-			if m := strings.ToLower(val); isMethodName(m) {
-				ix.methods = append(ix.methods, m)
-			} else {
-				ix.opaque = true
-			}
-		case "class":
-			switch m := strings.ToLower(val); m {
-			case "fulltext", "spatial":
-				ix.methods = append(ix.methods, m)
-			default:
-				ix.opaque = true
-			}
-		default:
-			ix.opaque = true
-		}
-	}
-	if unique {
-		t.uniques = append(t.uniques, uniqueTag{group: ix.group, opaque: ix.opaque || len(ix.methods) > 0, priority: ix.priority, desc: ix.desc})
-		return
-	}
-	t.indexes = append(t.indexes, ix)
 }
 
 // splitTag splits at commas outside parentheses and quotes, so numeric(10,2)

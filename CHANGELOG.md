@@ -49,6 +49,11 @@ version is bumped for breaking changes.
 
 ### Changed
 
+- **Breaking:** GORM's struct tags are no longer read. Only part of them was, so
+  `autoUpdateTime:false` or `<-:create` did nothing, without a word. A field with a `gorm` tag and
+  no `orm` tag is now an error the first time its struct is used, and one with both goes by the
+  `orm` tag alone. [Moving from GORM](docs/moving-from-gorm.md#tags) has the `orm` option for
+  each of GORM's.
 - The error for a NULL read into a field that cannot hold one says what to do about it, and so
   does the one for a time that MySQL or MariaDB gives as text.
 - `Check` reports a column that takes the current time by itself on MySQL and MariaDB: one with

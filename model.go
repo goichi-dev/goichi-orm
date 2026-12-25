@@ -73,13 +73,11 @@ type uniqueKey struct {
 	where   string
 	methods []string
 	pk      bool
-	opaque  bool
 }
 
 type keyPart struct {
 	col  int
 	fn   string
-	prio int
 	pos  int
 	desc bool
 }
@@ -183,7 +181,7 @@ func buildModel(t reflect.Type) *model {
 		}
 	}
 	if len(m.pk) == 0 {
-		m.err = fmt.Errorf("orm: %s has no primary key; tag it orm:\"pk\" or gorm:\"primaryKey\", or name it ID", t)
+		m.err = fmt.Errorf("orm: %s has no primary key; tag it orm:\"pk\", or name it ID", t)
 		return m
 	}
 	if len(m.pk) == 1 {
@@ -271,6 +269,10 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 		if tag.skip {
 			continue
 		}
+		if err != nil && (f.IsExported() || f.Anonymous) {
+			m.err = fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
+			return
+		}
 		if f.Anonymous && !tag.tagged && f.Type.Kind() == reflect.Struct && f.Type != timeType && !reflect.PointerTo(f.Type).Implements(scannerType) {
 			m.collect(f.Type, index)
 			continue
@@ -281,10 +283,6 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 				return
 			}
 			continue
-		}
-		if err != nil {
-			m.err = fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
-			return
 		}
 		if tag.json && (tag.pk || tag.version || isJSON(f.Type)) {
 			m.err = fmt.Errorf("orm: %s.%s: a json field is not a key, a version or an orm.JSON", t, f.Name)
@@ -334,36 +332,34 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 }
 
 func (m *model) addUnique(u uniqueTag, ci int) {
-	group, opaque := u.group, u.opaque
-	part := keyPart{col: ci, prio: u.priority, pos: u.pos, desc: u.desc}
-	if group == "" {
-		for _, u := range m.uniques {
-			if !opaque && !u.opaque && u.name == "" && len(u.parts) == 1 && u.parts[0].col == ci {
+	part := keyPart{col: ci, pos: u.pos, desc: u.desc}
+	if u.group == "" {
+		for _, k := range m.uniques {
+			if k.name == "" && len(k.parts) == 1 && k.parts[0].col == ci {
 				return
 			}
 		}
-		m.uniques = append(m.uniques, uniqueKey{parts: []keyPart{part}, opaque: opaque})
+		m.uniques = append(m.uniques, uniqueKey{parts: []keyPart{part}})
 		return
 	}
-	key := strings.ToLower(group)
+	key := strings.ToLower(u.group)
 	if i, ok := m.groups[key]; ok {
 		m.uniques[i].parts = append(m.uniques[i].parts, part)
-		m.uniques[i].opaque = m.uniques[i].opaque || opaque
 		return
 	}
 	m.groups[key] = len(m.uniques)
-	m.uniques = append(m.uniques, uniqueKey{name: group, parts: []keyPart{part}, opaque: opaque})
+	m.uniques = append(m.uniques, uniqueKey{name: u.group, parts: []keyPart{part}})
 }
 
 func (m *model) addIndex(ix indexTag, ci int) error {
-	part := keyPart{col: ci, prio: ix.priority, pos: ix.pos, desc: ix.desc}
+	part := keyPart{col: ci, pos: ix.pos, desc: ix.desc}
 	if ix.group == "" {
 		for _, u := range m.indexes {
-			if !ix.opaque && !u.opaque && u.name == "" && slices.Equal(u.methods, ix.methods) && len(u.parts) == 1 && u.parts[0].col == ci {
+			if u.name == "" && slices.Equal(u.methods, ix.methods) && len(u.parts) == 1 && u.parts[0].col == ci {
 				return nil
 			}
 		}
-		m.indexes = append(m.indexes, uniqueKey{parts: []keyPart{part}, methods: ix.methods, opaque: ix.opaque})
+		m.indexes = append(m.indexes, uniqueKey{parts: []keyPart{part}, methods: ix.methods})
 		return nil
 	}
 	key := strings.ToLower(ix.group)
@@ -377,11 +373,10 @@ func (m *model) addIndex(ix indexTag, ci int) error {
 			return fmt.Errorf("index %s is given two types, %s and %s", ix.group, strings.Join(u.methods, ":"), strings.Join(ix.methods, ":"))
 		}
 		u.parts = append(u.parts, part)
-		u.opaque = u.opaque || ix.opaque
 		return nil
 	}
 	m.igroups[key] = len(m.indexes)
-	m.indexes = append(m.indexes, uniqueKey{name: ix.group, parts: []keyPart{part}, methods: ix.methods, opaque: ix.opaque})
+	m.indexes = append(m.indexes, uniqueKey{name: ix.group, parts: []keyPart{part}, methods: ix.methods})
 	return nil
 }
 
@@ -461,7 +456,6 @@ func (m *model) declaredIndexes(t reflect.Type) error {
 	}
 	table := m.table[strings.LastIndexByte(m.table, '.')+1:]
 	name := func(u *uniqueKey) error {
-		slices.SortStableFunc(u.parts, func(a, b keyPart) int { return a.prio - b.prio })
 		if err := placeParts(u.name, u.parts); err != nil {
 			return fmt.Errorf("orm: %s: %w", t, err)
 		}
@@ -473,9 +467,6 @@ func (m *model) declaredIndexes(t reflect.Type) error {
 			names[j] = m.cols[p.col].name
 		}
 		u.name = table + "_" + strings.Join(names, "_") + "_idx"
-		if u.opaque {
-			u.name = "idx_" + table + "_" + strings.Join(names, "_")
-		}
 		return nil
 	}
 	for i := range m.uniques {
@@ -488,7 +479,7 @@ func (m *model) declaredIndexes(t reflect.Type) error {
 		if err := name(&ix); err != nil {
 			return err
 		}
-		if !ix.opaque && len(ix.methods) == 0 && slices.ContainsFunc(m.uniques, func(u uniqueKey) bool { return !u.opaque && sameColumns(u.parts, ix.parts) }) {
+		if len(ix.methods) == 0 && slices.ContainsFunc(m.uniques, func(u uniqueKey) bool { return sameColumns(u.parts, ix.parts) }) {
 			continue
 		}
 		for _, u := range slices.Concat(m.uniques, plain) {
