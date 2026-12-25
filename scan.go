@@ -39,7 +39,8 @@ type fieldRef struct {
 // Select runs a query and returns every row as a T: a struct (columns go to
 // fields by the name in their `orm` or `db` tag, then `gorm:"column:..."`, then
 // the field name in snake_case), a pointer to one, a single-column value such as int64,
-// string or time.Time, or a map[string]any keyed by column name. A column that
+// string or time.Time, or a pointer to that, which is nil for NULL, or a
+// map[string]any keyed by column name. A column that
 // has no field is an error, not dropped, and so is one returned twice, as SELECT *
 // of a JOIN does with id.
 //
@@ -255,6 +256,9 @@ func scanErr(err error) error {
 	if strings.Contains(err.Error(), "converting NULL to ") {
 		return fmt.Errorf("orm: %w; a column can be NULL here, as that of a LEFT JOIN or the SUM of no rows: read it into a pointer, or write COALESCE", err)
 	}
+	if strings.Contains(err.Error(), "type []uint8 into type *time.Time") {
+		return fmt.Errorf("orm: %w; MySQL gives times as text without parseTime=true in the DSN, and with it for an expression with a value in it, such as COALESCE(at, ?): write CAST(... AS DATETIME(6))", err)
+	}
 	return err
 }
 
@@ -285,7 +289,7 @@ func planFor(t reflect.Type) *typePlan {
 		base = t.Elem()
 	}
 	if base.Kind() != reflect.Struct || base == timeType || reflect.PointerTo(base).Implements(scannerType) {
-		p.scalar = true
+		p.scalar, p.ptr = true, false
 	} else {
 		p.fields = make(map[string]fieldRef)
 		p.err = collectFields(base, nil, p.fields)

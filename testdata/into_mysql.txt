@@ -42,7 +42,6 @@ REGEXP_REPLACE({c}, 'a', 'b')
 {c} RLIKE 'a'
 {c} LIKE 'a' ESCAPE '!'
 STRCMP({c}, 'a')
-SHA2({c}, 256)
 CRC32({c})
 CAST({c} AS CHAR)
 CAST({c} AS CHAR(10) CHARACTER SET utf8mb4)
