@@ -14,12 +14,12 @@ var (
 	totalNames = []string{
 		"COUNT", "SUM", "MIN", "MAX", "AVG", "TOTAL", "ANY_VALUE", "GROUP_CONCAT", "STRING_AGG", "ARRAY_AGG",
 		"JSON_AGG", "JSONB_AGG", "JSON_OBJECT_AGG", "JSONB_OBJECT_AGG", "JSON_ARRAYAGG", "JSON_OBJECTAGG",
-		"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT", "BIT_AND", "BIT_OR", "BIT_XOR", "BOOL_AND", "BOOL_OR", "EVERY",
+		"JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT", "JSONB_GROUP_ARRAY", "JSONB_GROUP_OBJECT", "BIT_AND", "BIT_OR", "BIT_XOR", "BOOL_AND", "BOOL_OR", "EVERY",
 		"STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP",
-		"PERCENTILE_CONT", "PERCENTILE_DISC", "MODE",
+		"MEDIAN", "PERCENTILE", "PERCENTILE_CONT", "PERCENTILE_DISC", "MODE", "ST_COLLECT",
 	}
-	// plainNames are what can stand before a parenthesis without making one value
-	// of many rows of what is inside.
+	// plainNames are what can stand before a parenthesis on Postgres without making
+	// one value of many rows of what is inside.
 	plainNames = []string{
 		"AND", "OR", "NOT", "IN", "CASE", "WHEN", "THEN", "ELSE", "BETWEEN", "LIKE", "DISTINCT",
 		"ABS", "CAST", "CEIL", "CEILING", "CHAR_LENGTH", "COALESCE", "CONCAT", "CONCAT_WS", "DATE", "DATE_FORMAT",
@@ -27,6 +27,23 @@ var (
 		"REPLACE", "RIGHT", "ROUND", "STRFTIME", "SUBSTR", "SUBSTRING", "TO_CHAR", "TRIM", "UPPER", "YEAR", "MONTH", "DAY",
 	}
 	afterColumns = []string{"SELECT", "FROM", "WHERE", "GROUP", "HAVING", "WINDOW", "ORDER", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT", "INTO"}
+	// beforeValue are the words of SQL that can stand where a value begins, and
+	// ownValues are values themselves. Neither is a column.
+	beforeValue = []string{"ALL", "AND", "BETWEEN", "CASE", "DISTINCT", "ELSE", "FOR", "FROM", "IN", "IS", "LIKE", "NOT", "OR", "THEN", "TO", "WHEN", "WHERE"}
+	ownValues   = []string{
+		"NULL", "TRUE", "FALSE", "UNKNOWN", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "CURRENT_ROLE",
+		"LOCALTIME", "LOCALTIMESTAMP", "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP",
+	}
+	// beforeText are words that make one value with the text after them.
+	beforeText = []string{"DATE", "TIME", "TIMESTAMP", "INTERVAL", "BINARY", "B", "N", "X", "LEADING", "TRAILING", "BOTH", "ROWS", "RANGE", "GROUPS"}
+	// endValue are words after a value that leave it one.
+	endValue = []string{"NOT", "END", "ASC", "DESC", "ISNULL", "NOTNULL", "PRECEDING", "FOLLOWING", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR"}
+	// afterTable are what can stand after a table that has no other name.
+	afterTable = []string{
+		"WHERE", "ON", "USING", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL", "STRAIGHT_JOIN", "GROUP", "HAVING",
+		"ORDER", "LIMIT", "OFFSET", "FETCH", "UNION", "EXCEPT", "INTERSECT", "WINDOW", "FOR", "LOCK", "INDEXED", "NOT", "USE",
+		"FORCE", "IGNORE", "PARTITION", "TABLESAMPLE",
+	}
 )
 
 // Into reads columns of the rows into another struct, or into one value a row:
@@ -67,7 +84,8 @@ func (t Table[T]) IntoOne[R any](ctx context.Context, columns constSQL, args ...
 }
 
 // GroupBy makes one row of all rows alike in these columns of T, "hosp" or several
-// with a comma, for Into and IntoOne, which read them before the totals:
+// with a comma, for Into and IntoOne, which read them before the totals unless they
+// are written there:
 //
 //	type HospTotal struct {
 //		Hosp   string
@@ -159,7 +177,7 @@ func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []a
 	if err := t.oneValue(m, r); err != nil {
 		return "", nil, err
 	}
-	if err := t.oneInGroup(m, t.having); err != nil {
+	if err := t.oneInGroup(m, r, t.having); err != nil {
 		return "", nil, err
 	}
 	lock, err := t.lock.sql(d)
@@ -174,27 +192,23 @@ func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []a
 		return "", nil, err
 	}
 
-	var group strings.Builder
-	for i, ci := range t.group {
-		if i > 0 {
-			group.WriteString(", ")
+	var group, list []string
+	for _, ci := range t.group {
+		group = append(group, m.cols[ci].quoted.in(d))
+		if !slices.Contains(r.plain, ci) {
+			list = append(list, m.cols[ci].quoted.in(d))
 		}
-		group.WriteString(m.cols[ci].quoted.in(d))
 	}
-	list := group.String()
 	if r.text != "" {
-		if list != "" {
-			list += ", "
-		}
-		list += r.text
+		list = append(list, r.text)
 	}
-	query, where, _, err := tableQuery[T](t.db, list, []Filter{t.where})
+	query, where, _, err := tableQuery[T](t.db, strings.Join(list, ", "), []Filter{t.where})
 	if err != nil {
 		return "", nil, err
 	}
 	args = append(slices.Clone(args), where...)
 	if len(t.group) > 0 {
-		query += " GROUP BY " + group.String()
+		query += " GROUP BY " + strings.Join(group, ", ")
 	}
 	if !t.having.Empty() {
 		query += " HAVING ?"
@@ -235,8 +249,11 @@ func (t Table[T]) oneValue(m *model, r *readList) error {
 	}
 	for _, ci := range r.cols {
 		if !slices.Contains(t.group, ci) {
-			return fmt.Errorf("orm: column %s has many values in a total; add it to GroupBy, or write MAX(%[1]s) or the like", m.cols[ci].name)
+			return fmt.Errorf("orm: column %s has many values in a total; add it to GroupBy, or write MAX(%[1]s) or the like, or the whole query for Select", m.cols[ci].name)
 		}
+	}
+	if len(r.others) > 0 {
+		return fmt.Errorf("orm: %s has no field for %q, which may have many values in a total; add the field and name it in GroupBy, write MAX(%[2]s) or the like, or the whole query for Select", m.typ, r.others[0])
 	}
 	if r.all {
 		return errors.New("orm: * has many values in a total; name the columns in GroupBy")
@@ -251,7 +268,7 @@ func (t Table[T]) byKey(m *model) bool {
 
 // oneInGroup is oneValue for the conditions of Having. SQLite would compare the
 // value of any one row of the group.
-func (t Table[T]) oneInGroup(m *model, having Filter) error {
+func (t Table[T]) oneInGroup(m *model, r *readList, having Filter) error {
 	if t.byKey(m) {
 		return nil
 	}
@@ -265,7 +282,7 @@ func (t Table[T]) oneInGroup(m *model, having Filter) error {
 		}
 		for _, v := range c.args {
 			if f, ok := asFragment(v); ok && f.kind == filterFragment {
-				if err := t.oneInGroup(m, f.filter); err != nil {
+				if err := t.oneInGroup(m, r, f.filter); err != nil {
 					return err
 				}
 			}
@@ -280,6 +297,11 @@ func (t Table[T]) oneInGroup(m *model, having Filter) error {
 		for _, ci := range l.r.cols {
 			if !slices.Contains(t.group, ci) {
 				return fmt.Errorf("orm: Having(%q): column %s has many values in a group; write MAX(%[2]s) or the like, or use Where for a condition on the rows", string(c.text), m.cols[ci].name)
+			}
+		}
+		for _, name := range l.r.others {
+			if !slices.ContainsFunc(r.renamed, func(s string) bool { return strings.EqualFold(s, name) }) {
+				return fmt.Errorf("orm: Having(%q): %s has no field for %q, which may have many values in a group; write MAX(%[3]s) or the like, or use Where for a condition on the rows", string(c.text), m.typ, name)
 			}
 		}
 	}
@@ -358,8 +380,12 @@ type readList struct {
 	names []string
 	// renamed are the names given with AS.
 	renamed []string
+	// plain are the columns of the table that are read as they are.
+	plain []int
 	// cols are the columns of the table that stand outside a total.
-	cols     []int
+	cols []int
+	// others are names there that are no column of T.
+	others   []string
 	totals   bool
 	distinct bool
 	all      bool
@@ -394,7 +420,16 @@ func (m *model) readColumns(d Dialect, text string, args []any, grouped bool) (*
 	case len(args) != len(p.params):
 		return nil, fmt.Errorf("orm: %d values given for %d placeholders", len(args), len(p.params))
 	}
-	if err := (&listReader{d: d, m: m, r: r}).list(r.text); err != nil {
+	if err := m.checkFilters(args); err != nil {
+		return nil, err
+	}
+	read := text
+	if !singleValues(args) {
+		if read, _, err = p.build(d, func(i int, _ string) (any, error) { return args[i], nil }); err != nil {
+			return nil, err
+		}
+	}
+	if err := (&listReader{d: d, m: m, r: r}).list(read); err != nil {
 		return nil, err
 	}
 	if r.distinct && grouped {
@@ -555,6 +590,9 @@ func (l *listReader) item(item []listToken) {
 	case last.kind == 'w' && !slices.ContainsFunc(item, func(t listToken) bool { return t.kind != 'w' && t.kind != '.' }) &&
 		(n == 1 || item[n-2].kind == '.'):
 		name = l.named(last)
+		if ci, ok := l.m.byName[strings.ToLower(last.text)]; ok {
+			l.r.plain = append(l.r.plain, ci)
+		}
 	}
 	l.r.names = append(l.r.names, name)
 	l.scan(item, true)
@@ -568,8 +606,10 @@ func (l *listReader) named(t listToken) string {
 	return t.text
 }
 
-// scan looks for totals, and for the columns outside them. alone is not set in a
-// function that is not known, which may make one value of many rows.
+// scan looks for totals, and for the columns outside them: the words that stand where
+// a value begins. alone is not set in a function that is not known on Postgres, which
+// may make one value of many rows, and which refuses a column with many by itself.
+// On the others such a column is an error here.
 func (l *listReader) scan(all []listToken, alone bool) {
 	at := func(i int) listToken {
 		if i < 0 || i >= len(all) {
@@ -577,34 +617,131 @@ func (l *listReader) scan(all []listToken, alone bool) {
 		}
 		return all[i]
 	}
-	for i, tok := range all {
-		switch prev, next := at(i-1), at(i+1); tok.kind {
-		case '(':
+	value := false // the token before ends a value
+	for i := 0; i < len(all); i++ {
+		tok, prev, next := all[i], at(i-1), at(i+1)
+		column := false
+		switch {
+		case tok.kind == '(':
 			l.parenthesis(tok.text, prev, all[i+1:], alone)
-		case 'w':
-			ci, ok := l.m.byName[strings.ToLower(tok.text)]
-			if ok && alone && next.kind != '(' && next.kind != '.' && next.kind != 'v' && prev.kind != ':' && !prev.is("AS") {
-				l.r.cols = append(l.r.cols, ci)
+			value = true
+		case tok.kind != 'w':
+			value = tok.kind == 'v'
+		case next.kind == '(' || next.kind == '.':
+			value = false
+		case prev.kind == '.':
+			column = true
+		case prev.kind == ':' || prev.kind == '@':
+			value = true
+		case tok.is("AS") || value && tok.is("RETURNING"):
+			for i+1 < len(all) && all[i+1].kind != ',' {
+				i++
+			}
+		case tok.is("ORDER", "PARTITION") && next.is("BY"):
+			i++
+			value = false
+		case value && tok.is(endValue...):
+		case value && tok.is("COLLATE", "USING", "NULLS"):
+			i++
+		case value && tok.is("EXCLUDE"):
+			return
+		case value || next.kind == 'v' && l.beforeText(tok):
+			value = false
+		case tok.is("CURRENT") && next.is("ROW") || tok.is("UNBOUNDED") && next.is("PRECEDING", "FOLLOWING"):
+			i++
+			value = true
+		case tok.is("TIME") && next.is("ZONE"):
+			i++
+		case tok.is(beforeValue...) || l.d.kind == kindMySQL && tok.is("INTERVAL", "BINARY") ||
+			tok.is("LEADING", "TRAILING", "BOTH") && next.is("FROM") || tok.is("ROWS", "RANGE", "GROUPS") && next.is("BETWEEN", "UNBOUNDED", "CURRENT"):
+		case tok.is(ownValues...):
+			value = true
+		default:
+			column = true
+		}
+		if column {
+			value = true
+			if alone {
+				l.column(tok.text)
 			}
 		}
 	}
 }
 
+// beforeText reports whether a word belongs to the text or number after it. On
+// Postgres each does, as a type; on the others that can be the name of a column.
+func (l *listReader) beforeText(tok listToken) bool {
+	return l.d.kind == kindPostgres || tok.is(beforeValue...) || tok.is(beforeText...) || strings.HasPrefix(tok.text, "_")
+}
+
+func (l *listReader) column(name string) {
+	if ci, ok := l.m.byName[strings.ToLower(name)]; ok {
+		l.r.cols = append(l.r.cols, ci)
+	} else if l.d.kind != kindPostgres {
+		l.r.others = append(l.r.others, name)
+	}
+}
+
 func (l *listReader) parenthesis(text string, name listToken, after []listToken, alone bool) {
 	inner := l.tokens(text)
-	if len(inner) > 0 && inner[0].is("SELECT", "WITH") || name.is("FILTER", "GROUP") {
+	overWindow := window(after)
+	switch {
+	case len(inner) > 0 && inner[0].is("SELECT", "WITH"):
+		if alone {
+			l.outer(inner)
+		}
 		return
+	case name.is("AGAINST"), name.is("FILTER", "GROUP") && !overWindow:
+		return
+	case len(inner) > 0 && name.is("EXTRACT", "TIMESTAMPDIFF", "TIMESTAMPADD", "GET_FORMAT"):
+		inner = inner[1:]
+	case l.d.kind == kindMySQL && name.is("CONVERT"):
+		if n := slices.IndexFunc(inner, func(t listToken) bool { return t.kind == ',' }); n >= 0 {
+			inner = inner[:n]
+		}
 	}
-	if name.is(totalNames...) && !window(after) {
+	if called := strings.ToUpper(name.text); name.kind == 'w' && slices.Contains(totalNames, called) && !overWindow {
 		several := slices.ContainsFunc(inner, func(t listToken) bool { return t.kind == ',' })
-		if !(l.d.kind == kindSQLite && several && name.is("MIN", "MAX")) {
+		if !(l.d.kind == kindSQLite && several && (called == "MIN" || called == "MAX")) {
 			l.r.totals = true
 			return
 		}
-	} else if name.kind == 'w' && !name.is("OVER") && !window(after) && (name.quoted || !name.is(plainNames...)) {
+	} else if l.d.kind == kindPostgres && name.kind == 'w' && !name.is("OVER", "FILTER", "GROUP") && !overWindow && (name.quoted || !name.is(plainNames...)) {
 		alone = false
 	}
 	l.scan(inner, alone)
+}
+
+// outer looks in a subquery for the columns of the row outside it that are written
+// with the name of the table. In one that reads the table by that name they are its
+// own.
+func (l *listReader) outer(all []listToken) {
+	table := l.m.table[strings.LastIndexByte(l.m.table, '.')+1:]
+	var names []string
+	for i := 0; i < len(all); i++ {
+		if all[i].kind != 'w' || !strings.EqualFold(all[i].text, table) {
+			continue
+		}
+		var next listToken
+		if i+1 < len(all) {
+			next = all[i+1]
+		}
+		switch {
+		case next.kind == '.' && i+2 < len(all) && all[i+2].kind == 'w':
+			names = append(names, all[i+2].text)
+			i += 2
+		case next.kind != 'w' || !next.quoted && next.is(afterTable...):
+			return
+		}
+	}
+	for _, name := range names {
+		l.column(name)
+	}
+	for _, tok := range all {
+		if tok.kind == '(' {
+			l.outer(l.tokens(tok.text))
+		}
+	}
 }
 
 // window reports whether a total is one over a window, which leaves the rows as
