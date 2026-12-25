@@ -212,9 +212,9 @@ func buildModel(t reflect.Type) *model {
 		f := t.FieldByIndex(c.index)
 		switch {
 		case c.readOnly || c.pk:
-		case f.Name == "CreatedAt" && f.Type == timeType:
+		case f.Name == "CreatedAt" && isTimeDest(f.Type):
 			m.created = i
-		case f.Name == "UpdatedAt" && f.Type == timeType:
+		case f.Name == "UpdatedAt" && isTimeDest(f.Type):
 			m.updated = i
 		case f.Name == "CreatedBy":
 			m.createdBy = i
@@ -293,7 +293,7 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			return
 		}
 		name := tag.name
-		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero, tag: tag}
+		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero || tag.def != "" && f.Type == timeType, tag: tag}
 		for _, u := range tag.uniques {
 			m.addUnique(u, len(m.cols))
 		}

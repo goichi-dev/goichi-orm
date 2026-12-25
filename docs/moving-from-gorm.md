@@ -22,7 +22,7 @@ as long as the program uses GORM too, a field can have both:
 | `type:varchar(20)`, `size:20` | `orm:"type=varchar(20)"`, `orm:"size=20"` |
 | `precision:10;scale:2` | `orm:"type=numeric(10,2)"` |
 | `not null` | nothing: only a pointer or a `sql.Null` can be NULL |
-| `default:0` | `orm:"default=0"`. GORM leaves every zero value to the default; here it takes `orm:"default=now(),omitzero"` |
+| `default:0` | `orm:"default=0"`. GORM leaves every zero value to the default; here only a `time.Time` never set, and what is tagged `omitzero` |
 | `unique`, `uniqueIndex`, `uniqueIndex:name` | `orm:"unique"`, `orm:"unique=name"` |
 | `index`, `index:name,priority:2,sort:desc,type:gin` | `orm:"index"`, `orm:"index=name:2:desc:gin"` |
 | `uniqueIndex:name,where:...`, `expression:...` | [`Indexes()`](writing.md#upsert) |
