@@ -41,6 +41,10 @@ Run it at startup or in CI. It reports:
   `ON DELETE`;
 - a column tagged `oneof` or `enum` that the database does not hold to the same
   values;
+- on MySQL and MariaDB, a column that [takes the current time by
+  itself](models.md#other-column-types-for-a-moment): one with `ON UPDATE CURRENT_TIMESTAMP`
+  that is not `UpdatedAt` (tag the field `readonly` if it is meant), or a `TIMESTAMP NOT NULL`
+  that stores it for a nil;
 - on MySQL and MariaDB, an `sql_mode` that is not strict: text that is too long is
   cut and a number that does not fit is changed, without an error;
 - on MySQL and MariaDB, a text column that is not `utf8mb4`: `utf8mb3` has no
