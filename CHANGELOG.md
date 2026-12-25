@@ -54,6 +54,10 @@ version is bumped for breaking changes.
   no `orm` tag is now an error the first time its struct is used, and one with both goes by the
   `orm` tag alone. [Moving from GORM](docs/moving-from-gorm.md#tags) has the `orm` option for
   each of GORM's.
+- `CreatedAt` and `UpdatedAt` are set by themselves when they are a `*time.Time` or a
+  `sql.NullTime` too. They stayed NULL.
+- A `time.Time` that was never set takes the default of a column tagged `default=now()`. It was
+  stored as the year 1.
 - The error for a NULL read into a field that cannot hold one says what to do about it, and so
   does the one for a time that MySQL or MariaDB gives as text.
 - `Check` reports a column that takes the current time by itself on MySQL and MariaDB: one with

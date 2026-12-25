@@ -124,7 +124,7 @@ D1 is SQLite, so [the section above](#sqlite) holds, with these differences:
   `MigrationStatus` are errors, and [`Batch`](#several-writes-or-none-on-d1) takes the place
   of `Tx`. One statement is all or nothing by itself, and `InsertAll` and `UpsertAll` always
   send one: rows with more than 100 values go as one JSON text, up to 2,000,000 bytes. Rows that differ in which
-  `omitzero` columns they leave to the `DEFAULT` need two calls.
+  columns they leave to the `DEFAULT` (`omitzero`, or an unset time) need two calls.
 - **100 values a statement.** `Related` asks in several queries. For a longer list
   write `IN (SELECT value FROM json_each(?))` and give `orm.NewJSON(ids)`.
 - **Numbers pass through JavaScript.** An integer above 2^53 would lose its last digits, so

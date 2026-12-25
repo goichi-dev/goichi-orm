@@ -39,8 +39,9 @@ type userKey struct{}
 // included, except: a zero integer primary key, which the database numbers
 // and which is then set in v; an empty UUID primary key (uuid.UUID, or a string
 // tagged type=uuid), which gets a new one of version 7; a zero column tagged
-// orm:"omitzero", which gets the column's default; and read-only columns. A zero CreatedAt or UpdatedAt
-// (time.Time) is set to now first, and CreatedBy and UpdatedBy to the user
+// orm:"omitzero", and a time.Time never set of one tagged orm:"default=...", which get the
+// column's default; and read-only columns. A CreatedAt or UpdatedAt without a value
+// (time.Time, *time.Time, sql.NullTime) is set to now first, and CreatedBy and UpdatedBy to the user
 // given with WithUser. A zero version (orm:"version") is set to 1.
 func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	m, err := modelOf(reflect.TypeFor[T]())
@@ -186,7 +187,7 @@ func (m *model) insertChunks(ctx context.Context, db *DB, row rowAt, n int, suff
 
 // Update writes the listed columns of v to its row, found by primary key, and
 // returns the number of rows changed. List columns by name, or pass orm.All;
-// UpdatedAt (time.Time) is set to now and written as well, and UpdatedBy
+// UpdatedAt is set to now and written as well, and UpdatedBy
 // with WithUser. A zero key part is
 // an error. On MySQL a row whose values did not change counts as 0. With a
 // field tagged orm:"version" the row must still have v's version, or it is
@@ -224,7 +225,7 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 		}
 	}
 	if m.updated >= 0 {
-		*rv.FieldByIndex(m.cols[m.updated].index).Addr().Interface().(*time.Time) = now()
+		setTime(rv.FieldByIndex(m.cols[m.updated].index), now())
 	}
 	d := db.dialect
 	var b strings.Builder
@@ -569,7 +570,7 @@ func stampInsert(m *model, rv reflect.Value, at time.Time, user string, hasUser 
 			continue
 		}
 		if f := rv.FieldByIndex(m.cols[ci].index); f.IsZero() {
-			*f.Addr().Interface().(*time.Time) = at
+			setTime(f, at)
 		}
 	}
 	if m.version >= 0 {
@@ -578,6 +579,21 @@ func stampInsert(m *model, rv reflect.Value, at time.Time, user string, hasUser 
 		}
 	}
 	return nil
+}
+
+// setTime fills a field of a type for which isTimeDest holds. A pointer is a new one:
+// the old may be shared with a copy of the struct.
+func setTime(f reflect.Value, at time.Time) {
+	switch p := f.Addr().Interface().(type) {
+	case *time.Time:
+		*p = at
+	case **time.Time:
+		*p = new(at)
+	case *sql.NullTime:
+		*p = sql.NullTime{Time: at, Valid: true}
+	case *sql.Null[time.Time]:
+		*p = sql.Null[time.Time]{V: at, Valid: true}
+	}
 }
 
 func (m *model) checkKey(rv reflect.Value, inserting bool) error {

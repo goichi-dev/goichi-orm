@@ -46,7 +46,8 @@ A field needs no tag when its column is the name in snake_case.
 - An option that does not exist is an error, so `primary` for `pk` cannot pass
   unseen. Commas inside `( )` and `' '` belong to the value.
 - `default=0` is only the column's `DEFAULT`: a zero in the struct is still
-  written as zero, where GORM would put the default over a `false`.
+  written as zero, where GORM would put the default over a `false`. Only a
+  `time.Time` that was never set takes the default by itself.
 - A column called `pk`, `unique` or like another option is named in the `db`
   tag: `db:"default"`.
 - A `db` tag (sqlx) takes the same form, and is added to the `orm` one. Where

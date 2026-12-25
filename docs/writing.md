@@ -33,15 +33,18 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   the field `ID`; composite keys work.
 - **Zero values are written.** `0`, `false` and `""` go to the database as
   they are, where GORM would skip them and leave the column's default. To
-  get the default for a zero value, tag the field `orm:"omitzero"`.
+  get the default for a zero value, tag the field `orm:"omitzero"`. Only a
+  `time.Time` that was never set takes the default of a column tagged
+  `default=now()` by itself: it would be stored as the year 1.
   `orm:"readonly"` is never written.
 - A single integer key that is zero is numbered by the database, and `Insert`
   sets it in the struct (`RETURNING` on Postgres and SQLite, `LastInsertId` on MySQL).
   `InsertAll` does not read the new keys back. An empty [UUID](models.md#uuid) key is
   made by `Insert` and `InsertAll` before they write.
-- A zero `CreatedAt` / `UpdatedAt` (`time.Time`) is set to `time.Now()` on
-  insert, and `UpdatedAt` on every update, as in GORM. Which column type to
-  give them: [Dates and times](models.md#dates-and-times).
+- A `CreatedAt` / `UpdatedAt` without a value (`time.Time`, `*time.Time` or
+  `sql.NullTime`) is set to `time.Now()` on insert, and `UpdatedAt` on every
+  update, as in GORM. Which column type to give them:
+  [Dates and times](models.md#dates-and-times).
 - `Update` writes only the columns you list (or `orm.All`), so a field the
   caller did not mean to change cannot be written by accident. An empty key
   part is an error, never `WHERE id = 0`.
