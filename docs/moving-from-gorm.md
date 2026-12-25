@@ -17,6 +17,7 @@ GORM's struct tags are [read as they are](models.md#tags), so a model only needs
 | `db.Model(&p).Select("name").Updates(p)` | `db.Update(ctx, &p, "name")` |
 | `db.Model(&Patient{}).Where(...).Updates(map[string]any{...})` | `db.From[Patient]().Where(...).Update(ctx, map[string]any{...})` |
 | `gorm.Expr("stock - ?", n)` | `orm.Expr("stock - ?", n)` |
+| `db.Delete(&Patient{}, 7)` | `db.Delete(ctx, &Patient{ID: 7})` |
 | `db.Where(...).Delete(&Patient{})` | `db.From[Patient]().Where(...).Delete(ctx)` |
 | `db.Clauses(clause.OnConflict{...}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoUpdate("name"))` |
 | `db.Where(Device{Code: c}).Assign(d).FirstOrCreate(&d)` | `db.Upsert(ctx, &d, orm.OnConflict("code").DoUpdate("active"))`, or `.DoNothing()` for `Attrs`; read the row after it for its key |
@@ -36,6 +37,10 @@ What works otherwise than in GORM:
 - The result is what the call returns, with its error next to it: there is no `.Error` to
   forget.
 - `Insert` writes a `0`, a `false` and an empty text; GORM leaves them to the column's default.
+  `Update` writes them too, in the columns you name, where `Updates` with a struct skips them.
+- `InsertAll` does not read back the keys the database numbers: the `ID` of each row stays 0,
+  where GORM fills it in. If the program goes on with them, as for the rows of a child table,
+  `Insert` the rows one by one in a `Tx`, or use a [UUID key](models.md#uuid).
 - `Delete` removes the row; there is no soft delete. A struct with a `gorm.DeletedAt` is an
   error in `From`, `db.Find` and `db.Delete`: make the field a `*time.Time`, read with
   `Null("deleted_at")` and set it with `Update`. Look first whether the program ever sets it;
