@@ -48,10 +48,12 @@ type draft struct {
 	todos     []string
 	taken     map[string]bool
 	collation string
-	enums     map[string][]string
-	last      []string
-	added     map[int]bool
-	nullable  map[int]bool
+	// looseTimes is a server that gives a TIMESTAMP attributes nobody wrote.
+	looseTimes bool
+	enums      map[string][]string
+	last       []string
+	added      map[int]bool
+	nullable   map[int]bool
 }
 
 type colSpec struct {
@@ -197,6 +199,12 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 		}
 		if dr.d.kind == kindMySQL && dr.collation == "" && slices.ContainsFunc(problems, func(p problem) bool { return p.fix == fixTable }) {
 			if dr.collation, err = strictCollation(ctx, db); err != nil {
+				errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
+				continue
+			}
+		}
+		if dr.d.kind == kindMySQL && !dr.looseTimes && slices.ContainsFunc(m.cols, func(c column) bool { _, ok := timestampDigits(c.tag.typ); return ok }) {
+			if dr.looseTimes, err = Get[bool](ctx, db, "SELECT @@explicit_defaults_for_timestamp = 0"); err != nil {
 				errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
 				continue
 			}
@@ -619,13 +627,29 @@ func (dr *draft) columnType(m *model, ci int, spec colSpec) string {
 	case ci == m.autoPK:
 		return s + " NOT NULL AUTO_INCREMENT"
 	}
+	digits, timestamp := timestampDigits(spec.typ)
+	timestamp = timestamp && dr.d.kind == kindMySQL
 	if !spec.nullable {
 		s += " NOT NULL"
+	} else if timestamp {
+		s += " NULL"
 	}
 	if spec.def != "" {
 		s += " DEFAULT " + spec.def
+	} else if timestamp && dr.looseTimes && !spec.nullable {
+		s += " DEFAULT CURRENT_TIMESTAMP" + digits
 	}
 	return s
+}
+
+// timestampDigits is the (6) of TIMESTAMP(6), and not ok for another type or one with
+// more behind it. With explicit_defaults_for_timestamp OFF, as in MariaDB before 10.10,
+// a TIMESTAMP that does not say NULL is NOT NULL, stores the current time for a NULL,
+// and the first one of a table without a DEFAULT also at every UPDATE of the row.
+func timestampDigits(typ string) (string, bool) {
+	digits, ok := strings.CutPrefix(strings.ToUpper(strings.TrimSpace(typ)), "TIMESTAMP")
+	digits = strings.TrimSpace(digits)
+	return digits, ok && (digits == "" || digits[0] == '(' && strings.IndexByte(digits, ')') == len(digits)-1)
 }
 
 // column chooses the SQL type of a model's column; todo explains why it

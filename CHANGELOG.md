@@ -51,12 +51,19 @@ version is bumped for breaking changes.
 
 - The error for a NULL read into a field that cannot hold one says what to do about it, and so
   does the one for a time that MySQL or MariaDB gives as text.
+- `Check` reports a column that takes the current time by itself on MySQL and MariaDB: one with
+  `ON UPDATE CURRENT_TIMESTAMP` that is neither `UpdatedAt` nor tagged `readonly`, and a
+  `TIMESTAMP NOT NULL` for a field that can be nil, where the server stores the current time for
+  the nil.
 - The README is short, and its sections are pages in [docs](docs).
 - A program that calls none of `Check`, `Draft` and `AutoMigrate` is linked without `regexp`:
   98 KB less in a gzipped Worker, and less work when it starts.
 
 ### Fixed
 
+- On MariaDB before 10.10 a column that `Draft` or `AutoMigrate` made for `type=timestamp`
+  stored the current time for a nil, and changed with every update of its row. They now write it
+  so that the server adds nothing of its own.
 - `Get[*time.Time]`, `Select[*orm.Date]` and the like give nil for a NULL. It was an error that
   said to use `*time.Time`.
 - `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It

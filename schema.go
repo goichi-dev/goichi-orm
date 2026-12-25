@@ -28,6 +28,8 @@ type dbColumn struct {
 	Type      string         `db:"type"`
 	Nullable  bool           `db:"nullable"`
 	Default   bool           `db:"has_default"`
+	OnUpdate  bool           `db:"on_update"`
+	NullIsNow bool           `db:"null_is_now"`
 	Charset   sql.NullString `db:"charset"`
 	Collation sql.NullString `db:"collation"`
 }
@@ -85,7 +87,8 @@ type dbIndex struct {
 // GORM options such as where or expression is looked up by name), and on
 // MySQL and MariaDB a unique key of the
 // table the struct does not declare, since there any unique key starts an
-// upsert's update, and an sql_mode that is not strict. On SQLite it reports a
+// upsert's update, an sql_mode that is not strict, and a column that takes the
+// current time by itself, with ON UPDATE or for a nil. On SQLite it reports a
 // table that is not STRICT, and foreign keys the connection does not check.
 func Check(ctx context.Context, db *DB, models ...any) error {
 	var errs []error
@@ -192,6 +195,12 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		}
 		if dc.Nullable && !canHoldNull(f.Type) {
 			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s]", c.name, f.Name, f.Type, f.Type, f.Type)
+		}
+		if dc.OnUpdate && ci != m.updated && !c.readOnly && !strings.Contains(strings.ToUpper(c.tag.def), "ON UPDATE") {
+			add("column %s takes the current time at every UPDATE of its row (ON UPDATE CURRENT_TIMESTAMP, which an older server gives the first TIMESTAMP of a table by itself); make it DATETIME(6), or tag field %s readonly if that is meant", c.name, f.Name)
+		}
+		if dc.NullIsNow && !c.readOnly && canHoldNull(f.Type) {
+			add("column %s is a TIMESTAMP NOT NULL, in which this server stores the current time for the nil of field %s (%s); let the column be NULL", c.name, f.Name, f.Type)
 		}
 		if dc.Charset.Valid && dc.Charset.String != "utf8mb4" && isText(f.Type) {
 			add("column %s is %s, which cannot hold every character a string can (utf8mb3 has no emoji, latin1 no Thai); convert it to utf8mb4", c.name, dc.Charset.String)
@@ -330,11 +339,19 @@ func pgCatalog(ctx context.Context, db *DB, table string) ([]dbColumn, []string,
 }
 
 func mysqlCatalog(ctx context.Context, db *DB, schema, table string) ([]dbColumn, []string, []dbIndex, error) {
-	cols, err := Select[dbColumn](ctx, db, `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE = 'YES' AS nullable,
+	// MariaDB stores the current time for a NULL in any TIMESTAMP NOT NULL, MySQL with
+	// explicit_defaults_for_timestamp OFF.
+	nullIsNow := "TRUE"
+	if !db.dialect.maria {
+		nullIsNow = "@@explicit_defaults_for_timestamp = 0"
+	}
+	cols, err := Select[dbColumn](ctx, db, constSQL(`SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE = 'YES' AS nullable,
 		(COLUMN_DEFAULT IS NOT NULL OR EXTRA LIKE '%auto_increment%' OR EXTRA LIKE '%GENERATED%') AS has_default,
+		EXTRA LIKE '%on update%' AS on_update,
+		(DATA_TYPE = 'timestamp' AND IS_NULLABLE = 'NO' AND `+nullIsNow+`) AS null_is_now,
 		CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation
 		FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
-		ORDER BY ORDINAL_POSITION`, schema, table)
+		ORDER BY ORDINAL_POSITION`), schema, table)
 	if err != nil || len(cols) == 0 {
 		return nil, nil, nil, err
 	}
