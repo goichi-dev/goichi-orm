@@ -7,14 +7,6 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
-### Security
-
-- A `Tx` that is rolled back puts back the versions (`orm:"version"`) that `Update` raised in the
-  structs. In every version up to v0.5.0 the struct kept the raised one, which was also the version
-  the next writer gave the row, so an `Update` tried again with the same struct replaced that
-  writer's change without `ErrStale`. Code that reads the row again before every attempt is not
-  affected; on an older version, do that.
-
 ### Added
 
 - `orm.ErrValue`: a value the database does not take, such as text that is too long or not UTF-8,
@@ -36,16 +28,9 @@ version is bumped for breaking changes.
   Outside a transaction, and on SQLite and D1, they are an error.
 - `cmd/ormvet` reports a step of such a query whose result is thrown away, which adds
   nothing and which `go vet` lets pass: `go tool ormvet ./...`.
-- `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so
-  one that comes again takes one round trip instead of two.
-- `orm.D1`: SQLite at Cloudflare. `InsertAll` and `UpsertAll` write all rows or none without
-  a transaction, and what D1 would change without an error is refused.
 - `db.Batch` on D1: several writes in one request, all or none, with `MustChange` and
   `ErrUnchanged` for a statement that has to change a row. The option `D1Batch` and the
   package `d1js` reach the binding.
-- `orm.SQLite`: everything but `CacheStatements` and `Sort().Thai` on SQLite, with `STRICT` tables and
-  times kept as UTC text. `Migrate` can make a table anew without deleting the rows
-  that point at it.
 
 ### Changed
 
@@ -65,8 +50,6 @@ version is bumped for breaking changes.
   `TIMESTAMP NOT NULL` for a field that can be nil, where the server stores the current time for
   the nil.
 - The README is short, and its sections are pages in [docs](docs).
-- A program that calls none of `Check`, `Draft` and `AutoMigrate` is linked without `regexp`:
-  98 KB less in a gzipped Worker, and less work when it starts.
 
 ### Fixed
 
@@ -77,6 +60,34 @@ version is bumped for breaking changes.
   said to use `*time.Time`.
 - `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It
   found no rows, since nothing equals NULL. `? IS NULL OR name = ?` and `<=>` work as before.
+
+## [0.6.0] - 2026-12-26
+
+### Security
+
+- A `Tx` that is rolled back puts back the versions (`orm:"version"`) that `Update` raised in the
+  structs. In every version up to v0.5.0 the struct kept the raised one, which was also the version
+  the next writer gave the row, so an `Update` tried again with the same struct replaced that
+  writer's change without `ErrStale`. Code that reads the row again before every attempt is not
+  affected; on an older version, do that.
+
+### Added
+
+- `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so
+  one that comes again takes one round trip instead of two.
+- `orm.D1`: SQLite at Cloudflare. `InsertAll` and `UpsertAll` write all rows or none without
+  a transaction, and what D1 would change without an error is refused.
+- `orm.SQLite`: everything but `CacheStatements` and `Sort().Thai` on SQLite, with `STRICT` tables and
+  times kept as UTC text. `Migrate` can make a table anew without deleting the rows
+  that point at it.
+
+### Changed
+
+- A program that calls none of `Check`, `Draft` and `AutoMigrate` is linked without `regexp`:
+  98 KB less in a gzipped Worker, and less work when it starts.
+
+### Fixed
+
 - `TxRetry` can repeat an `Update` whose struct was read outside the function: it got `ErrStale`
   from its own first attempt. The key that `Insert` read back is 0 again after a rollback:
   SQLite gives it to the next row.
