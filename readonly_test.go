@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -159,4 +160,32 @@ func FuzzReadOnly(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestReadOnlyKnownReads(t *testing.T) {
+	const comment = "SELECT 1 /*! INTO OUTFILE 'x' */"
+	pg, my := New(&captured{}, Postgres, ReadOnly()), New(&captured{}, MySQL, ReadOnly())
+	for range 3 {
+		if err := pg.readOnlyErr(comment); err != nil {
+			t.Fatal("Postgres:", err)
+		}
+		if err := my.readOnlyErr(comment); !errors.Is(err, ErrReadOnly) {
+			t.Fatal("MySQL took what is only a comment on Postgres:", err)
+		}
+		if err := pg.readOnlyErr("SELECT 1; DELETE FROM a"); !errors.Is(err, ErrReadOnly) {
+			t.Fatal("a refused statement was let through later:", err)
+		}
+	}
+	const query = `SELECT id, lower(name) AS name FROM visit WHERE hospcode = $1`
+	if n := testing.AllocsPerRun(100, func() { _ = pg.readOnlyErr(query) }); n != 0 {
+		t.Fatalf("%v allocations for a statement seen before", n)
+	}
+	for i := range maxCachedQueries + 100 {
+		if err := pg.readOnlyErr("SELECT " + strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := knownReadCount.Load(); n > maxCachedQueries {
+		t.Fatalf("%d statements kept, limit %d", n, maxCachedQueries)
+	}
 }
