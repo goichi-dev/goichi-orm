@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -46,6 +47,7 @@ type batch struct {
 }
 
 type batchQueue struct {
+	mu    sync.Mutex
 	list  []BatchStatement
 	must  []mustRow
 	sent  int
@@ -96,7 +98,7 @@ func (db *DB) Batch(ctx context.Context, fn func(b *DB) error) error {
 	}
 	q, filled, written := &batchQueue{}, &filledFields{}, false
 	defer func() {
-		q.ended = true
+		q.end()
 		if !written {
 			filled.undo(0)
 		}
@@ -104,7 +106,7 @@ func (db *DB) Batch(ctx context.Context, fn func(b *DB) error) error {
 	if err := fn(&DB{q: batchQuerier{}, dialect: db.dialect, cfg: db.cfg, inTx: true, batch: &batch{batchQueue: q}, filled: filled}); err != nil {
 		return err
 	}
-	q.ended = true
+	q.end()
 	if len(q.list) == 0 {
 		return nil
 	}
@@ -151,13 +153,25 @@ func (db *DB) ofRow(m *model) *DB {
 }
 
 func (b *batch) usable() error {
-	switch {
-	case b.batchQueue == nil:
+	if b.batchQueue == nil {
 		return errMust
-	case b.ended:
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.over()
+}
+
+func (b *batchQueue) over() error {
+	if b.ended {
 		return errBatchOver
 	}
 	return nil
+}
+
+func (b *batchQueue) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ended = true
 }
 
 // add keeps a statement, and after one that must change a row a query that fails
@@ -173,6 +187,11 @@ func (b *batch) add(q string, values []any) (sql.Result, error) {
 		if raw, ok := v.([]byte); ok {
 			values[i] = slices.Clone(raw)
 		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.over(); err != nil {
+		return nil, err
 	}
 	b.list = append(b.list, BatchStatement{SQL: q, Args: values})
 	b.sent++
