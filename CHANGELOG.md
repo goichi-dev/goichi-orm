@@ -11,6 +11,10 @@ version is bumped for breaking changes.
 
 - `db.From[T]().Table(name, "lab_orders", "xray_orders")` runs a query on another table with the
   columns of `T`. The name may come from a variable; one that is not in the list is `ErrTable`.
+- `orm.Open` connects in one call: `sql.Open`, a first answer from the server and `orm.New`, with `db.Close` and the
+  option `orm.Pool` for the connection pool. Its error does not hold the password, which `lib/pq`, pgx and
+  the MySQL driver can print for a connection string they cannot read.
+- `orm.ErrNoRows`, which is `sql.ErrNoRows` itself, so a program needs no import for it.
 - `orm.ErrValue`: a value the database does not take, such as text that is too long or not UTF-8,
   a number out of range or a row that breaks a `CHECK`, for a 400 or 422 on every database.
   `Constraint` gives the name of the `CHECK`.

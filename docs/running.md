@@ -13,21 +13,35 @@
 
 ## Connections
 
-The pool is `database/sql`'s, so its settings are too. Set them on the `*sql.DB` before or
-after `orm.New`:
+`Open` makes the pool, asks the server once, and closes the pool again when there is no answer:
 
 ```go
-sqlDB, err := sql.Open("pgx", dsn)
-sqlDB.SetMaxOpenConns(25)                  // without it there is no limit
-sqlDB.SetMaxIdleConns(10)                  // kept open for the next query; 2 without it
-sqlDB.SetConnMaxIdleTime(5 * time.Minute)  // closed after this long unused
-sqlDB.SetConnMaxLifetime(30 * time.Minute) // closed at this age
-db := orm.New(sqlDB, orm.Postgres)
+import _ "github.com/jackc/pgx/v5/stdlib" // the driver, "pgx"
+
+db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres,
+	orm.Pool(orm.PoolConfig{
+		MaxOpen:     25,               // without it there is no limit
+		MaxIdle:     10,               // kept open for the next query; 2 without it
+		MaxIdleTime: 5 * time.Minute,  // closed after this long unused
+		MaxLifetime: 30 * time.Minute, // closed at this age
+	}),
+)
+if err != nil {
+	return err
+}
+defer db.Close()
 ```
 
-- The numbers are a start to measure from. What the server sees is `SetMaxOpenConns` times the
+- The numbers are a start to measure from. What the server sees is `MaxOpen` times the
   copies of the program, times the databases each one opens.
-- On MySQL and MariaDB keep `SetConnMaxLifetime` under the server's `wait_timeout`.
+- On MySQL and MariaDB keep `MaxLifetime` under the server's `wait_timeout`.
+- `ctx` limits only the first answer. Without a deadline a server that says nothing is waited
+  for as long as the driver does.
+- The error does not hold the password. Some drivers print the whole connection string when they cannot
+  read it; their text is then left out, and the error says what to look at.
+- The pool is a `*sql.DB`, `db.Querier().(*sql.DB)`, with its `Stats`.
+- With a `*sql.DB` you have already, `orm.New(sqlDB, orm.Postgres)` works on it. Its settings
+  and its `Close` stay yours: `Pool` given to `New` panics, and `db.Close()` is an error.
 - A `Tx` holds one connection until it ends. A query on `db` inside it needs another one, and
   with the pool used up both wait for ever: use `tx`.
 - For a limit on one query pass a `context.WithTimeout`.
@@ -54,7 +68,9 @@ Three mistakes that databases let pass are errors before anything is sent:
 A reporting service, or a handle on a replica, takes `orm.ReadOnly()`:
 
 ```go
-reports := orm.New(sqlDB, orm.Postgres, orm.ReadOnly())
+reports, err := orm.Open(ctx, "pgx", dsn, orm.Postgres,
+	orm.ReadOnly(),
+)
 ```
 
 Every write of this package, `Migrate`, `AutoMigrate` and any statement that
@@ -121,15 +137,17 @@ a DB uses savepoints. goichi-orm does not import sqlx.
 ## Fewer round trips on MySQL and MariaDB
 
 ```go
-db := orm.New(sqlDB, orm.MySQL, orm.CacheStatements(100))
+db, err := orm.Open(ctx, "mysql", dsn, orm.MySQL,
+	orm.CacheStatements(100),
+)
 ```
 
 Every statement with values takes two round trips there, one to prepare it and one
 to run it. With `CacheStatements` the statements that come again stay prepared, and
 take one. Values are still sent apart from the SQL, unlike with the driver's
 `interpolateParams=true`, which writes them into it. On Postgres pgx keeps statements
-itself, and SQLite has no round trip to save, so `New` panics there. It also panics without a
-`*sql.DB`: of a `*sqlx.DB` give the `DB` field.
+itself, and SQLite has no round trip to save, so there it is an error of `Open` and `New` panics. `New` also panics
+without a `*sql.DB`: of a `*sqlx.DB` give the `DB` field.
 
 - **Mind the server's limit.** Each connection prepares its own, so the server holds
   up to `CacheStatements` times the open connections, added up over every pool of
