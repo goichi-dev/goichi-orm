@@ -25,6 +25,9 @@ version is bumped for breaking changes.
   Outside a transaction, and on SQLite and D1, they are an error.
 - `cmd/ormvet` reports a step of such a query whose result is thrown away, which adds
   nothing and which `go vet` lets pass: `go tool ormvet ./...`.
+- `db.Batch` on D1: several writes in one request, all or none, with `MustChange` and
+  `ErrUnchanged` for a statement that has to change a row. The option `D1Batch` and the
+  package `d1js` reach the binding.
 
 ### Changed
 
