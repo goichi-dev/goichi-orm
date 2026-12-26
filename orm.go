@@ -324,7 +324,7 @@ func (db *DB) savepoint(ctx context.Context, fn func(tx *DB) error) error {
 	if inner.filled == nil {
 		inner.filled = &filledFields{}
 	}
-	before, kept := len(inner.filled.list), false
+	before, kept := inner.filled.len(), false
 	defer func() {
 		if !kept {
 			inner.filled.undo(before)
