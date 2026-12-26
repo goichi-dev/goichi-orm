@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 var (
@@ -14,6 +16,9 @@ var (
 	readStarts  = []string{"SELECT", "WITH", "SHOW", "EXPLAIN", "VALUES", "TABLE", "DESCRIBE", "DESC", "SAVEPOINT", "RELEASE"}
 	writeWords  = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "ANALYZE", "ANALYSE"}
 	errReadMany = fmt.Errorf("%w: more than one statement", ErrReadOnly)
+
+	knownReads     sync.Map
+	knownReadCount atomic.Int64
 )
 
 // ReadOnly makes a DB that only reads, as a reporting service wants: every
@@ -49,7 +54,22 @@ func (db *DB) readOnlyErr(q string) error {
 	if !db.cfg.readOnly {
 		return nil
 	}
-	d := db.dialect
+	key := parseKey{dialect: db.dialect.kind, query: q}
+	if _, ok := knownReads.Load(key); ok {
+		return nil
+	}
+	if err := readsOnly(db.dialect, q); err != nil {
+		return err
+	}
+	if len(q) <= maxCachedLen && knownReadCount.Load() < maxCachedQueries {
+		if _, loaded := knownReads.LoadOrStore(key, struct{}{}); !loaded {
+			knownReadCount.Add(1)
+		}
+	}
+	return nil
+}
+
+func readsOnly(d Dialect, q string) error {
 	word, rest := nextWord(d, q)
 	first := strings.ToUpper(word)
 	if first == "ROLLBACK" {

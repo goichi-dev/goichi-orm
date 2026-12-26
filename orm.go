@@ -225,7 +225,7 @@ func (db *DB) send(ctx context.Context, q string, values []any) (sql.Result, err
 	if db.batch != nil {
 		return db.batch.add(q, values)
 	}
-	start := time.Now()
+	start := db.now()
 	res, err := db.execContext(ctx, q, values)
 	db.report(q, len(values), start, err)
 	return res, db.failed(err)
@@ -246,10 +246,17 @@ func (db *DB) query(ctx context.Context, q string, values []any) (*sql.Rows, err
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now()
+	start := db.now()
 	rows, err := db.queryContext(ctx, q, values)
 	db.report(q, len(values), start, err)
 	return rows, db.failed(err)
+}
+
+func (db *DB) now() time.Time {
+	if db.cfg.onQuery == nil {
+		return time.Time{}
+	}
+	return time.Now()
 }
 
 func (db *DB) report(q string, n int, start time.Time, err error) {
