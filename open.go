@@ -267,5 +267,5 @@ func firstPart(value string) string {
 
 // cutsSecret reports whether a driver may cut or escape a password at r.
 func cutsSecret(r rune) bool {
-	return r == utf8.RuneError || !unicode.IsPrint(r) || strings.ContainsRune(" /?#@:%&=\"'`()[]{}<>|^\\,;", r)
+	return r == utf8.RuneError || !unicode.IsPrint(r) || strings.ContainsRune(" /?#@:%&=+\"'`()[]{}<>|^\\,;", r)
 }
