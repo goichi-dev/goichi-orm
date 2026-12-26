@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	orm "github.com/goichi-dev/goichi-orm"
@@ -405,6 +406,36 @@ func TestD1BatchFrom(t *testing.T) {
 		err := db.Batch(ctx, c.fn)
 		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s: %v, want %q", what, err, c.want)
+		}
+	}
+}
+
+func TestD1BatchTogether(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openBatch(t)
+	const n = 40
+	for round := range 10 {
+		var wg sync.WaitGroup
+		rows := make([]batchOrder, n)
+		err := db.Batch(ctx, func(b *orm.DB) error {
+			errs := make([]error, n)
+			for i := range rows {
+				wg.Go(func() {
+					rows[i] = batchOrder{Note: fmt.Sprint(round, "-", i)}
+					errs[i] = orm.Insert(ctx, b, &rows[i])
+					if errs[i] == nil {
+						_, errs[i] = orm.Update(ctx, b, &rows[i], "note")
+					}
+				})
+			}
+			wg.Wait()
+			return errors.Join(errs...)
+		})
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		if got, err := orm.Count[batchOrder](ctx, db); err != nil || got != int64(n*(round+1)) {
+			t.Fatalf("round %d: %d rows written of %d, %v", round, got, n*(round+1), err)
 		}
 	}
 }
