@@ -20,8 +20,8 @@ var (
 	// Postgres, MySQL's fulltext and spatial, ngram (a MySQL fulltext index
 	// that splits text without spaces, such as Thai, into pieces of two
 	// characters), and those of common Postgres extensions (bloom, pgvector's
-	// hnsw and ivfflat, rum).
-	indexTypes = []string{"btree", "hash", "gin", "gist", "spgist", "brin", "fulltext", "ngram", "spatial", "bloom", "hnsw", "ivfflat", "rum"}
+	// hnsw and ivfflat, rum). trgm is a gin index with the operator class of pg_trgm.
+	indexTypes = []string{"btree", "hash", "gin", "gist", "spgist", "brin", "fulltext", "ngram", "spatial", "bloom", "hnsw", "ivfflat", "rum", trigram}
 )
 
 // fieldTag is what the orm and db tags of a field say together.

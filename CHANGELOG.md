@@ -9,6 +9,10 @@ version is bumped for breaking changes.
 
 ### Added
 
+- `ContainsFold` and `StartsWithFold` search without telling `Fever` from `fever`, which
+  `Contains` does on Postgres and in the tables `Draft` makes on MySQL and MariaDB.
+- `index=name:trgm` declares a trigram index for a search inside a text. It is made where
+  Postgres has the extension `pg_trgm` and left out without an error elsewhere.
 - `db.From[T]().Table(name, "lab_orders", "xray_orders")` runs a query on another table with the
   columns of `T`. The name may come from a variable; one that is not in the list is `ErrTable`.
 - `orm.Open` connects in one call: `sql.Open`, a first answer from the server and `orm.New`, with `db.Close` and the
@@ -59,6 +63,8 @@ version is bumped for breaking changes.
 
 ### Fixed
 
+- On SQLite and D1 `Contains` and `StartsWith` of text that is not UTF-8 are `ErrValue`. They found
+  rows with other text.
 - On MariaDB before 10.10 a column that `Draft` or `AutoMigrate` made for `type=timestamp`
   stored the current time for a nil, and changed with every update of its row. They now write it
   so that the server adds nothing of its own.

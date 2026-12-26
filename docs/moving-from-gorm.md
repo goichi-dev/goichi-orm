@@ -25,6 +25,7 @@ as long as the program uses GORM too, a field can have both:
 | `default:0` | `orm:"default=0"`. GORM leaves every zero value to the default; here only a `time.Time` never set, and what is tagged `omitzero` |
 | `unique`, `uniqueIndex`, `uniqueIndex:name` | `orm:"unique"`, `orm:"unique=name"` |
 | `index`, `index:name,priority:2,sort:desc,type:gin` | `orm:"index"`, `orm:"index=name:2:desc:gin"` |
+| `index:name,type:gin,expression:name gin_trgm_ops` | `orm:"index=name:trgm"`; see [Search inside a text](search.md#search-inside-a-text) |
 | `uniqueIndex:name,where:...`, `expression:...` | [`Indexes()`](writing.md#upsert) |
 | `check:days >= 0` | `orm:"check=days >= 0"` |
 | `comment:...` | `orm:"comment=..."` |
@@ -51,6 +52,7 @@ struct with the table.
 | `db.Where("hosp = ?", h).Find(&list)` | `list, err := db.From[Patient]().Where("hosp = ?", h).All(ctx)` |
 | `.Where(...).First(&p)` | `p, err := db.From[Patient]().Where(...).First(ctx)` |
 | `.Order("id DESC").Limit(20).Offset(40)` | `.OrderBy("id DESC").Limit(20).Offset(40)`, or `.Page(ctx, 3, 20)` |
+| `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsFold("name", text)`, where a `%` in the text matches itself |
 | `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
 | `db.Create(&p)` | `db.Insert(ctx, &p)` |
 | `db.CreateInBatches(rows, 100)` | `db.InsertAll(ctx, rows)` |

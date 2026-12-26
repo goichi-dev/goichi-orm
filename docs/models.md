@@ -86,6 +86,7 @@ A field needs no tag when its column is the name in snake_case.
   | `hash` | yes | no: InnoDB makes it a btree without a word (MEMORY and NDB tables have it; write it by hand) |
   | `gin`, `gist`, `spgist`, `brin` | yes | no |
   | `bloom`, `hnsw`, `ivfflat`, `rum` | with the extension | no |
+  | `trgm` | `gin` with `gin_trgm_ops`, where `pg_trgm` is enabled; [left out elsewhere](search.md#search-inside-a-text) | left out |
   | `fulltext`, `spatial` | no: `gin` on `to_tsvector(...)`, `gist` | yes |
   | `ngram` | no | MySQL: a fulltext index `WITH PARSER ngram`; MariaDB has none |
 
@@ -109,9 +110,10 @@ A field needs no tag when its column is the name in snake_case.
   ngram parser: `index=shops_body_idx:ngram:fulltext` gives MySQL ngram and
   MariaDB a plain fulltext index.
 
-  A type the database has none of is never dropped quietly: `Draft` leaves a
-  TODO and `Check` looks for the index by name. A type outside the table is
-  an error, so a typo cannot pass. The columns of an index share its type, so one field naming it is enough.
+  A type the database has none of is never dropped quietly, but for `trgm`:
+  `Draft` leaves a TODO and `Check` looks for the index by name. A type outside
+  the table is an error, so a typo cannot pass. The columns of an index share
+  its type, so one field naming it is enough.
 - On MySQL and MariaDB a key is measured in bytes, 4 a character in utf8mb4,
   and InnoDB takes at most 3072, so four `VARCHAR(255)` columns are too many
   for one index; a `TEXT`, `BLOB` or `JSON` column takes a prefix length to be
