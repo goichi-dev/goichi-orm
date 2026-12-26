@@ -85,10 +85,7 @@ func bindIn(d Dialect, query string, args []any, inTx bool) (string, []any, erro
 	if err != nil {
 		return "", nil, err
 	}
-	if !strings.ContainsAny(query, "?$@") && (d.kind != kindSQLite || !strings.ContainsAny(query, ":#")) {
-		if len(args) != 0 {
-			return "", nil, fmt.Errorf("orm: %d values given but the query has no placeholders", len(args))
-		}
+	if len(args) == 0 && !strings.ContainsAny(query, "?$@") && (d.kind != kindSQLite || !strings.ContainsAny(query, ":#")) {
 		if !inTx && mayLock(query) {
 			if p, err := parseCached(d, query, named); err == nil && p.locks {
 				return "", nil, errLockNoTx
