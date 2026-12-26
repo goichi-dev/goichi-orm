@@ -30,20 +30,11 @@ func (opd) Indexes() []Index {
 type drug struct {
 	Hospcode string `db:"hospcode,pk"`
 	Code     string `db:"code,pk"`
-	Name     string `gorm:"uniqueIndex:drug_name,where:name <> ''"`
+	Name     string `orm:"unique"`
 	Price    int
 }
 
 func (drug) TableName() string { return "drug" }
-
-type gormTags struct {
-	ID    int
-	Email string `gorm:"unique"`
-	A     string `gorm:"uniqueIndex:a_b"`
-	B     string `gorm:"uniqueIndex:a_b"`
-}
-
-func (gormTags) TableName() string { return "g" }
 
 func rowsOf[T any](v ...T) []reflect.Value {
 	out := make([]reflect.Value, len(v))
@@ -62,13 +53,6 @@ func TestUniques(t *testing.T) {
 	want := "primary key (id); opd_visit (hospcode, vn); opd_email_idx (LOWER(email)); opd_note_idx (note) WHERE note <> ''"
 	if got != want {
 		t.Fatalf("uniques\n got %s\nwant %s", got, want)
-	}
-	g, err := modelOf(reflect.TypeFor[gormTags]())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := g.uniqueList(); got != "primary key (id); g_email_idx (email); a_b (a, b)" {
-		t.Fatalf("gorm uniques: %s", got)
 	}
 }
 
@@ -113,9 +97,6 @@ func TestConflictTarget(t *testing.T) {
 		}
 	}
 	d, _ := modelOf(reflect.TypeFor[drug]())
-	if _, err := d.conflictTarget(Postgres, OnConflictIndex("drug_name").DoNothing(), rowsOf(drug{Hospcode: "1", Code: "c"})); err == nil || !strings.Contains(err.Error(), "Indexes()") {
-		t.Errorf("gorm partial index: %v", err)
-	}
 	if _, err := d.conflictTarget(MySQL, OnConflict("code", "hospcode").DoUpdate("price"), rowsOf(drug{Hospcode: "1", Code: "c"})); err == nil {
 		t.Error("MySQL accepted a struct with a second unique key")
 	}
@@ -211,7 +192,7 @@ func TestConflictSQL(t *testing.T) {
 
 type twiceTagged struct {
 	ID   int64
-	Mail string `db:"mail,unique" gorm:"unique;uniqueIndex"`
+	Mail string `db:"mail,unique" orm:"unique"`
 	Name string
 }
 

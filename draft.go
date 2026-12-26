@@ -48,10 +48,12 @@ type draft struct {
 	todos     []string
 	taken     map[string]bool
 	collation string
-	enums     map[string][]string
-	last      []string
-	added     map[int]bool
-	nullable  map[int]bool
+	// looseTimes is a server that gives a TIMESTAMP attributes nobody wrote.
+	looseTimes bool
+	enums      map[string][]string
+	last       []string
+	added      map[int]bool
+	nullable   map[int]bool
 }
 
 type colSpec struct {
@@ -73,7 +75,7 @@ type colSpec struct {
 //
 // Column types come from the Go types (*T and sql.Null types are NULL-able,
 // everything else NOT NULL), or from the tag options type, size, notnull and
-// default, as in `orm:"price,type=numeric(10,2),default=0"`, or GORM's. A column added to an existing table gets a DEFAULT of its zero
+// default, as in `orm:"price,type=numeric(10,2),default=0"`. A column added to an existing table gets a DEFAULT of its zero
 // value when it is NOT NULL, so rows already there can take it. A comment is
 // written with a new column; the comment of an existing one is left alone, and
 // neither Draft nor Check reports that it differs.
@@ -197,6 +199,12 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 		}
 		if dr.d.kind == kindMySQL && dr.collation == "" && slices.ContainsFunc(problems, func(p problem) bool { return p.fix == fixTable }) {
 			if dr.collation, err = strictCollation(ctx, db); err != nil {
+				errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
+				continue
+			}
+		}
+		if dr.d.kind == kindMySQL && !dr.looseTimes && slices.ContainsFunc(m.cols, func(c column) bool { _, ok := timestampDigits(c.tag.typ); return ok }) {
+			if dr.looseTimes, err = Get[bool](ctx, db, "SELECT @@explicit_defaults_for_timestamp = 0"); err != nil {
 				errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
 				continue
 			}
@@ -334,17 +342,9 @@ func (dr *draft) createTable(m *model) {
 		if u.pk {
 			continue
 		}
-		if u.opaque {
-			dr.todo(m, "unique key %s uses a GORM where or expression; write it by hand, or declare it with Indexes()", u.name)
-			continue
-		}
 		dr.createUnique(m, ui)
 	}
-	for xi, ix := range m.indexes {
-		if ix.opaque {
-			dr.todo(m, "index %s uses GORM options this package does not write (where, expression and the like); write it by hand", ix.name)
-			continue
-		}
+	for xi := range m.indexes {
 		dr.createIndex(m, xi)
 	}
 	if dr.d.kind == kindSQLite {
@@ -432,10 +432,6 @@ func (dr *draft) addColumn(m *model, ci int) {
 
 func (dr *draft) createUnique(m *model, ui int) {
 	u := m.uniques[ui]
-	if u.opaque {
-		dr.todo(m, "unique key %s uses a GORM where or expression; write it by hand, or declare it with Indexes()", u.name)
-		return
-	}
 	if dr.taken[u.name] {
 		dr.todo(m, "index %s already exists but is not %s; drop or rename it by hand, then draft again", u.name, m.describe(u))
 		return
@@ -546,7 +542,7 @@ func (m *model) takenIndexNames(ctx context.Context, db *DB, problems []problem)
 	schema, table := splitTable(db.dialect, m.table)
 	taken := map[string]bool{}
 	for _, u := range slices.Concat(m.uniques, m.indexes) {
-		if u.pk || u.opaque {
+		if u.pk {
 			continue
 		}
 		var (
@@ -619,13 +615,29 @@ func (dr *draft) columnType(m *model, ci int, spec colSpec) string {
 	case ci == m.autoPK:
 		return s + " NOT NULL AUTO_INCREMENT"
 	}
+	digits, timestamp := timestampDigits(spec.typ)
+	timestamp = timestamp && dr.d.kind == kindMySQL
 	if !spec.nullable {
 		s += " NOT NULL"
+	} else if timestamp {
+		s += " NULL"
 	}
 	if spec.def != "" {
 		s += " DEFAULT " + spec.def
+	} else if timestamp && dr.looseTimes && !spec.nullable {
+		s += " DEFAULT CURRENT_TIMESTAMP" + digits
 	}
 	return s
+}
+
+// timestampDigits is the (6) of TIMESTAMP(6), and not ok for another type or one with
+// more behind it. With explicit_defaults_for_timestamp OFF, as in MariaDB before 10.10,
+// a TIMESTAMP that does not say NULL is NOT NULL, stores the current time for a NULL,
+// and the first one of a table without a DEFAULT also at every UPDATE of the row.
+func timestampDigits(typ string) (string, bool) {
+	digits, ok := strings.CutPrefix(strings.ToUpper(strings.TrimSpace(typ)), "TIMESTAMP")
+	digits = strings.TrimSpace(digits)
+	return digits, ok && (digits == "" || digits[0] == '(' && strings.IndexByte(digits, ')') == len(digits)-1)
 }
 
 // column chooses the SQL type of a model's column; todo explains why it
@@ -637,12 +649,7 @@ func (dr *draft) column(m *model, ci int) colSpec {
 	spec.typ, spec.def = c.tag.typ, c.tag.def
 	size := 0
 	if c.tag.size != "" {
-		n, err := strconv.Atoi(c.tag.size)
-		if err != nil || n <= 0 {
-			spec.todo = fmt.Sprintf("column %s: size %q is not a positive number", c.name, c.tag.size)
-			return spec
-		}
-		size = n
+		size, _ = strconv.Atoi(c.tag.size)
 	}
 	for _, s := range []string{spec.typ, spec.def} {
 		if strings.ContainsAny(s, ";") || strings.Contains(s, "--") || strings.Contains(s, "/*") {

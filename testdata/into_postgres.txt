@@ -1,0 +1,73 @@
+{c}::text
+{c}::varchar(10) || 'x'
+CAST({n} AS numeric(10,2))
+{d}::date
+{d}::timestamp with time zone
+CAST({d} AS timestamp with time zone)
+{d} AT TIME ZONE 'Asia/Bangkok'
+({d} AT TIME ZONE 'UTC')::date
+DATE '2020-01-01'
+{d} + INTERVAL '1 day'
+{d} + make_interval(days => {n}::int)
+EXTRACT(YEAR FROM {d})
+EXTRACT(EPOCH FROM {d}) / 60
+DATE_TRUNC('day', {d})
+DATE_PART('year', {d})
+TO_CHAR({d}, 'YYYY-MM')
+AGE({d})
+{c} ~ 'a'
+{c} ~* 'a'
+{c} !~ {c}
+{c} ILIKE 'a'
+{c} NOT ILIKE {c}
+{c} SIMILAR TO 'a'
+{c} COLLATE "C"
+{c} COLLATE "C" < 'a'
+POSITION('a' IN {c})
+SUBSTRING({c} FROM 1 FOR 2)
+SUBSTRING({c} FROM 'a')
+OVERLAY({c} PLACING 'x' FROM 1)
+TRIM(BOTH 'x' FROM {c})
+TRIM(LEADING FROM {c})
+{j} -> 'a'
+{j} ->> 'a'
+{j} #>> '{a,b}'
+{j} @> '{}'::jsonb
+{j} ?? 'a'
+ARRAY[{c}, 'x']
+(ARRAY[{c}, 'x'])[1]
+{c} = ANY (ARRAY['a', 'b'])
+{c} = ANY ('{a,b}'::text[])
+ROW({c}, {n})
+{c} IS DISTINCT FROM 'a'
+{c} IS NOT NULL
+{c} ISNULL
+{c} NOTNULL
+{n} BETWEEN SYMMETRIC 1 AND 2
+CURRENT_DATE
+CURRENT_DATE - {d}::date
+CURRENT_USER
+LOCALTIMESTAMP
+E'\'' || {c}
+$$a (, $$ || {c}
+B'1'
+CASE WHEN {c} = 'a' THEN {n} ELSE NULL END
+COUNT(*) FILTER (WHERE ward = 'a')
+STRING_AGG(ward, ',' ORDER BY ward DESC)
+ARRAY_AGG(DISTINCT ward)
+(ARRAY_AGG(ward ORDER BY name))[1]
+PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)
+MODE() WITHIN GROUP (ORDER BY ward)
+JSONB_AGG(ward)
+BOOL_OR(ward = 'a')
+CORR(amount, amount)
+RANK() OVER (ORDER BY {c} DESC NULLS LAST)
+SUM(COUNT(*)) OVER (ORDER BY {c} GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE TIES)
+SUM(COUNT(*)) FILTER (WHERE {c} = 'a') OVER ()
+EXISTS (SELECT 1 FROM orm_form_beds WHERE orm_form_beds.hosp = orm_forms.{c})
+(SELECT COUNT(*) FROM orm_forms v2 WHERE v2.hosp = orm_forms.{c})
+"count"(*)
+{c} a_name
+orm_forms.{c}
+public.orm_forms.{c}
+"orm_forms"."{c}"

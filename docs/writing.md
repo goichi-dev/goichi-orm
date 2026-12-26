@@ -23,7 +23,8 @@ err := orm.Insert(ctx, db, &v)                       // one row
 err = orm.InsertAll(ctx, db, visits)                 // many, in one transaction
 n, err := orm.Update(ctx, db, &v, "status", "note")  // only these columns, by primary key
 n, err = orm.Update(ctx, db, &v, orm.All)            // every column but the key and CreatedAt
-n, err = orm.UpdateWhere[Visit](ctx, db, map[string]any{"status": "closed"}, "hospcode = ? AND seq < ?", "10001", 100)
+n, err = orm.UpdateWhere[Visit](ctx, db, map[string]any{"status": "closed"},
+	"hospcode = ? AND seq < ?", "10001", 100)
 n, err = orm.Delete(ctx, db, &v)
 n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
 ```
@@ -33,15 +34,18 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   the field `ID`; composite keys work.
 - **Zero values are written.** `0`, `false` and `""` go to the database as
   they are, where GORM would skip them and leave the column's default. To
-  get the default for a zero value, tag the field `orm:"omitzero"`.
+  get the default for a zero value, tag the field `orm:"omitzero"`. Only a
+  `time.Time` that was never set takes the default of a column tagged
+  `default=now()` by itself: it would be stored as the year 1.
   `orm:"readonly"` is never written.
 - A single integer key that is zero is numbered by the database, and `Insert`
   sets it in the struct (`RETURNING` on Postgres and SQLite, `LastInsertId` on MySQL).
   `InsertAll` does not read the new keys back. An empty [UUID](models.md#uuid) key is
   made by `Insert` and `InsertAll` before they write.
-- A zero `CreatedAt` / `UpdatedAt` (`time.Time`) is set to `time.Now()` on
-  insert, and `UpdatedAt` on every update, as in GORM. Which column type to
-  give them: [Dates and times](models.md#dates-and-times).
+- A `CreatedAt` / `UpdatedAt` without a value (`time.Time`, `*time.Time` or
+  `sql.NullTime`) is set to `time.Now()` on insert, and `UpdatedAt` on every
+  update, as in GORM. Which column type to give them:
+  [Dates and times](models.md#dates-and-times).
 - `Update` writes only the columns you list (or `orm.All`), so a field the
   caller did not mean to change cannot be written by accident. An empty key
   part is an error, never `WHERE id = 0`.
@@ -124,6 +128,9 @@ type Visit struct {
 }
 
 v, err := orm.Find[Visit](ctx, db, 7)
+if err != nil {
+	return err
+}
 v.Note = "..."
 n, err := orm.Update(ctx, db, &v, "note") // ... SET version = version + 1 WHERE id = 7 AND version = 3
 if errors.Is(err, orm.ErrStale) {
@@ -169,8 +176,8 @@ silently inserts a duplicate row.
   keys that exist. No columns means the primary key, which is an error when
   the database numbers it (every row would be inserted).
 - Declare unique keys with `orm:"unique"`, `orm:"unique=name"` for a
-  multi-column one, GORM's `unique` / `uniqueIndex[:name]`, or an
-  `Indexes() []orm.Index` method for what tags cannot say:
+  multi-column one, or an `Indexes() []orm.Index` method for what tags
+  cannot say:
 
   ```go
   func (Login) Indexes() []orm.Index {
@@ -184,8 +191,6 @@ silently inserts a duplicate row.
 
   and target those with `OnConflictIndex("logins_email_idx")`. Search with
   the same expression (`WHERE lower(email) = lower(?)`) so the index is used.
-  A GORM `uniqueIndex` with `where:` or `expression:` must be redeclared in
-  `Indexes()` to be a target.
 - `DoUpdate(columns...)` writes only those columns; `DoUpdateAll()` all but
   the key, the conflict columns, `CreatedAt`, `CreatedBy` and read-only ones;
   `UpdatedAt` is written in both. `DoNothing()` keeps the existing row.

@@ -19,7 +19,7 @@ func (commentV1) TableName() string { return "comment_items" }
 type commentV2 struct {
 	ID   int64  `orm:"pk,comment=changed later"`
 	Code string `orm:"size=20,default='-',comment='it''s a code, ไทย; -- ?'"`
-	Name string `gorm:"size:20;comment:ชื่อ"`
+	Name string `orm:"size=20,comment=ชื่อ"`
 }
 
 func (commentV2) TableName() string { return "comment_items" }

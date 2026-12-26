@@ -1,11 +1,16 @@
 package orm
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
+	"uuid"
 )
 
 type audit struct {
@@ -16,11 +21,11 @@ type audit struct {
 type user struct {
 	ID       int64
 	UserName string `db:"name"`
-	HN       string `gorm:"column:hn_code;not null"`
+	HN       string `orm:"hn_code,notnull" gorm:"column:hn_code;not null"`
 	Email    sql.NullString
 	Ignored  string `db:"-"`
-	Skipped  string `gorm:"-"`
-	Migrated string `gorm:"-:migration"`
+	Skipped  string `orm:"-" gorm:"-"`
+	Migrated string `orm:"migrated" gorm:"-:migration"`
 	secret   string
 	audit
 }
@@ -74,6 +79,34 @@ func TestPlan(t *testing.T) {
 	}
 	if !planFor(reflect.TypeFor[clash]()).fields["x"].ambiguous {
 		t.Error("two fields for one column are not ambiguous")
+	}
+}
+
+func TestPointerToOneValue(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, time.December, 25, 8, 30, 0, 0, time.UTC)
+	db := mapDB(t, &mapDriver{cols: []string{"x"}, types: []string{"DATETIME"}, rows: [][]driver.Value{{nil}, {at}}})
+	if got, err := Select[*time.Time](ctx, db, "SELECT seen FROM visits"); err != nil || len(got) != 2 || got[0] != nil || got[1] == nil || !got[1].Equal(at) {
+		t.Errorf("times: %v %v", got, err)
+	}
+	db = mapDB(t, &mapDriver{cols: []string{"x"}, types: []string{"DATE"}, rows: [][]driver.Value{{nil}, {at.Truncate(24 * time.Hour)}}})
+	if got, err := Select[*Date](ctx, db, "SELECT born FROM patients"); err != nil || len(got) != 2 || got[0] != nil || got[1] == nil || *got[1] != NewDate(2026, time.December, 25) {
+		t.Errorf("dates: %v %v", got, err)
+	}
+	for what, err := range map[string]error{
+		"string":          second(Select[string](ctx, db, "SELECT x FROM t")),
+		"bool":            second(Select[bool](ctx, db, "SELECT x FROM t")),
+		"time.Time":       second(Select[time.Time](ctx, db, "SELECT x FROM t")),
+		"uuid.UUID":       second(Select[uuid.UUID](ctx, db, "SELECT x FROM t")),
+		"json.RawMessage": second(Select[json.RawMessage](ctx, db, "SELECT x FROM t")),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "read it into a pointer") {
+			t.Errorf("a NULL read into a %s: %v", what, err)
+		}
+	}
+	db = mapDB(t, &mapDriver{cols: []string{"x"}, types: []string{"VARCHAR"}, rows: [][]driver.Value{{[]byte("2026-12-25 08:30:00")}}})
+	if _, err := Get[*time.Time](ctx, db, "SELECT COALESCE(seen, ?) FROM visits", at); err == nil || !strings.Contains(err.Error(), "AS DATETIME(6)") {
+		t.Errorf("a time that comes as text: %v", err)
 	}
 }
 

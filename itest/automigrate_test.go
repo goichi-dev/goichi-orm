@@ -14,7 +14,7 @@ import (
 
 type autoItemV1 struct {
 	ID        int64
-	Code      string `gorm:"size:20"`
+	Code      string `orm:"size=20"`
 	CreatedAt time.Time
 }
 
@@ -22,9 +22,9 @@ func (autoItemV1) TableName() string { return "auto_items" }
 
 type autoItemV2 struct {
 	ID        int64
-	Code      string `db:"code,unique" gorm:"size:20"`
+	Code      string `db:"code,unique" orm:"size=20"`
 	Qty       int32
-	Note      *string `gorm:"size:100"`
+	Note      *string `orm:"size=100"`
 	CreatedAt time.Time
 }
 
@@ -33,7 +33,7 @@ func (autoItemV2) TableName() string { return "auto_items" }
 type autoItemBad struct {
 	ID    int64
 	Code  int64
-	Extra string `gorm:"size:10"`
+	Extra string `orm:"size=10"`
 }
 
 func (autoItemBad) TableName() string { return "auto_items" }

@@ -18,6 +18,7 @@ var (
 	timeType    = reflect.TypeFor[time.Time]()
 	mapType     = reflect.TypeFor[map[string]any]()
 	binaryTypes = []string{"BYTEA", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY", "VECTOR"}
+	nullTexts   = []string{"converting NULL to ", "driver.Value type <nil> into type ", "convert <nil> (<nil>) into type ", "cannot scan NULL into "}
 )
 
 type typePlan struct {
@@ -37,9 +38,10 @@ type fieldRef struct {
 }
 
 // Select runs a query and returns every row as a T: a struct (columns go to
-// fields by the name in their `orm` or `db` tag, then `gorm:"column:..."`, then
-// the field name in snake_case), a pointer to one, a single-column value such as int64,
-// string or time.Time, or a map[string]any keyed by column name. A column that
+// fields by the name in their `orm` or `db` tag, or else the field name in
+// snake_case), a pointer to one, a single-column value such as int64,
+// string or time.Time, or a pointer to that, which is nil for NULL, or a
+// map[string]any keyed by column name. A column that
 // has no field is an error, not dropped, and so is one returned twice, as SELECT *
 // of a JOIN does with id.
 //
@@ -75,7 +77,7 @@ func Select[T any](ctx context.Context, db *DB, query constSQL, args ...any) ([]
 }
 
 // Get runs a query that finds one row and returns it as a T (see Select). No
-// rows is sql.ErrNoRows, and more than one is ErrManyRows.
+// rows is ErrNoRows, and more than one is ErrManyRows.
 func Get[T any](ctx context.Context, db *DB, query constSQL, args ...any) (T, error) {
 	rows, err := db.Rows(ctx, query, args...)
 	if err != nil {
@@ -254,10 +256,15 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 	return nil
 }
 
-// scanErr adds to database/sql's error for a NULL what to do about it.
+// scanErr adds what to do about it to the error for a NULL, which database/sql and
+// pgx word in four ways, and to the one for a time that comes as text.
 func scanErr(err error) error {
-	if strings.Contains(err.Error(), "converting NULL to ") {
+	text := err.Error()
+	if slices.ContainsFunc(nullTexts, func(s string) bool { return strings.Contains(text, s) }) {
 		return fmt.Errorf("orm: %w; a column can be NULL here, as that of a LEFT JOIN or the SUM of no rows: read it into a pointer, or write COALESCE", err)
+	}
+	if strings.Contains(text, "type []uint8 into type *time.Time") {
+		return fmt.Errorf("orm: %w; MySQL and MariaDB give times as text without parseTime=true in the DSN, and MariaDB also out of an expression with a value in it, such as COALESCE(at, ?): write CAST(... AS DATETIME(6))", err)
 	}
 	return err
 }
@@ -289,7 +296,7 @@ func planFor(t reflect.Type) *typePlan {
 		base = t.Elem()
 	}
 	if base.Kind() != reflect.Struct || base == timeType || reflect.PointerTo(base).Implements(scannerType) {
-		p.scalar = true
+		p.scalar, p.ptr = true, false
 	} else {
 		p.fields = make(map[string]fieldRef)
 		p.err = collectFields(base, nil, p.fields)
@@ -306,6 +313,9 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 		if tag.skip {
 			continue
 		}
+		if err != nil && (f.IsExported() || f.Anonymous) {
+			return fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
+		}
 		if f.Anonymous && !tag.tagged {
 			ft := f.Type
 			if ft.Kind() == reflect.Struct && ft != timeType && !reflect.PointerTo(ft).Implements(scannerType) {
@@ -320,9 +330,6 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 				return fmt.Errorf("orm: %s.%s: %w", t, f.Name, errHidden)
 			}
 			continue
-		}
-		if err != nil {
-			return fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
 		}
 		key := strings.ToLower(tag.name)
 		ref := fieldRef{index: index, depth: len(index), json: tag.json}

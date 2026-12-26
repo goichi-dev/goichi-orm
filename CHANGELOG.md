@@ -9,6 +9,13 @@ version is bumped for breaking changes.
 
 ### Added
 
+- `orm.Open` connects in one call: `sql.Open`, a first answer from the server and `orm.New`, with `db.Close` and the
+  option `orm.Pool` for the connection pool. Its error does not hold the password, which `lib/pq`, pgx and
+  the MySQL driver can print for a connection string they cannot read.
+- `orm.ErrNoRows`, which is `sql.ErrNoRows` itself, so a program needs no import for it.
+- `orm.ErrValue`: a value the database does not take, such as text that is too long or not UTF-8,
+  a number out of range or a row that breaks a `CHECK`, for a 400 or 422 on every database.
+  `Constraint` gives the name of the `CHECK`.
 - `db.From[T]()` builds a query in steps, as people know it from GORM:
   `db.From[Patient]().Where("hosp = ?", h).OrderBy("id DESC").Limit(20).All(ctx)`, with
   `First`, `One`, `Page`, `Count`, `Exists`, `Each`, `Update` and `Delete`. `db.Find[T]`,
@@ -31,11 +38,30 @@ version is bumped for breaking changes.
 
 ### Changed
 
-- The error for a NULL read into a field that cannot hold one says what to do about it.
+- **Breaking:** GORM's struct tags are no longer read. Only part of them was, so
+  `autoUpdateTime:false` or `<-:create` did nothing, without a word. A field with a `gorm` tag and
+  no `orm` tag is now an error the first time its struct is used, and one with both goes by the
+  `orm` tag alone. [Moving from GORM](docs/moving-from-gorm.md#tags) has the `orm` option for
+  each of GORM's.
+- `CreatedAt` and `UpdatedAt` are set by themselves when they are a `*time.Time` or a
+  `sql.NullTime` too. They stayed NULL.
+- A `time.Time` that was never set takes the default of a column tagged `default=now()`. It was
+  stored as the year 1.
+- The error for a NULL read into a field that cannot hold one says what to do about it, and so
+  does the one for a time that MySQL or MariaDB gives as text.
+- `Check` reports a column that takes the current time by itself on MySQL and MariaDB: one with
+  `ON UPDATE CURRENT_TIMESTAMP` that is neither `UpdatedAt` nor tagged `readonly`, and a
+  `TIMESTAMP NOT NULL` for a field that can be nil, where the server stores the current time for
+  the nil.
 - The README is short, and its sections are pages in [docs](docs).
 
 ### Fixed
 
+- On MariaDB before 10.10 a column that `Draft` or `AutoMigrate` made for `type=timestamp`
+  stored the current time for a nil, and changed with every update of its row. They now write it
+  so that the server adds nothing of its own.
+- `Get[*time.Time]`, `Select[*orm.Date]` and the like give nil for a NULL. It was an error that
+  said to use `*time.Time`.
 - `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It
   found no rows, since nothing equals NULL. `? IS NULL OR name = ?` and `<=>` work as before.
 
