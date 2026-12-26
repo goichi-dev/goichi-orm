@@ -191,6 +191,9 @@ func (db *DB) With(q Querier) *DB {
 	if sqlDB, ok := q.(*sql.DB); ok && db.stmts != nil && sqlDB == db.stmts.db {
 		other.stmts = db.stmts
 	}
+	if db.batch != nil && db.batch.must != nil {
+		other.batch = &batch{must: db.batch.must}
+	}
 	return other
 }
 
@@ -314,6 +317,9 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
 func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB) error) error {
 	if db.dialect.d1 {
 		return errD1Tx
+	}
+	if db.batch != nil {
+		return errMust
 	}
 	if db.inTx {
 		if opts != nil {
