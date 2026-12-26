@@ -77,7 +77,7 @@ func Select[T any](ctx context.Context, db *DB, query constSQL, args ...any) ([]
 }
 
 // Get runs a query that finds one row and returns it as a T (see Select). No
-// rows is sql.ErrNoRows, and more than one is ErrManyRows.
+// rows is ErrNoRows, and more than one is ErrManyRows.
 func Get[T any](ctx context.Context, db *DB, query constSQL, args ...any) (T, error) {
 	rows, err := db.Rows(ctx, query, args...)
 	if err != nil {

@@ -67,7 +67,7 @@ func (t Table[T]) Into[R any](ctx context.Context, columns constSQL, args ...any
 }
 
 // IntoOne is Into for the one row there is, such as a total. No row is
-// sql.ErrNoRows and more than one is ErrManyRows.
+// ErrNoRows and more than one is ErrManyRows.
 //
 //	type Sums struct{ Visits, Price int64 }
 //

@@ -71,7 +71,7 @@ for p, err := range orm.Each[Patient](ctx, db, "SELECT * FROM patients") { // on
 }
 ```
 
-- `Find` and `Get` return `sql.ErrNoRows` when there is none.
+- `Find` and `Get` return `orm.ErrNoRows` when there is none, which is `sql.ErrNoRows` itself.
 - `Get` is for one row: more than one is `ErrManyRows`, not the one that
   happened to come first. To take the first, write `ORDER BY ... LIMIT 1`.
 - `Find` refuses a key of another kind than the field. MySQL reads `'12abc'` as

@@ -91,7 +91,7 @@ func (m *model) settled(sort Order) Order {
 }
 
 // One reads the one row of T's table that meets every Filter. No row is
-// sql.ErrNoRows, more than one is ErrManyRows, and no condition at all is
+// ErrNoRows, more than one is ErrManyRows, and no condition at all is
 // ErrNoCondition.
 func One[T any](ctx context.Context, db *DB, where ...Filter) (T, error) {
 	query, args, _, err := tableQuery[T](db, "", where)

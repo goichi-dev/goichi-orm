@@ -21,15 +21,15 @@ type Patient struct {
 
 func main() {
 	ctx := context.Background()
-	sqlDB, err := sql.Open("pgx", os.Getenv("DATABASE_URL"))
+	db, err := orm.Open(ctx, "pgx", os.Getenv("DATABASE_URL"), orm.Postgres,
+		orm.OnQuery(func(q orm.Query) {
+			fmt.Printf("sql: %s (%d values)\n", q.SQL, q.Args)
+		}),
+	)
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer sqlDB.Close()
-
-	db := orm.New(sqlDB, orm.Postgres, orm.OnQuery(func(q orm.Query) {
-		fmt.Printf("sql: %s (%d values)\n", q.SQL, q.Args)
-	}))
+	defer db.Close()
 
 	if _, err := db.Exec(ctx, "DROP TABLE IF EXISTS patients"); err != nil {
 		log.Fatal(err)
@@ -64,5 +64,5 @@ func main() {
 	fmt.Println("in 10001:", n)
 
 	_, err = orm.Get[Patient](ctx, db, "SELECT id, name FROM patients WHERE id = ?", 99)
-	fmt.Println("missing:", errors.Is(err, sql.ErrNoRows))
+	fmt.Println("missing:", errors.Is(err, orm.ErrNoRows))
 }

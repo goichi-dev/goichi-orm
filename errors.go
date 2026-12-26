@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -18,6 +19,9 @@ const (
 )
 
 var (
+	// ErrNoRows is a read of one row that found none: a 404 in an API. It is
+	// sql.ErrNoRows itself, so errors.Is takes either.
+	ErrNoRows = sql.ErrNoRows
 	// ErrDuplicate is a row refused because a primary key or unique index already
 	// has its value: a 409 in an API. Constraint says which one.
 	ErrDuplicate = errors.New("orm: duplicate key")
@@ -79,6 +83,20 @@ func dbErr(err error) error {
 		return &dbError{err: err, kind: kind}
 	}
 	return err
+}
+
+// fromServer reports whether err is a server's answer, by the same marks as errorKind.
+func fromServer(err error) bool {
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) {
+		return true
+	}
+	v, ok := driverError(err)
+	if !ok {
+		return false
+	}
+	n, ok := ownField(v, "Number")
+	return ok && n.CanUint()
 }
 
 // failed is dbErr for a statement of db. A deadlock on MySQL and MariaDB rolls the
