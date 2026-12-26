@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
 ### Security
 
 - A `Tx` that is rolled back puts back the versions (`orm:"version"`) that `Update` raised in the
