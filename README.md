@@ -48,7 +48,15 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres) // connects, or says why not
+db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres,
+	orm.Pool(orm.PoolConfig{
+		MaxOpen: 25,
+		MaxIdle: 10,
+	}),
+)
+if err != nil {
+	return err // no answer from the server, a wrong password
+}
 defer db.Close()
 
 type Patient struct {
@@ -114,9 +122,15 @@ type Patient struct {
 	Phone    sql.NullString
 }
 
-db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres, orm.OnQuery(func(q orm.Query) {
-	fmt.Printf("sql: %s (%d values)\n", q.SQL, q.Args)
-}))
+db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres,
+	orm.OnQuery(func(q orm.Query) {
+		fmt.Printf("sql: %s (%d values)\n", q.SQL, q.Args)
+	}),
+)
+if err != nil {
+	return err
+}
+defer db.Close()
 
 err = db.Tx(ctx, func(tx *orm.DB) error {
 	_, err := tx.Exec(ctx, "INSERT INTO patients (id, name, hosp, phone) VALUES (?, ?, ?, ?), (?, ?, ?, ?)",

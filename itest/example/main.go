@@ -21,9 +21,11 @@ type Patient struct {
 
 func main() {
 	ctx := context.Background()
-	db, err := orm.Open(ctx, "pgx", os.Getenv("DATABASE_URL"), orm.Postgres, orm.OnQuery(func(q orm.Query) {
-		fmt.Printf("sql: %s (%d values)\n", q.SQL, q.Args)
-	}))
+	db, err := orm.Open(ctx, "pgx", os.Getenv("DATABASE_URL"), orm.Postgres,
+		orm.OnQuery(func(q orm.Query) {
+			fmt.Printf("sql: %s (%d values)\n", q.SQL, q.Args)
+		}),
+	)
 	if err != nil {
 		log.Fatal(err)
 	}

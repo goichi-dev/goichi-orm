@@ -12,7 +12,16 @@
 ```go
 import _ "modernc.org/sqlite" // no cgo
 
-db, err := orm.Open(ctx, "sqlite", "file:app.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)", orm.SQLite)
+dsn := "file:app.db" +
+	"?_pragma=foreign_keys(1)" +
+	"&_pragma=busy_timeout(5000)" +
+	"&_pragma=journal_mode(WAL)"
+
+db, err := orm.Open(ctx, "sqlite", dsn, orm.SQLite)
+if err != nil {
+	return err
+}
+defer db.Close()
 ```
 
 Everything works as on the other databases but [`CacheStatements`](running.md#fewer-round-trips-on-mysql-and-mariadb),
@@ -144,7 +153,12 @@ import (
 	"github.com/syumai/workers-go/cloudflare"
 )
 
-db, err := orm.Open(ctx, "d1", "DB", orm.D1, orm.D1Batch(d1js.Batch(cloudflare.GetBinding("DB"))))
+db, err := orm.Open(ctx, "d1", "DB", orm.D1,
+	orm.D1Batch(d1js.Batch(cloudflare.GetBinding("DB"))),
+)
+if err != nil {
+	return err
+}
 
 err = db.Batch(ctx, func(b *orm.DB) error {
 	if err := b.Insert(ctx, &order); err != nil { // order.ID is a UUID

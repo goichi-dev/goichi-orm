@@ -18,12 +18,14 @@
 ```go
 import _ "github.com/jackc/pgx/v5/stdlib" // the driver, "pgx"
 
-db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres, orm.Pool(orm.PoolConfig{
-	MaxOpen:     25,               // without it there is no limit
-	MaxIdle:     10,               // kept open for the next query; 2 without it
-	MaxIdleTime: 5 * time.Minute,  // closed after this long unused
-	MaxLifetime: 30 * time.Minute, // closed at this age
-}))
+db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres,
+	orm.Pool(orm.PoolConfig{
+		MaxOpen:     25,               // without it there is no limit
+		MaxIdle:     10,               // kept open for the next query; 2 without it
+		MaxIdleTime: 5 * time.Minute,  // closed after this long unused
+		MaxLifetime: 30 * time.Minute, // closed at this age
+	}),
+)
 if err != nil {
 	return err
 }
@@ -66,7 +68,9 @@ Three mistakes that databases let pass are errors before anything is sent:
 A reporting service, or a handle on a replica, takes `orm.ReadOnly()`:
 
 ```go
-reports, err := orm.Open(ctx, "pgx", dsn, orm.Postgres, orm.ReadOnly())
+reports, err := orm.Open(ctx, "pgx", dsn, orm.Postgres,
+	orm.ReadOnly(),
+)
 ```
 
 Every write of this package, `Migrate`, `AutoMigrate` and any statement that
@@ -133,7 +137,9 @@ a DB uses savepoints. goichi-orm does not import sqlx.
 ## Fewer round trips on MySQL and MariaDB
 
 ```go
-db, err := orm.Open(ctx, "mysql", dsn, orm.MySQL, orm.CacheStatements(100))
+db, err := orm.Open(ctx, "mysql", dsn, orm.MySQL,
+	orm.CacheStatements(100),
+)
 ```
 
 Every statement with values takes two round trips there, one to prepare it and one
