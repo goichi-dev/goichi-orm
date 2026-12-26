@@ -92,7 +92,7 @@ func TestOpenErrorRandom(t *testing.T) {
 						t.Fatalf("%s took %s", name, dsn)
 					}
 					text := err.Error()
-					parts := strings.FieldsFunc(pw, func(r rune) bool { return strings.ContainsRune(marks, r) && r != '+' })
+					parts := strings.FieldsFunc(pw, func(r rune) bool { return strings.ContainsRune(marks, r) })
 					if p, err := url.PathUnescape(pw); err == nil {
 						parts = append(parts, strings.FieldsFunc(p, func(r rune) bool { return !strings.ContainsRune(letters, r) })...)
 					}

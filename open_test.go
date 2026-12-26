@@ -191,6 +191,7 @@ func TestOpenErrorHidesPassword(t *testing.T) {
 		{Postgres, "host=h password=my SEKRET user=u", `missing "=" after "SEKRET"`, true},
 		{Postgres, "host=h password='SEKRET user=u", `unterminated 'SEKRET user=u`, true},
 		{Postgres, "host=h PASSWORD = SEKRET", "SEKRET", true},
+		{Postgres, "postgres://u:/a?SEKRET+b@h/db", `missing "=" after "SEKRET"`, true},
 		{Postgres, "u:SEKRET@h/db", `missing "=" after "u:SEKRET@h/db"`, true},
 		{MySQL, "u:SEKRET/db", "default addr for network 'u:SEKRET' unknown", true},
 		{MySQL, "u:S/T@tcp(h)", "default addr for network 'u:S' unknown", true},
