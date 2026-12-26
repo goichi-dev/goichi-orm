@@ -7,6 +7,27 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `db.From[T]()` builds a query in steps, as people know it from GORM:
+  `db.From[Patient]().Where("hosp = ?", h).OrderBy("id DESC").Limit(20).All(ctx)`, with
+  `First`, `One`, `Page`, `Count`, `Exists`, `Each`, `Update` and `Delete`. `db.Find[T]`,
+  `db.Insert`, `db.Select[T]` and the like are the functions of those names as methods, which
+  stay. `SortBy` takes the order a client asks for from the columns you allow, and a
+  `Limit` adds the primary key, so no page repeats a row. [Moving from GORM](docs/moving-from-gorm.md)
+  has each GORM call next to the one here.
+- `cmd/ormvet` reports a step of such a query whose result is thrown away, which adds
+  nothing and which `go vet` lets pass: `go tool ormvet ./...`.
+
+### Changed
+
+- The README is short, and its sections are pages in [docs](docs).
+
+### Fixed
+
+- `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It
+  found no rows, since nothing equals NULL. `? IS NULL OR name = ?` and `<=>` work as before.
+
 ## [0.6.1] - 2026-12-26
 
 ### Changed

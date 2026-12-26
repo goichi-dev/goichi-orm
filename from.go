@@ -1,0 +1,430 @@
+package orm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"iter"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+// Table is the rows of T's table that meet its conditions, for reading, changing
+// or deleting them without writing the whole statement. It comes from DB.From:
+//
+//	q := db.From[Patient]().Where("hosp = ?", hosp)
+//	if name != "" {
+//		q = q.Contains("name", name)
+//	}
+//	patients, err := q.OrderBy("id DESC").Limit(20).All(ctx)
+//
+// Every method that adds something returns a new Table and leaves the one it was
+// called on as it was, so one can be the start of several queries. Keep what it
+// returns, as with append: q.Where(...) on a line of its own adds nothing, and an
+// Update or Delete of q after it reaches more rows than meant.
+//
+// Conditions and orders are constants, so text from a request does not compile;
+// values go in the arguments. A mistake in them is the error of the call that
+// runs the statement.
+type Table[T any] struct {
+	db     *DB
+	where  Filter
+	order  Order
+	limit  int
+	offset int
+	err    error
+}
+
+// From starts a query on T's table. T is a struct with TableName.
+func (db *DB) From[T any]() Table[T] { return Table[T]{db: db} }
+
+// On runs the query on another DB. A query runs on the DB it was started from, so
+// one started before a transaction is no part of it; inside, write
+// tx.From[T]() or q.On(tx):
+//
+//	err := db.Tx(ctx, func(tx *orm.DB) error {
+//		_, err := q.On(tx).Delete(ctx)
+//		return err
+//	})
+func (t Table[T]) On(db *DB) Table[T] { t.db = db; return t }
+
+// Where keeps the rows that meet condition, written as for Filter.Add: values in
+// place of ?, a slice for IN (?), and an OR if it needs one. Conditions of
+// several calls must all be met.
+func (t Table[T]) Where(condition constSQL, args ...any) Table[T] {
+	t.where.Add(condition, args...)
+	return t
+}
+
+// Filter keeps the rows that meet every one of filters.
+func (t Table[T]) Filter(filters ...Filter) Table[T] {
+	for _, f := range filters {
+		t.where.conds = append(slices.Clip(t.where.conds), f.conds...)
+	}
+	return t
+}
+
+// Eq keeps the rows whose column is v. A nil v is an error, as nothing equals
+// NULL: use Null. v must be of the kind the field of the column holds. This and
+// the methods below are those of Filter.
+func (t Table[T]) Eq(column constSQL, v any) Table[T] { t.where.Eq(column, v); return t }
+
+// NotEq keeps the rows whose column is another value than v, those with NULL left out.
+func (t Table[T]) NotEq(column constSQL, v any) Table[T] { t.where.NotEq(column, v); return t }
+
+// Gt keeps the rows whose column is greater than v.
+func (t Table[T]) Gt(column constSQL, v any) Table[T] { t.where.Gt(column, v); return t }
+
+// Gte keeps the rows whose column is v or greater.
+func (t Table[T]) Gte(column constSQL, v any) Table[T] { t.where.Gte(column, v); return t }
+
+// Lt keeps the rows whose column is less than v.
+func (t Table[T]) Lt(column constSQL, v any) Table[T] { t.where.Lt(column, v); return t }
+
+// Lte keeps the rows whose column is v or less.
+func (t Table[T]) Lte(column constSQL, v any) Table[T] { t.where.Lte(column, v); return t }
+
+// In keeps the rows whose column is one of values, a slice. An empty one is
+// ErrEmptyList. The slice is read when the query runs.
+func (t Table[T]) In(column constSQL, values any) Table[T] { t.where.In(column, values); return t }
+
+// NotIn keeps the rows whose column is none of values, a slice, those with NULL left out.
+func (t Table[T]) NotIn(column constSQL, values any) Table[T] {
+	t.where.NotIn(column, values)
+	return t
+}
+
+// Null keeps the rows whose column is NULL.
+func (t Table[T]) Null(column constSQL) Table[T] { t.where.Null(column); return t }
+
+// NotNull keeps the rows whose column is not NULL.
+func (t Table[T]) NotNull(column constSQL) Table[T] { t.where.NotNull(column); return t }
+
+// Contains keeps the rows whose column has text in it; % and _ match only
+// themselves. An empty text is an error: leave the condition out.
+func (t Table[T]) Contains(column constSQL, text string) Table[T] {
+	t.where.Contains(column, text)
+	return t
+}
+
+// StartsWith keeps the rows whose column begins with text, as Contains does.
+func (t Table[T]) StartsWith(column constSQL, text string) Table[T] {
+	t.where.StartsWith(column, text)
+	return t
+}
+
+// OrderBy sorts by columns of T: "name", "id DESC", or several with a comma. A
+// second call sorts the rows that are alike in the first. For an order that a
+// client picks use Sort, and for an expression write the query for Select.
+func (t Table[T]) OrderBy(columns constSQL) Table[T] {
+	m, err := modelOf(reflect.TypeFor[T]())
+	if err != nil {
+		return t.failed(err)
+	}
+	var terms []term
+	for part := range strings.SplitSeq(string(columns), ",") {
+		name, desc := sortTerm(strings.TrimSpace(part), nil)
+		ci, ok := m.byName[strings.ToLower(name)]
+		if !ok {
+			return t.failed(fmt.Errorf("orm: OrderBy(%q): %q is not a column of %s; write it as \"name\" or \"name DESC\"", string(columns), strings.TrimSpace(part), m.typ))
+		}
+		terms = append(terms, term{column: m.cols[ci].name, desc: desc})
+	}
+	return t.sorted(terms)
+}
+
+// Sort sorts by an order from orm.Sort, for one that a client picks from a list,
+// or one in Thai order:
+//
+//	q.Sort(orm.Sort(input, "name", "created_at").Thai("name")).OrderBy("id")
+func (t Table[T]) Sort(order Order) Table[T] {
+	if order.err != nil {
+		return t.failed(order.err)
+	}
+	if len(order.terms) == 0 {
+		return t.failed(errors.New("orm: an Order comes from orm.Sort"))
+	}
+	return t.sorted(order.terms)
+}
+
+// SortBy sorts by what a client asks for, "name" or "-created_at", when it is one
+// of columns, and by the first of them when it asks for nothing. Anything else is
+// ErrSort. It is Sort(orm.Sort(input, columns...)).
+func (t Table[T]) SortBy(input string, columns ...constSQL) Table[T] {
+	return t.Sort(Sort(input, columns...))
+}
+
+// sorted adds terms after those there are. A column that is there already would
+// change nothing.
+func (t Table[T]) sorted(terms []term) Table[T] {
+	all := slices.Clone(t.order.terms)
+	for _, n := range terms {
+		if !slices.ContainsFunc(all, func(o term) bool { return strings.EqualFold(o.column, n.column) }) {
+			all = append(all, n)
+		}
+	}
+	t.order.terms = all
+	return t
+}
+
+// Limit reads n rows at most. Without OrderBy they are the first by the primary
+// key, and rows alike in OrderBy are in the order of that key.
+func (t Table[T]) Limit(n int) Table[T] {
+	if n < 1 {
+		return t.failed(fmt.Errorf("orm: Limit(%d); leave Limit out to read every row", n))
+	}
+	t.limit = n
+	return t
+}
+
+// Offset leaves out the first n rows, with Limit. Page does the sum for a screen
+// with page numbers.
+func (t Table[T]) Offset(n int) Table[T] {
+	if n < 0 {
+		return t.failed(fmt.Errorf("orm: Offset(%d)", n))
+	}
+	t.offset = n
+	return t
+}
+
+func (t Table[T]) failed(err error) Table[T] {
+	if t.err == nil {
+		t.err = err
+	}
+	return t
+}
+
+// All reads the rows. None is an empty slice. Without OrderBy and Limit they come
+// in no order that can be counted on.
+func (t Table[T]) All(ctx context.Context) ([]T, error) {
+	query, args, err := t.query()
+	if err != nil {
+		return nil, err
+	}
+	return Select[T](ctx, t.db, query, args...)
+}
+
+// Each reads the rows one at a time, for more than fit in memory; see orm.Each.
+func (t Table[T]) Each(ctx context.Context) iter.Seq2[T, error] {
+	query, args, err := t.query()
+	if err != nil {
+		return func(yield func(T, error) bool) { yield(*new(T), err) }
+	}
+	return Each[T](ctx, t.db, query, args...)
+}
+
+// First reads the first row by OrderBy, or by the primary key without one. No row
+// is sql.ErrNoRows.
+func (t Table[T]) First(ctx context.Context) (T, error) {
+	t.limit = 1
+	query, args, err := t.query()
+	if err != nil {
+		return *new(T), err
+	}
+	return Get[T](ctx, t.db, query, args...)
+}
+
+// One reads the one row there is. No row is sql.ErrNoRows, more than one is
+// ErrManyRows, and no condition at all is ErrNoCondition.
+func (t Table[T]) One(ctx context.Context) (T, error) {
+	if err := t.whole("One"); err != nil {
+		return *new(T), err
+	}
+	return One[T](ctx, t.db, t.where)
+}
+
+// Page reads page number page, counted from 1, of size rows, and how many rows
+// there are in all, as ListPage does. Without OrderBy the order is the primary key.
+func (t Table[T]) Page(ctx context.Context, page, size int) (rows []T, total int64, err error) {
+	if err := t.whole("Page"); err != nil {
+		return nil, 0, err
+	}
+	if len(t.order.terms) == 0 {
+		if t.order, err = keyOrder[T](); err != nil {
+			return nil, 0, err
+		}
+	}
+	return ListPage[T](ctx, t.db, t.order, page, size, t.where)
+}
+
+// Count returns how many rows there are.
+func (t Table[T]) Count(ctx context.Context) (int64, error) {
+	if err := t.whole("Count"); err != nil {
+		return 0, err
+	}
+	return Count[T](ctx, t.db, t.where)
+}
+
+// Exists reports whether there is a row.
+func (t Table[T]) Exists(ctx context.Context) (bool, error) {
+	if err := t.whole("Exists"); err != nil {
+		return false, err
+	}
+	return Exists[T](ctx, t.db, t.where)
+}
+
+// Update sets columns on every row and returns the number changed. No condition
+// is ErrNoCondition; Where("1 = 1") means the whole table. What may be in set, and
+// what is set by itself, is as for UpdateWhere.
+func (t Table[T]) Update(ctx context.Context, set map[string]any) (int64, error) {
+	if err := t.changes("Update"); err != nil {
+		return 0, err
+	}
+	return UpdateWhere[T](ctx, t.db, set, "?", t.where)
+}
+
+// Delete removes every row and returns the number removed. No condition is
+// ErrNoCondition; Where("1 = 1") means the whole table.
+func (t Table[T]) Delete(ctx context.Context) (int64, error) {
+	if err := t.changes("Delete"); err != nil {
+		return 0, err
+	}
+	return DeleteWhere[T](ctx, t.db, "?", t.where)
+}
+
+// whole refuses Limit and Offset where they would change nothing.
+func (t Table[T]) whole(what string) error {
+	switch {
+	case t.db == nil:
+		return errors.New("orm: a Table comes from DB.From")
+	case t.err != nil:
+		return t.err
+	case t.limit != 0 || t.offset != 0:
+		return fmt.Errorf("orm: %s is for every row that meets the conditions and takes no Limit or Offset", what)
+	}
+	return softDelete[T]()
+}
+
+// softDelete refuses a struct made for GORM's soft delete, which would read the
+// deleted rows here and delete the others for good.
+func softDelete[T any]() error {
+	m, err := modelOf(reflect.TypeFor[T]())
+	if err == nil && m.softCol != "" {
+		err = fmt.Errorf("orm: %s has a DeletedAt for GORM's soft delete, which there is none of here; make the field a *time.Time, read with Null(%q) and set it with Update", m.typ, m.softCol)
+	}
+	return err
+}
+
+func (t Table[T]) changes(what string) error {
+	if err := t.whole(what); err != nil {
+		return err
+	}
+	if t.where.Empty() {
+		return ErrNoCondition
+	}
+	return nil
+}
+
+func (t Table[T]) query() (constSQL, []any, error) {
+	if t.db == nil {
+		return "", nil, errors.New("orm: a Table comes from DB.From")
+	}
+	if t.err != nil {
+		return "", nil, t.err
+	}
+	if err := softDelete[T](); err != nil {
+		return "", nil, err
+	}
+	if t.offset > 0 && t.limit == 0 {
+		return "", nil, errors.New("orm: Offset needs a Limit")
+	}
+	query, args, m, err := tableQuery[T](t.db, "", []Filter{t.where})
+	if err != nil {
+		return "", nil, err
+	}
+	if t.limit > 0 {
+		if len(t.order.terms) == 0 {
+			if t.order, err = keyOrder[T](); err != nil {
+				return "", nil, err
+			}
+		}
+		t.order = m.settled(t.order)
+	}
+	if len(t.order.terms) > 0 {
+		query += " ORDER BY ?"
+		args = append(args, t.order)
+	}
+	if t.limit > 0 {
+		if err := checkAfter(t.order, []Filter{t.where}); err != nil {
+			return "", nil, err
+		}
+		query += " LIMIT ?"
+		args = append(args, t.limit)
+	}
+	if t.offset > 0 {
+		query += " OFFSET ?"
+		args = append(args, t.offset)
+	}
+	return constSQL(query), args, nil
+}
+
+// keyOrder is the order of T's primary key.
+func keyOrder[T any]() (Order, error) {
+	m, err := modelOf(reflect.TypeFor[T]())
+	if err != nil {
+		return Order{}, err
+	}
+	if len(m.pk) == 0 {
+		return Order{}, fmt.Errorf("orm: %s has no primary key to sort by; add OrderBy", m.typ)
+	}
+	terms := make([]term, len(m.pk))
+	for i, ci := range m.pk {
+		terms[i] = term{column: m.cols[ci].name}
+	}
+	return Order{terms: terms}, nil
+}
+
+// Find reads the row of T's table with this primary key; see orm.Find.
+//
+//	p, err := db.Find[Patient](ctx, 7)
+func (db *DB) Find[T any](ctx context.Context, key ...any) (T, error) {
+	if err := softDelete[T](); err != nil {
+		return *new(T), err
+	}
+	return Find[T](ctx, db, key...)
+}
+
+// Insert writes v as a new row and reads back the key the database gives; see
+// orm.Insert.
+func (db *DB) Insert[T any](ctx context.Context, v *T) error { return Insert(ctx, db, v) }
+
+// InsertAll writes rows in as few statements as the database allows; see
+// orm.InsertAll.
+func (db *DB) InsertAll[T any](ctx context.Context, rows []T) error { return InsertAll(ctx, db, rows) }
+
+// Update writes the named columns of v, or those of orm.All, to the row with its
+// primary key; see orm.Update.
+func (db *DB) Update[T any](ctx context.Context, v *T, columns ...string) (int64, error) {
+	return Update(ctx, db, v, columns...)
+}
+
+// Delete removes the row with v's primary key; see orm.Delete.
+func (db *DB) Delete[T any](ctx context.Context, v *T) (int64, error) {
+	if err := softDelete[T](); err != nil {
+		return 0, err
+	}
+	return Delete(ctx, db, v)
+}
+
+// Upsert inserts v, or updates the row it conflicts with; see orm.Upsert.
+func (db *DB) Upsert[T any](ctx context.Context, v *T, c *Conflict) error {
+	return Upsert(ctx, db, v, c)
+}
+
+// UpsertAll is Upsert for many rows; see orm.UpsertAll.
+func (db *DB) UpsertAll[T any](ctx context.Context, rows []T, c *Conflict) error {
+	return UpsertAll(ctx, db, rows, c)
+}
+
+// Select runs a query and reads every row into a T; see orm.Select.
+//
+//	totals, err := db.Select[Total](ctx, "SELECT hosp, COUNT(*) AS n FROM patients GROUP BY hosp")
+func (db *DB) Select[T any](ctx context.Context, query constSQL, args ...any) ([]T, error) {
+	return Select[T](ctx, db, query, args...)
+}
+
+// Get runs a query that finds one row, or one value; see orm.Get.
+func (db *DB) Get[T any](ctx context.Context, query constSQL, args ...any) (T, error) {
+	return Get[T](ctx, db, query, args...)
+}

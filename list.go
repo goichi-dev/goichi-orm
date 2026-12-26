@@ -60,15 +60,7 @@ func ListPage[T any](ctx context.Context, db *DB, sort Order, page, size int, wh
 	if err != nil {
 		return nil, 0, err
 	}
-	if sort.err == nil && len(sort.terms) > 0 {
-		sort.terms = slices.Clone(sort.terms)
-		desc := sort.terms[len(sort.terms)-1].desc
-		for _, ci := range m.pk {
-			if name := m.cols[ci].name; !slices.ContainsFunc(sort.terms, func(t term) bool { return t.column == name }) {
-				sort.terms = append(sort.terms, term{column: name, desc: desc})
-			}
-		}
-	}
+	sort = m.settled(sort)
 	if err := checkAfter(sort, where); err != nil {
 		return nil, 0, err
 	}
@@ -80,6 +72,22 @@ func ListPage[T any](ctx context.Context, db *DB, sort Order, page, size int, wh
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+// settled is sort with the primary key after it, so that rows alike in sort are
+// in the same order every time and no page repeats or leaves out one.
+func (m *model) settled(sort Order) Order {
+	if sort.err != nil || len(sort.terms) == 0 {
+		return sort
+	}
+	sort.terms = slices.Clone(sort.terms)
+	desc := sort.terms[len(sort.terms)-1].desc
+	for _, ci := range m.pk {
+		if name := m.cols[ci].name; !slices.ContainsFunc(sort.terms, func(t term) bool { return t.column == name }) {
+			sort.terms = append(sort.terms, term{column: name, desc: desc})
+		}
+	}
+	return sort
 }
 
 // One reads the one row of T's table that meets every Filter. No row is
