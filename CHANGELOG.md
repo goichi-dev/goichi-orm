@@ -7,14 +7,6 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
-### Security
-
-- A `Tx` that is rolled back puts back the versions (`orm:"version"`) that `Update` raised in the
-  structs. In every version up to v0.5.0 the struct kept the raised one, which was also the version
-  the next writer gave the row, so an `Update` tried again with the same struct replaced that
-  writer's change without `ErrStale`. Code that reads the row again before every attempt is not
-  affected; on an older version, do that.
-
 ### Added
 
 - `db.From[T]()` builds a query in steps, as people know it from GORM:
@@ -26,6 +18,28 @@ version is bumped for breaking changes.
   has each GORM call next to the one here.
 - `cmd/ormvet` reports a step of such a query whose result is thrown away, which adds
   nothing and which `go vet` lets pass: `go tool ormvet ./...`.
+
+### Changed
+
+- The README is short, and its sections are pages in [docs](docs).
+
+### Fixed
+
+- `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It
+  found no rows, since nothing equals NULL. `? IS NULL OR name = ?` and `<=>` work as before.
+
+## [0.6.0] - 2026-12-26
+
+### Security
+
+- A `Tx` that is rolled back puts back the versions (`orm:"version"`) that `Update` raised in the
+  structs. In every version up to v0.5.0 the struct kept the raised one, which was also the version
+  the next writer gave the row, so an `Update` tried again with the same struct replaced that
+  writer's change without `ErrStale`. Code that reads the row again before every attempt is not
+  affected; on an older version, do that.
+
+### Added
+
 - `orm.CacheStatements(n)` keeps up to n statements prepared on MySQL and MariaDB, so
   one that comes again takes one round trip instead of two.
 - `orm.D1`: SQLite at Cloudflare. `InsertAll` and `UpsertAll` write all rows or none without
@@ -36,14 +50,11 @@ version is bumped for breaking changes.
 
 ### Changed
 
-- The README is short, and its sections are pages in [docs](docs).
 - A program that calls none of `Check`, `Draft` and `AutoMigrate` is linked without `regexp`:
   98 KB less in a gzipped Worker, and less work when it starts.
 
 ### Fixed
 
-- `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It
-  found no rows, since nothing equals NULL. `? IS NULL OR name = ?` and `<=>` work as before.
 - `TxRetry` can repeat an `Update` whose struct was read outside the function: it got `ErrStale`
   from its own first attempt. The key that `Insert` read back is 0 again after a rollback:
   SQLite gives it to the next row.
