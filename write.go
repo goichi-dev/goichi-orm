@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 )
@@ -728,7 +729,10 @@ func (m *model) changed(res sql.Result, err error) (int64, error) {
 // and the keys that Insert read back into them. Undone, they must go back: the
 // database gives the same version, and SQLite the same key, to the next writer,
 // whose row an Update with this struct would then change.
-type filledFields struct{ list []filledField }
+type filledFields struct {
+	mu   sync.Mutex
+	list []filledField
+}
 
 type filledField struct {
 	field   reflect.Value
@@ -744,13 +748,23 @@ func intOf(f reflect.Value) uint64 {
 
 func (l *filledFields) add(f reflect.Value, was uint64) {
 	if l != nil {
+		l.mu.Lock()
 		l.list = append(l.list, filledField{field: f, was: was, is: intOf(f)})
+		l.mu.Unlock()
 	}
+}
+
+func (l *filledFields) len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.list)
 }
 
 // undo puts back what was filled in after the first keep. A field that holds
 // another value by now is left as it is.
 func (l *filledFields) undo(keep int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	for _, v := range slices.Backward(l.list[keep:]) {
 		switch {
 		case intOf(v.field) != v.is:

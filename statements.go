@@ -358,6 +358,9 @@ func (db *DB) plain(st *statement, err error) bool {
 }
 
 func (db *DB) queryContext(ctx context.Context, q string, values []any) (*sql.Rows, error) {
+	if db.stmts == nil {
+		return db.q.QueryContext(ctx, q, values...)
+	}
 	st, stmt, values := db.prepared(ctx, q, values)
 	if st != nil {
 		rows, err := stmt.QueryContext(ctx, values...)
@@ -373,6 +376,9 @@ func (db *DB) queryContext(ctx context.Context, q string, values []any) (*sql.Ro
 }
 
 func (db *DB) execContext(ctx context.Context, q string, values []any) (sql.Result, error) {
+	if db.stmts == nil {
+		return db.q.ExecContext(ctx, q, values...)
+	}
 	st, stmt, values := db.prepared(ctx, q, values)
 	if st != nil {
 		res, err := stmt.ExecContext(ctx, values...)

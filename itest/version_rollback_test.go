@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"testing"
 
 	orm "github.com/goichi-dev/goichi-orm"
@@ -121,5 +122,52 @@ func checkUndone(t *testing.T, db *orm.DB) {
 	own := undoneRow{ID: 77, Note: "own key"}
 	if err := db.Tx(ctx, func(tx *orm.DB) error { return errors.Join(orm.Insert(ctx, tx, &own), boom) }); !errors.Is(err, boom) || own.ID != 77 {
 		t.Errorf("a key given by the caller: %d, %v", own.ID, err)
+	}
+}
+
+func TestVersionsTogetherAfterRollback(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_undone")
+		checkUndoneTogether(t, db)
+	})
+}
+
+func TestVersionsTogetherAfterRollbackSQLite(t *testing.T) {
+	db, _ := emptySQLite(t, keysOn)
+	checkUndoneTogether(t, db)
+}
+
+func checkUndoneTogether(t *testing.T, db *orm.DB) {
+	ctx := context.Background()
+	if err := orm.AutoMigrate(ctx, db, undoneRow{}); err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]undoneRow, 40)
+	for i := range rows {
+		if err := orm.Insert(ctx, db, &rows[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	boom := errors.New("boom")
+	err := db.Tx(ctx, func(tx *orm.DB) error {
+		var wg sync.WaitGroup
+		for i := range rows {
+			wg.Go(func() {
+				if _, err := orm.Update(ctx, tx, &rows[i], "note"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Version != 1 {
+			t.Errorf("row %d has version %d after a rollback", r.ID, r.Version)
+		}
 	}
 }
