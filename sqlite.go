@@ -38,8 +38,11 @@ var (
 )
 
 func (db *DB) driverValues(values []any) ([]any, error) {
+	if db.dialect.kind != kindSQLite {
+		return uuidValues(values)
+	}
 	values, err := uuidValues(values)
-	if err != nil || db.dialect.kind != kindSQLite {
+	if err != nil {
 		return values, err
 	}
 	if values, err = sqliteValues(values); err != nil || !db.dialect.d1 {

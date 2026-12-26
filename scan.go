@@ -223,9 +223,13 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 	}
 	if s.plan.scalar {
 		s.dest[0] = s.to(0, v)
+	} else if s.more == nil {
+		for i, index := range s.index {
+			s.dest[i] = v.FieldByIndex(index).Addr().Interface()
+		}
 	} else {
 		for i, index := range s.index {
-			if s.more != nil && s.more.json != nil && s.more.json[i].json {
+			if s.more.json != nil && s.more.json[i].json {
 				s.more.json[i].to = v.FieldByIndex(index)
 				s.dest[i] = &s.more.json[i]
 				continue
