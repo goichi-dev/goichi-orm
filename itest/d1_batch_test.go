@@ -213,6 +213,16 @@ func TestD1Batch(t *testing.T) {
 	if err := one(db.MustChange()); err == nil || !strings.Contains(err.Error(), "MustChange is for") {
 		t.Errorf("MustChange without a batch: %v", err)
 	}
+	lite := orm.New(db.Querier(), orm.SQLite).MustChange()
+	for name, err := range map[string]error{
+		"Tx": lite.Tx(ctx, one), "TxRetry": lite.TxRetry(ctx, 2, one),
+		"With": one(lite.With(db.Querier())), "Batch": db.MustChange().Batch(ctx, one),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "MustChange is for") {
+			t.Errorf("%s of MustChange without a batch: %v", name, err)
+		}
+	}
+	refused("With of MustChange", "MustChange is for", func(b *orm.DB) error { return one(b.MustChange().With(db.Querier())) })
 	if *sent != 0 {
 		t.Errorf("%d batches were sent that should not have been", *sent)
 	}
