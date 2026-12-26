@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"hash/maphash"
 	"reflect"
 	"sync"
@@ -61,22 +62,28 @@ type txStatements struct {
 // use this with USE or SET sql_mode on connections of the pool.
 //
 // New panics when q is not a *sql.DB (give the DB field of a *sqlx.DB), when n
-// is not positive, and for Postgres, where pgx keeps statements itself.
+// is not positive, and for Postgres, where pgx keeps statements itself. Open returns
+// an error for the last two.
 func CacheStatements(n int) Option {
 	return func(c *config) { c.cacheStatements, c.statementLimit = true, n }
 }
 
-func newStatements(q Querier, d Dialect, n int) *statements {
-	sqlDB, ok := q.(*sql.DB)
+func checkStatementCache(d Dialect, n int) error {
 	switch {
 	case d.kind == kindSQLite:
-		panic("orm: CacheStatements is for MySQL and MariaDB; SQLite has no round trip to save")
+		return errors.New("orm: CacheStatements is for MySQL and MariaDB; SQLite has no round trip to save")
 	case d.kind != kindMySQL:
-		panic("orm: CacheStatements is for MySQL and MariaDB; on Postgres pgx keeps statements prepared itself")
-	case !ok:
-		panic("orm: CacheStatements needs a *sql.DB")
+		return errors.New("orm: CacheStatements is for MySQL and MariaDB; on Postgres pgx keeps statements prepared itself")
 	case n <= 0:
-		panic("orm: CacheStatements needs room for at least one statement")
+		return errors.New("orm: CacheStatements needs room for at least one statement")
+	}
+	return nil
+}
+
+func newStatements(q Querier, n int) *statements {
+	sqlDB, ok := q.(*sql.DB)
+	if !ok {
+		panic("orm: CacheStatements needs a *sql.DB")
 	}
 	return &statements{db: sqlDB, max: n, seed: maphash.MakeSeed(), items: map[statementKey]*list.Element{}}
 }

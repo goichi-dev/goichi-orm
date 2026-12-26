@@ -289,7 +289,11 @@ type Appointment struct {
 	End   *orm.TimeOfDay // NULL-able
 }
 
-a := Appointment{Born: orm.NewDate(1990, time.February, 28), Day: orm.DateOf(time.Now().In(bangkok)), Start: orm.NewTimeOfDay(8, 30, 0)}
+a := Appointment{
+	Born:  orm.NewDate(1990, time.February, 28),
+	Day:   orm.DateOf(time.Now().In(bangkok)),
+	Start: orm.NewTimeOfDay(8, 30, 0),
+}
 at := a.Day.At(a.Start, bangkok) // the moment, as a time.Time
 ```
 

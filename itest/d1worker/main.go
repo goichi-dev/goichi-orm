@@ -81,13 +81,13 @@ func main() {
 }
 
 func (r *report) run(ctx context.Context) {
-	sqlDB, err := sql.Open("d1", "DB")
+	db, err := orm.Open(ctx, "d1", "DB", orm.D1, orm.D1Batch(d1js.Batch(cloudflare.GetBinding("DB"))))
 	if err != nil {
 		r.say("open", false, err)
 		return
 	}
-	db := orm.New(sqlDB, orm.D1, orm.D1Batch(d1js.Batch(cloudflare.GetBinding("DB"))))
-	r.checkRules(ctx, sqlDB)
+	defer db.Close()
+	r.checkRules(ctx, db.Querier().(*sql.DB))
 	models := []any{stock{}, order{}, line{}}
 	plan, err := orm.AutoMigratePlan(ctx, db, models...)
 	r.say("AutoMigratePlan", err == nil && len(plan) > 0, err)

@@ -23,7 +23,8 @@ err := orm.Insert(ctx, db, &v)                       // one row
 err = orm.InsertAll(ctx, db, visits)                 // many, in one transaction
 n, err := orm.Update(ctx, db, &v, "status", "note")  // only these columns, by primary key
 n, err = orm.Update(ctx, db, &v, orm.All)            // every column but the key and CreatedAt
-n, err = orm.UpdateWhere[Visit](ctx, db, map[string]any{"status": "closed"}, "hospcode = ? AND seq < ?", "10001", 100)
+n, err = orm.UpdateWhere[Visit](ctx, db, map[string]any{"status": "closed"},
+	"hospcode = ? AND seq < ?", "10001", 100)
 n, err = orm.Delete(ctx, db, &v)
 n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
 ```
@@ -127,6 +128,9 @@ type Visit struct {
 }
 
 v, err := orm.Find[Visit](ctx, db, 7)
+if err != nil {
+	return err
+}
 v.Note = "..."
 n, err := orm.Update(ctx, db, &v, "note") // ... SET version = version + 1 WHERE id = 7 AND version = 3
 if errors.Is(err, orm.ErrStale) {

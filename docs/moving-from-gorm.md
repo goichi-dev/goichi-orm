@@ -72,9 +72,10 @@ struct with the table.
 | `db.Exec(sql, args...)` | `db.Exec(ctx, sql, args...)` |
 | `db.Preload("Orders")` | [`orm.Related`](queries.md#rows-that-belong-to-a-list) |
 | `db.Transaction(func(tx *gorm.DB) error {...})` | `db.Tx(ctx, func(tx *orm.DB) error {...})` |
-| `gorm.ErrRecordNotFound` | `sql.ErrNoRows` |
+| `gorm.ErrRecordNotFound` | `orm.ErrNoRows` |
 | `gorm.ErrDuplicatedKey`, `gorm.ErrForeignKeyViolated`, `gorm.ErrCheckConstraintViolated` | [`orm.ErrDuplicate`, `orm.ErrForeignKey`, `orm.ErrValue`](running.md#errors-you-can-act-on), without an option |
-| `sqlDB, _ := db.DB()`, then `sqlDB.SetMaxOpenConns(25)` | the same on the `*sql.DB` given to `orm.New`; see [Connections](running.md#connections) |
+| `gorm.Open(postgres.Open(dsn), &gorm.Config{})` | `orm.Open(ctx, "pgx", dsn, orm.Postgres)`, and `db.Close()` at the end |
+| `sqlDB, _ := db.DB()`, then `sqlDB.SetMaxOpenConns(25)` | the option `orm.Pool(orm.PoolConfig{MaxOpen: 25})` of `Open`; see [Connections](running.md#connections) |
 
 ## What works otherwise
 

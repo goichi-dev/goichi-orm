@@ -290,7 +290,7 @@ func (t Table[T]) Each(ctx context.Context) iter.Seq2[T, error] {
 }
 
 // First reads the first row by OrderBy, or by the primary key without one. No row
-// is sql.ErrNoRows.
+// is ErrNoRows.
 func (t Table[T]) First(ctx context.Context) (T, error) {
 	t.limit = 1
 	query, args, err := t.query()
@@ -300,7 +300,7 @@ func (t Table[T]) First(ctx context.Context) (T, error) {
 	return Get[T](ctx, t.db, query, args...)
 }
 
-// One reads the one row there is. No row is sql.ErrNoRows, more than one is
+// One reads the one row there is. No row is ErrNoRows, more than one is
 // ErrManyRows, and no condition at all is ErrNoCondition.
 func (t Table[T]) One(ctx context.Context) (T, error) {
 	if err := t.whole("One"); err != nil {
