@@ -94,8 +94,10 @@ func refuseValues(t *testing.T, db *orm.DB) {
 		}
 	}
 	if db.Dialect() == orm.SQLite || db.Dialect() == orm.D1 {
-		if _, err := db.From[valueRow]().Contains("name", "\x00").All(ctx); !errors.Is(err, orm.ErrValue) {
-			t.Errorf("Contains with a zero byte: %v", err)
+		for _, text := range []string{"\x00", "\xff"} {
+			if _, err := db.From[valueRow]().Contains("name", text).All(ctx); !errors.Is(err, orm.ErrValue) {
+				t.Errorf("Contains with %q: %v", text, err)
+			}
 		}
 	}
 }

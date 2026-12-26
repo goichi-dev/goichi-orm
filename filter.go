@@ -192,6 +192,9 @@ func (c cond) written(d Dialect) (cond, error) {
 	if c.text == likeOp && d.kind == kindSQLite && strings.Contains(c.args[0].(string), "\x00") {
 		return c, valueErr(errors.New("orm: a zero byte ends a LIKE pattern on SQLite, so this search would find other rows"))
 	}
+	if c.text == likeOp && d.kind == kindSQLite && !utf8.ValidString(c.args[0].(string)) {
+		return c, valueErr(errors.New("orm: this search is not UTF-8, which SQLite would read as other text and find other rows"))
+	}
 	list := strings.HasSuffix(string(c.text), "(?)")
 	for _, v := range c.args {
 		items, isList := listItems(v)
@@ -233,7 +236,11 @@ func foldLike(d Dialect, column, pattern string) (cond, error) {
 			return r
 		}
 		low := unicode.ToLower(r)
-		for _, up := range []rune{r, unicode.ToUpper(low)} {
+		forms := []rune{r}
+		for f := unicode.SimpleFold(low); f != low; f = unicode.SimpleFold(f) {
+			forms = append(forms, f)
+		}
+		for _, up := range forms {
 			if up != low && !seen[up] && unicode.ToLower(up) == low {
 				seen[up] = true
 				if len(seen) > maxFolded {

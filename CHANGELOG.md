@@ -76,6 +76,8 @@ version is bumped for breaking changes.
 
 ### Fixed
 
+- On SQLite and D1 `Contains` and `StartsWith` of text that is not UTF-8 are `ErrValue`. They found
+  rows with other text.
 - On MariaDB before 10.10 a column that `Draft` or `AutoMigrate` made for `type=timestamp`
   stored the current time for a nil, and changed with every update of its row. They now write it
   so that the server adds nothing of its own.

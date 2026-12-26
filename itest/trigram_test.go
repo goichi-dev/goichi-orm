@@ -170,8 +170,18 @@ func TestContainsFold(t *testing.T) {
 }
 
 func TestContainsFoldSQLite(t *testing.T) {
+	ctx := context.Background()
 	db, _ := emptySQLite(t, keysOn)
 	containsFold(t, db)
+	rows := []foldRow{{Name: "groß"}, {Name: "GROẞ"}, {Name: "ǆ"}, {Name: "ǅ"}, {Name: "Ǆ"}}
+	if err := db.InsertAll(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]int64{"ß": 2, "ẞ": 2, "ǆ": 3, "ǅ": 3, "Ǆ": 3} {
+		if n, err := db.From[foldRow]().ContainsFold("name", text).Count(ctx); err != nil || n != want {
+			t.Errorf("%q: %d rows of %d, %v", text, n, want, err)
+		}
+	}
 }
 
 func containsFold(t *testing.T, db *orm.DB) {

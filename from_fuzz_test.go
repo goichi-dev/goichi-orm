@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // FuzzTable chains conditions in any order. Every one of them is in the
@@ -36,10 +37,10 @@ func FuzzTable(f *testing.F) {
 				q, values = q.In("name", []string{text, text}), values+2
 			case 2:
 				q, values = q.Contains("name", text), values+1
-				refused = refused || d == SQLite && strings.Contains(text, "\x00")
+				refused = refused || d == SQLite && noSearch(text)
 			case 3:
 				q, values = q.StartsWith("name", text), values+1
-				refused = refused || d == SQLite && strings.Contains(text, "\x00")
+				refused = refused || d == SQLite && noSearch(text)
 			case 4:
 				q, values = q.Where("name = ? OR phone = ?", text, text), values+2
 			case 5:
@@ -57,10 +58,10 @@ func FuzzTable(f *testing.F) {
 				failed = failed || errors.Is(Sort(input, "name", "id").err, ErrSort)
 			case 12:
 				q, values = q.ContainsFold("name", text), values+1+foldedBy(d, text)
-				refused = refused || d == SQLite && (strings.Contains(text, "\x00") || tooManyFolded(text))
+				refused = refused || d == SQLite && (noSearch(text) || tooManyFolded(text))
 			case 13:
 				q, values = q.StartsWithFold("name", text), values+1+foldedBy(d, text)
-				refused = refused || d == SQLite && (strings.Contains(text, "\x00") || tooManyFolded(text))
+				refused = refused || d == SQLite && (noSearch(text) || tooManyFolded(text))
 			case 11:
 				_ = before.Eq("name", "elsewhere").Where("id > 0")
 				conds--
@@ -113,3 +114,5 @@ func FuzzTable(f *testing.F) {
 		}
 	})
 }
+
+func noSearch(text string) bool { return strings.Contains(text, "\x00") || !utf8.ValidString(text) }
