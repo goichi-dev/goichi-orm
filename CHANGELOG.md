@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-26
+
 ### Changed
 
 - A DB with `orm.ReadOnly()` reads the text of a statement once and remembers that it only reads. It read
