@@ -91,6 +91,8 @@ func (db *DB) Batch(ctx context.Context, fn func(b *DB) error) error {
 	switch {
 	case !db.dialect.d1:
 		return fmt.Errorf("orm: Batch is for D1; use Tx on %s", db.dialect)
+	case db.batch != nil && db.batch.batchQueue == nil:
+		return errMust
 	case db.batch != nil:
 		return errors.New("orm: Batch inside a batch; write with the DB of the outer one")
 	case db.cfg.batch == nil:
