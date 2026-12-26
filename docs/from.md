@@ -24,7 +24,7 @@ _, err = db.Update(ctx, &p, "name")        // this column only
 _, err = db.Delete(ctx, &p)
 
 // read by key
-p, err = db.Find[Patient](ctx, 7)          // sql.ErrNoRows when there is none
+p, err = db.Find[Patient](ctx, 7)          // orm.ErrNoRows when there is none
 
 // read by condition
 q := db.From[Patient]().Where("hosp = ?", "10001").NotNull("phone")
@@ -165,7 +165,7 @@ err := db.TxRetry(ctx, 3, func(tx *orm.DB) error {
   error, as the lock would end at once, and so they are with a total, a group or `DISTINCT`.
 - On Postgres, a row that was changed while `First` or `Limit` waited for it is looked at again,
   and left out when it no longer meets the conditions: fewer rows come back, or
-  `sql.ErrNoRows`, although others would do. A queue takes `SkipLocked`, which does not wait.
-- With `SkipLocked`, `sql.ErrNoRows` can mean that the row is there and locked.
+  `orm.ErrNoRows`, although others would do. A queue takes `SkipLocked`, which does not wait.
+- With `SkipLocked`, `orm.ErrNoRows` can mean that the row is there and locked.
 - SQLite and D1 lock no single rows, and it is an error there.
 - `SKIP LOCKED` needs MySQL 8.0 or MariaDB 10.6.

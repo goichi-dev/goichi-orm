@@ -43,6 +43,14 @@ rules, and in a Worker on the D1 of `wrangler dev`.
 One table at a time needs no SQL:
 
 ```go
+import (
+	orm "github.com/goichi-dev/goichi-orm"
+	_ "github.com/jackc/pgx/v5/stdlib"
+)
+
+db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres) // connects, or says why not
+defer db.Close()
+
 type Patient struct {
 	ID    int64
 	Name  string
@@ -55,14 +63,14 @@ func (Patient) TableName() string { return "patients" }
 
 // write
 p := Patient{Name: "สมชาย", Hosp: "10001", Born: orm.NewDate(1990, time.May, 4)}
-err := db.Insert(ctx, &p)                  // p.ID is set
+err = db.Insert(ctx, &p)                   // p.ID is set
 err = db.InsertAll(ctx, patients)          // a slice, in one transaction
 p.Name = "สมชาย ใจดี"
 _, err = db.Update(ctx, &p, "name")        // this column only
 _, err = db.Delete(ctx, &p)
 
 // read by key
-p, err = db.Find[Patient](ctx, 7)          // sql.ErrNoRows when there is none
+p, err = db.Find[Patient](ctx, 7)          // orm.ErrNoRows when there is none
 
 // read by condition
 q := db.From[Patient]().Where("hosp = ?", "10001").NotNull("phone")
@@ -106,7 +114,7 @@ type Patient struct {
 	Phone    sql.NullString
 }
 
-db := orm.New(sqlDB, orm.Postgres, orm.OnQuery(func(q orm.Query) {
+db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres, orm.OnQuery(func(q orm.Query) {
 	fmt.Printf("sql: %s (%d values)\n", q.SQL, q.Args)
 }))
 
@@ -122,7 +130,7 @@ patients, err := orm.Select[Patient](ctx, db,
 
 n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM patients WHERE hosp = @hosp", sql.Named("hosp", "10001"))
 
-_, err = orm.Get[Patient](ctx, db, "SELECT id, name FROM patients WHERE id = ?", 99) // sql.ErrNoRows
+_, err = orm.Get[Patient](ctx, db, "SELECT id, name FROM patients WHERE id = ?", 99) // orm.ErrNoRows
 ```
 
 Output (the whole program is [`itest/example/main.go`](itest/example/main.go)):
@@ -151,7 +159,7 @@ syntax. `orm.Postgres` and `orm.SQLite` read quotes and comments by their own ru
 - **A transaction cannot be left open.** `db.Tx` commits, or rolls back on an error or a panic.
   [More](docs/running.md#transactions)
 - **No dependencies.** The driver is yours, and sqlx or plain `database/sql` can share the same
-  connection and transaction.
+  connection and transaction: `orm.New` takes a `*sql.DB` you have.
 
 ## Documentation
 
