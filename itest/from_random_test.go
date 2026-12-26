@@ -275,6 +275,9 @@ func askAll(ctx context.Context, db *orm.DB, r *rand.Rand, rows []anyRow, a anyQ
 		}
 		return nil
 	}
+	if err := a.askInto(ctx, r, want); err != nil {
+		return fmt.Errorf("Into: %w", err)
+	}
 	if n, err := a.q.Count(ctx); err != nil || n != int64(len(want)) {
 		return fmt.Errorf("Count gives %d, want %d: %w", n, len(want), err)
 	}

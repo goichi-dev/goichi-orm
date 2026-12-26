@@ -147,6 +147,8 @@ jobs:
             dir: .
           - target: FuzzTable
             dir: .
+          - target: FuzzIntoColumns
+            dir: .
           - target: FuzzSplitSQL
             dir: .
           - target: FuzzReadOnly

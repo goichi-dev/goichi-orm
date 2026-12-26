@@ -10,6 +10,12 @@ import (
 	"strings"
 )
 
+var (
+	errNoFrom  = errors.New("orm: a Table comes from DB.From")
+	errOffset  = errors.New("orm: Offset needs a Limit")
+	errGrouped = errors.New("orm: GroupBy, Group and Having are for Into and IntoOne, which read a row for each group")
+)
+
 // Table is the rows of T's table that meet its conditions, for reading, changing
 // or deleting them without writing the whole statement. It comes from DB.From:
 //
@@ -33,7 +39,13 @@ type Table[T any] struct {
 	order  Order
 	limit  int
 	offset int
+	group  []int
+	having Filter
+	lock   rowLock
 	err    error
+	// other is the error of an OrderBy with something that is not a column of T,
+	// unless Into reads one of that name.
+	other error
 }
 
 // From starts a query on T's table. T is a struct with TableName.
@@ -115,7 +127,8 @@ func (t Table[T]) StartsWith(column constSQL, text string) Table[T] {
 }
 
 // OrderBy sorts by columns of T: "name", "id DESC", or several with a comma. A
-// second call sorts the rows that are alike in the first. For an order that a
+// second call sorts the rows that are alike in the first. For Into a name that it
+// gives with AS will do too. For an order that a
 // client picks use Sort, and for an expression write the query for Select.
 func (t Table[T]) OrderBy(columns constSQL) Table[T] {
 	m, err := modelOf(reflect.TypeFor[T]())
@@ -125,11 +138,12 @@ func (t Table[T]) OrderBy(columns constSQL) Table[T] {
 	var terms []term
 	for part := range strings.SplitSeq(string(columns), ",") {
 		name, desc := sortTerm(strings.TrimSpace(part), nil)
-		ci, ok := m.byName[strings.ToLower(name)]
-		if !ok {
-			return t.failed(fmt.Errorf("orm: OrderBy(%q): %q is not a column of %s; write it as \"name\" or \"name DESC\"", string(columns), strings.TrimSpace(part), m.typ))
+		if ci, ok := m.byName[strings.ToLower(name)]; ok {
+			name = m.cols[ci].name
+		} else if t.err == nil && t.other == nil {
+			t.other = fmt.Errorf("orm: OrderBy(%q): %q is not a column of %s; write it as \"name\" or \"name DESC\"", string(columns), strings.TrimSpace(part), m.typ)
 		}
-		terms = append(terms, term{column: m.cols[ci].name, desc: desc})
+		terms = append(terms, term{column: name, desc: desc})
 	}
 	return t.sorted(terms)
 }
@@ -195,6 +209,21 @@ func (t Table[T]) failed(err error) Table[T] {
 	return t
 }
 
+// mistake is the first error of the steps so far.
+func (t Table[T]) mistake() error {
+	switch {
+	case t.db == nil:
+		return errNoFrom
+	case t.other != nil:
+		return t.other
+	case t.err != nil:
+		return t.err
+	case len(t.group) > 0 || !t.having.Empty():
+		return errGrouped
+	}
+	return softDelete[T]()
+}
+
 // All reads the rows. None is an empty slice. Without OrderBy and Limit they come
 // in no order that can be counted on.
 func (t Table[T]) All(ctx context.Context) ([]T, error) {
@@ -231,13 +260,27 @@ func (t Table[T]) One(ctx context.Context) (T, error) {
 	if err := t.whole("One"); err != nil {
 		return *new(T), err
 	}
-	return One[T](ctx, t.db, t.where)
+	if t.lock == (rowLock{}) {
+		return One[T](ctx, t.db, t.where)
+	}
+	if t.where.Empty() {
+		return *new(T), ErrNoCondition
+	}
+	lock, err := t.lock.sql(t.db.dialect)
+	if err != nil {
+		return *new(T), err
+	}
+	query, args, _, err := tableQuery[T](t.db, "", []Filter{t.where})
+	if err != nil {
+		return *new(T), err
+	}
+	return Get[T](ctx, t.db, constSQL(query+" LIMIT 2"+lock), args...)
 }
 
 // Page reads page number page, counted from 1, of size rows, and how many rows
 // there are in all, as ListPage does. Without OrderBy the order is the primary key.
 func (t Table[T]) Page(ctx context.Context, page, size int) (rows []T, total int64, err error) {
-	if err := t.whole("Page"); err != nil {
+	if err := t.unlocked("Page"); err != nil {
 		return nil, 0, err
 	}
 	if len(t.order.terms) == 0 {
@@ -250,7 +293,7 @@ func (t Table[T]) Page(ctx context.Context, page, size int) (rows []T, total int
 
 // Count returns how many rows there are.
 func (t Table[T]) Count(ctx context.Context) (int64, error) {
-	if err := t.whole("Count"); err != nil {
+	if err := t.unlocked("Count"); err != nil {
 		return 0, err
 	}
 	return Count[T](ctx, t.db, t.where)
@@ -258,7 +301,7 @@ func (t Table[T]) Count(ctx context.Context) (int64, error) {
 
 // Exists reports whether there is a row.
 func (t Table[T]) Exists(ctx context.Context) (bool, error) {
-	if err := t.whole("Exists"); err != nil {
+	if err := t.unlocked("Exists"); err != nil {
 		return false, err
 	}
 	return Exists[T](ctx, t.db, t.where)
@@ -285,15 +328,24 @@ func (t Table[T]) Delete(ctx context.Context) (int64, error) {
 
 // whole refuses Limit and Offset where they would change nothing.
 func (t Table[T]) whole(what string) error {
-	switch {
-	case t.db == nil:
-		return errors.New("orm: a Table comes from DB.From")
-	case t.err != nil:
-		return t.err
-	case t.limit != 0 || t.offset != 0:
+	if err := t.mistake(); err != nil {
+		return err
+	}
+	if t.limit != 0 || t.offset != 0 {
 		return fmt.Errorf("orm: %s is for every row that meets the conditions and takes no Limit or Offset", what)
 	}
-	return softDelete[T]()
+	return nil
+}
+
+// unlocked is whole for what cannot lock rows either.
+func (t Table[T]) unlocked(what string) error {
+	if err := t.whole(what); err != nil {
+		return err
+	}
+	if t.lock != (rowLock{}) {
+		return fmt.Errorf("orm: %s does not lock the rows it reads; ForUpdate and the like go before All, Each, First, One or Into", what)
+	}
+	return nil
 }
 
 // softDelete refuses a struct made for GORM's soft delete, which would read the
@@ -307,7 +359,7 @@ func softDelete[T any]() error {
 }
 
 func (t Table[T]) changes(what string) error {
-	if err := t.whole(what); err != nil {
+	if err := t.unlocked(what); err != nil {
 		return err
 	}
 	if t.where.Empty() {
@@ -317,17 +369,15 @@ func (t Table[T]) changes(what string) error {
 }
 
 func (t Table[T]) query() (constSQL, []any, error) {
-	if t.db == nil {
-		return "", nil, errors.New("orm: a Table comes from DB.From")
-	}
-	if t.err != nil {
-		return "", nil, t.err
-	}
-	if err := softDelete[T](); err != nil {
+	if err := t.mistake(); err != nil {
 		return "", nil, err
 	}
 	if t.offset > 0 && t.limit == 0 {
-		return "", nil, errors.New("orm: Offset needs a Limit")
+		return "", nil, errOffset
+	}
+	lock, err := t.lock.sql(t.db.dialect)
+	if err != nil {
+		return "", nil, err
 	}
 	query, args, m, err := tableQuery[T](t.db, "", []Filter{t.where})
 	if err != nil {
@@ -356,7 +406,7 @@ func (t Table[T]) query() (constSQL, []any, error) {
 		query += " OFFSET ?"
 		args = append(args, t.offset)
 	}
-	return constSQL(query), args, nil
+	return constSQL(query + lock), args, nil
 }
 
 // keyOrder is the order of T's primary key.
