@@ -142,7 +142,8 @@ err = db.Tx(ctx, func(tx *orm.DB) error {
 patients, err := orm.Select[Patient](ctx, db,
 	"SELECT id, name, hosp, phone FROM patients WHERE hosp IN (?) ORDER BY id", []string{"10001", "10002"})
 
-n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM patients WHERE hosp = @hosp", sql.Named("hosp", "10001"))
+n, err := orm.Get[int64](ctx, db,
+	"SELECT COUNT(*) FROM patients WHERE hosp = @hosp", sql.Named("hosp", "10001"))
 
 _, err = orm.Get[Patient](ctx, db, "SELECT id, name FROM patients WHERE id = ?", 99) // orm.ErrNoRows
 ```

@@ -34,7 +34,13 @@ func main() {
 	if _, err := db.Exec(ctx, "DROP TABLE IF EXISTS patients"); err != nil {
 		log.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, "CREATE TABLE patients (id BIGINT PRIMARY KEY, name TEXT NOT NULL, hosp TEXT NOT NULL, phone TEXT)"); err != nil {
+	_, err = db.Exec(ctx, `CREATE TABLE patients (
+		id    BIGINT PRIMARY KEY,
+		name  TEXT NOT NULL,
+		hosp  TEXT NOT NULL,
+		phone TEXT
+	)`)
+	if err != nil {
 		log.Fatal(err)
 	}
 
@@ -57,7 +63,8 @@ func main() {
 		fmt.Printf("%d %s %s phone=%v\n", p.ID, p.Name, p.Hospcode, p.Phone.Valid)
 	}
 
-	n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM patients WHERE hosp = @hosp", sql.Named("hosp", "10001"))
+	n, err := orm.Get[int64](ctx, db,
+		"SELECT COUNT(*) FROM patients WHERE hosp = @hosp", sql.Named("hosp", "10001"))
 	if err != nil {
 		log.Fatal(err)
 	}
