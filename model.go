@@ -151,6 +151,36 @@ func modelOf(t reflect.Type) (*model, error) {
 	return actual.(*model), actual.(*model).err
 }
 
+// modelIn is modelOf with the table that Table.Table picked.
+func modelIn[T any](db *DB) (*model, error) {
+	if t := reflect.TypeFor[T](); db.named == nil || db.named.typ != t {
+		return modelOf(t)
+	}
+	return db.named, nil
+}
+
+type namedModel struct {
+	typ  reflect.Type
+	name string
+}
+
+// withTable is m for another table with the same columns. The names are constants
+// of the program, so there are no more of them than it lists.
+func (m *model) withTable(name string) *model {
+	if name == m.table {
+		return m
+	}
+	key := namedModel{m.typ, name}
+	if other, ok := models.Load(key); ok {
+		return other.(*model)
+	}
+	other := *m
+	other.table, other.writes, other.cols = name, nil, slices.Clone(m.cols)
+	other.prepareSQL()
+	actual, _ := models.LoadOrStore(key, &other)
+	return actual.(*model)
+}
+
 func buildModel(t reflect.Type) *model {
 	m := &model{typ: t, byName: map[string]int{}, autoPK: -1, uuidPK: -1, created: -1, updated: -1, createdBy: -1, updatedBy: -1, version: -1, groups: map[string]int{}, igroups: map[string]int{}}
 	if t.Kind() != reflect.Struct {
