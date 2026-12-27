@@ -54,7 +54,7 @@ type ColumnInfo struct {
 	// or the INTEGER PRIMARY KEY of SQLite.
 	Auto bool `db:"auto" json:"auto"`
 	// Generated is a column computed from others.
-	Generated bool   `db:"generated" json:"generated"`
+	Generated bool   `db:"is_generated" json:"generated"`
 	Comment   string `db:"comment" json:"comment"`
 }
 
@@ -153,21 +153,21 @@ func (db *DB) Columns(ctx context.Context, name string) ([]ColumnInfo, error) {
 		cols, err = Select[ColumnInfo](ctx, db, `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, NOT a.attnotnull AS nullable,
 			CASE WHEN a.attgenerated = '' THEN pg_get_expr(d.adbin, d.adrelid) END AS default_value, COALESCE(k.n, 0) AS primary_key,
 			a.attidentity <> '' OR COALESCE(pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%', FALSE) AS auto,
-			a.attgenerated <> '' AS generated, COALESCE(col_description(a.attrelid, a.attnum), '') AS comment
+			a.attgenerated <> '' AS is_generated, COALESCE(col_description(a.attrelid, a.attnum), '') AS comment
 			FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 			LEFT JOIN LATERAL (SELECT u.n FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS u(attnum, n)
 				WHERE i.indrelid = a.attrelid AND i.indisprimary AND u.attnum = a.attnum AND u.n <= i.indnkeyatts) k ON TRUE
 			WHERE a.attrelid = to_regclass(?) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, t.quoted(db.dialect))
 	case kindSQLite:
 		cols, err = Select[ColumnInfo](ctx, db, "SELECT x.name AS name, x.type AS type, x.`notnull` = 0 AND NOT (x.pk > 0 AND k.auto) AS nullable, x.dflt_value AS default_value, x.pk AS primary_key, "+
-			"x.pk > 0 AND k.auto AS auto, x.hidden IN (2, 3) AS generated, '' AS comment FROM pragma_table_xinfo(?, ?) x "+
+			"x.pk > 0 AND k.auto AS auto, x.hidden IN (2, 3) AS is_generated, '' AS comment FROM pragma_table_xinfo(?, ?) x "+
 			"CROSS JOIN (SELECT COUNT(*) = 1 AND MAX(UPPER(type)) = 'INTEGER' AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?, ?) WHERE origin = 'pk') AS auto "+
 			"FROM pragma_table_xinfo(?, ?) WHERE pk > 0) k WHERE x.hidden <> 1 ORDER BY x.cid", t.Name, t.Schema, t.Name, t.Schema, t.Name, t.Schema)
 	default:
 		cols, err = Select[ColumnInfo](ctx, db, `SELECT c.COLUMN_NAME AS name, c.COLUMN_TYPE AS type, c.IS_NULLABLE = 'YES' AS nullable, c.COLUMN_DEFAULT AS default_value,
 			COALESCE((SELECT s.SEQ_IN_INDEX FROM information_schema.STATISTICS s WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA AND s.TABLE_NAME = c.TABLE_NAME
 				AND s.INDEX_NAME = 'PRIMARY' AND s.COLUMN_NAME = c.COLUMN_NAME), 0) AS primary_key,
-			c.EXTRA LIKE '%auto_increment%' AS auto, COALESCE(c.GENERATION_EXPRESSION, '') <> '' AS generated, c.COLUMN_COMMENT AS comment
+			c.EXTRA LIKE '%auto_increment%' AS auto, COALESCE(c.GENERATION_EXPRESSION, '') <> '' AS is_generated, c.COLUMN_COMMENT AS comment
 			FROM information_schema.COLUMNS c WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ? ORDER BY c.ORDINAL_POSITION`, t.Schema, t.Name)
 		if db.dialect.maria {
 			for i, c := range cols {
