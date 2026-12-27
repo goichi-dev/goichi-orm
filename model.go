@@ -127,6 +127,7 @@ type model struct {
 	find      ident
 	sel       ident
 	widest    int
+	softCol   string
 	err       error
 }
 
@@ -324,6 +325,9 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 		}
 		if c.pk {
 			m.pk = append(m.pk, len(m.cols))
+		}
+		if m.softCol == "" && (f.Type.Name() == "DeletedAt" || f.Type.Kind() == reflect.Pointer && f.Type.Elem().Name() == "DeletedAt") {
+			m.softCol = c.name
 		}
 		m.cols = append(m.cols, c)
 	}
