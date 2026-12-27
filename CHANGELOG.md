@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
 ### Added
 
 - `db.Tables`, `db.Views` and `db.TablesAndViews` list what is in the database, `db.Columns` and `db.Indexes` what a table has, and
