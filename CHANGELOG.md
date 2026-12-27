@@ -7,71 +7,47 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
 ### Added
 
-- `ContainsFold` and `StartsWithFold` search without telling `Fever` from `fever`, which
-  `Contains` does on Postgres and in the tables `Draft` makes on MySQL and MariaDB.
-- `index=name:trgm` declares a trigram index for a search inside a text. It is made where
-  Postgres has the extension `pg_trgm` and left out without an error elsewhere.
-- `db.From[T]().Table(name, "lab_orders", "xray_orders")` runs a query on another table with the
-  columns of `T`. The name may come from a variable; one that is not in the list is `ErrTable`.
-- `orm.Open` connects in one call: `sql.Open`, a first answer from the server and `orm.New`, with `db.Close` and the
-  option `orm.Pool` for the connection pool. Its error does not hold the password, which `lib/pq`, pgx and
-  the MySQL driver can print for a connection string they cannot read.
+- `orm.Open` connects in one call, with `db.Close` and the option `orm.Pool` for the connection pool. Its error does not hold the password,
+  which `lib/pq`, pgx and the MySQL driver can print for a connection string they cannot read.
 - `orm.ErrNoRows`, which is `sql.ErrNoRows` itself, so a program needs no import for it.
-- `orm.ErrValue`: a value the database does not take, such as text that is too long or not UTF-8,
-  a number out of range or a row that breaks a `CHECK`, for a 400 or 422 on every database.
-  `Constraint` gives the name of the `CHECK`.
-- `db.From[T]()` builds a query in steps, as people know it from GORM:
-  `db.From[Patient]().Where("hosp = ?", h).OrderBy("id DESC").Limit(20).All(ctx)`, with
-  `First`, `One`, `Page`, `Count`, `Exists`, `Each`, `Update` and `Delete`. `db.Find[T]`,
-  `db.Insert`, `db.Select[T]` and the like are the functions of those names as methods, which
-  stay. `SortBy` takes the order a client asks for from the columns you allow, and a
-  `Limit` adds the primary key, so no page repeats a row. [Moving from GORM](docs/moving-from-gorm.md)
-  has each GORM call next to the one here.
-- `Into` and `IntoOne` read other columns than those of the struct in such a query, totals
-  included: `db.From[Visit]().GroupBy("hosp").OrderBy("visits DESC").Into[HospTotal](ctx,
-  "COUNT(*) AS visits")`. `GroupBy`, `Group` (columns the client picks) and `Having` go with
-  them. A column that has many values in a group is an error, where MariaDB and SQLite answer
-  with any one of them.
-- `ForUpdate`, `ForShare`, `SkipLocked` and `NoWait` lock the rows that such a query reads.
-  Outside a transaction, and on SQLite and D1, they are an error.
-- `cmd/ormvet` reports a step of such a query whose result is thrown away, which adds
-  nothing and which `go vet` lets pass: `go tool ormvet ./...`.
-- `db.Batch` on D1: several writes in one request, all or none, with `MustChange` and
-  `ErrUnchanged` for a statement that has to change a row. The option `D1Batch` and the
-  package `d1js` reach the binding.
+- `db.From[T]()` with `Where`, `OrderBy`, `SortBy`, `Limit`, `All`, `First`, `One`, `Page`, `Count`, `Exists`, `Each`, `Update` and
+  `Delete`. `Limit` adds the primary key to the order, so no page repeats a row.
+- `Into` and `IntoOne` read other columns and totals, with `GroupBy`, `Group` and `Having`. A column that has many values in a group is an
+  error, where MariaDB and SQLite answer with any one of them.
+- `ForUpdate`, `ForShare`, `SkipLocked` and `NoWait` lock the rows a query reads; outside a transaction they are an error.
+- `orm.ErrValue`: a value the database does not take, for a 400 or 422 on every database. `Constraint` names the `CHECK`.
+- `db.Batch` on Cloudflare D1: several writes in one request, all or none, with the option `D1Batch` and the package `d1js`.
+  `MustChange` and `ErrUnchanged` are for a statement that has to change a row.
+- `db.Insert`, `db.Find[T]`, `db.Select[T]` and the like as methods; the functions stay.
+- `cmd/ormvet` reports a step of a query whose result is thrown away.
+- `ContainsFold` and `StartsWithFold` search without telling `Fever` from `fever`, which `Contains` does on Postgres and in the tables `Draft` makes on
+  MySQL and MariaDB. On SQLite and D1 a search with more than 48 different letters other than a to z is `ErrValue`; Thai letters do not count.
+- `index=name:trgm` declares a trigram index for a search inside a text. It is made where Postgres has the extension `pg_trgm` and left out without an
+  error elsewhere.
+- `db.From[T]().Table(name, "lab_orders", "xray_orders")` runs a query on another table with the columns of `T`. The name may come from a variable; one
+  that is not in the list is `ErrTable`, and nothing runs. `Insert`, `Upsert` and the `Update` and `Delete` of one struct still write to `TableName`.
 
 ### Changed
 
-- **Breaking:** GORM's struct tags are no longer read. Only part of them was, so
-  `autoUpdateTime:false` or `<-:create` did nothing, without a word. A field with a `gorm` tag and
-  no `orm` tag is now an error the first time its struct is used, and one with both goes by the
-  `orm` tag alone. [Moving from GORM](docs/moving-from-gorm.md#tags) has the `orm` option for
-  each of GORM's.
-- `CreatedAt` and `UpdatedAt` are set by themselves when they are a `*time.Time` or a
-  `sql.NullTime` too. They stayed NULL.
-- A `time.Time` that was never set takes the default of a column tagged `default=now()`. It was
-  stored as the year 1.
-- The error for a NULL read into a field that cannot hold one says what to do about it, and so
-  does the one for a time that MySQL or MariaDB gives as text.
-- `Check` reports a column that takes the current time by itself on MySQL and MariaDB: one with
-  `ON UPDATE CURRENT_TIMESTAMP` that is neither `UpdatedAt` nor tagged `readonly`, and a
-  `TIMESTAMP NOT NULL` for a field that can be nil, where the server stores the current time for
-  the nil.
-- The README is short, and its sections are pages in [docs](docs).
+- **Breaking:** GORM's struct tags are not read; a field with both tags goes by its `orm` tag, so one struct can serve both while a program moves.
+- `CreatedAt` and `UpdatedAt` are set by themselves when they are a `*time.Time` or a `sql.NullTime` too, and a `time.Time` that was never
+  set takes the default of its column. They were stored as NULL and as the year 1.
+- The error for a NULL read into a field that cannot hold one says what to do about it, and so does the one for a time that MySQL or MariaDB gives as text.
+- `Check` reports a column that takes the current time by itself on MySQL and MariaDB: one with `ON UPDATE CURRENT_TIMESTAMP`, and a
+  `TIMESTAMP NOT NULL` for a field that can be nil.
+- The README is short, and its sections are pages in `docs`.
 
 ### Fixed
 
-- On SQLite and D1 `Contains` and `StartsWith` of text that is not UTF-8 are `ErrValue`. They found
-  rows with other text.
-- On MariaDB before 10.10 a column that `Draft` or `AutoMigrate` made for `type=timestamp`
-  stored the current time for a nil, and changed with every update of its row. They now write it
-  so that the server adds nothing of its own.
-- `Get[*time.Time]`, `Select[*orm.Date]` and the like give nil for a NULL. It was an error that
-  said to use `*time.Time`.
-- `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is. It
-  found no rows, since nothing equals NULL. `? IS NULL OR name = ?` and `<=>` work as before.
+- On MariaDB before 10.10 a column that `Draft` or `AutoMigrate` made for `type=timestamp` stored the current time for a nil, and changed
+  with every update of its row.
+- `Get[*time.Time]`, `Select[*orm.Date]` and the like give nil for a NULL.
+- `Where("phone = ?", nil)`, of a `Filter` or a query, is an error, as `Eq` with a nil is.
+- On SQLite and D1 `Contains` and `StartsWith` of text that is not UTF-8 are `ErrValue`. They found rows with other text.
 
 ## [0.6.1] - 2026-12-26
 
