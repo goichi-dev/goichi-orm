@@ -214,6 +214,9 @@ func Constraint(err error) string {
 // updates itself, and must return the errors it gets. It is an error inside a transaction: the outermost one is what
 // has to start over.
 func (db *DB) TxRetry(ctx context.Context, attempts int, fn func(tx *DB) error) error {
+	if db.dialect.d1 {
+		return errD1Tx
+	}
 	if db.inTx {
 		return errors.New("orm: TxRetry inside a transaction; the whole transaction has to run again")
 	}

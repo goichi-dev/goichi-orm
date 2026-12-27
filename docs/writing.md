@@ -133,7 +133,7 @@ if errors.Is(err, orm.ErrStale) {
 
 - `Update` and `Delete` check the version. `Update` raises it in the row and in
   the struct, and puts it back there when the transaction it ran in, begun with `Tx`, is
-  rolled back. The key that `Insert` read back goes back to 0 with it.
+  rolled back, or its `Batch` fails. The key that `Insert` read back goes back to 0 with it.
 - Versions start at 1. A client that forgot to send one leaves 0 in the struct,
   which is `ErrStale` too. Adding the column by hand to a table with rows, give
   it `DEFAULT 1`, as `Draft` does.

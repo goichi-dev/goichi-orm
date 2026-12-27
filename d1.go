@@ -21,7 +21,7 @@ const (
 	d1ListHint = "for a list write IN (SELECT value FROM json_each(?)) and give it as orm.NewJSON(list)"
 )
 
-var errD1Tx = errors.New("orm: D1 has no transactions; InsertAll and UpsertAll write all of their rows or none without one")
+var errD1Tx = errors.New("orm: D1 has no transactions; write with Batch, and InsertAll and UpsertAll write all of their rows or none by themselves")
 
 func errD1Migrate(what string) error {
 	return fmt.Errorf("orm: %s needs transactions, which D1 does not have; save what Draft writes as a file for wrangler d1 migrations", what)

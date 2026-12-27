@@ -77,6 +77,9 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 		return err
 	}
 	field := rv.FieldByIndex(m.cols[m.autoPK].index)
+	if db.batch != nil {
+		return fmt.Errorf("orm: the key of %s is numbered by the database and would not be known in a batch; give it a key, or use InsertAll, which does not read keys back", m.typ)
+	}
 	if db.dialect.kind != kindMySQL {
 		b.WriteString(" RETURNING ")
 		b.WriteString(m.cols[m.autoPK].quoted.in(db.dialect))
@@ -248,7 +251,7 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 	if err := m.whereVersion(d, &b, rv, &values); err != nil {
 		return 0, err
 	}
-	n, err := m.changed(db.run(ctx, b.String(), values))
+	n, err := m.changed(db.ofRow(m).run(ctx, b.String(), values))
 	if err == nil && m.version >= 0 {
 		field := rv.FieldByIndex(m.cols[m.version].index)
 		was := intOf(field)
@@ -459,7 +462,7 @@ func Delete[T any](ctx context.Context, db *DB, v *T) (int64, error) {
 	if err := m.whereVersion(db.dialect, &b, rv, &values); err != nil {
 		return 0, err
 	}
-	return m.changed(db.run(ctx, b.String(), values))
+	return m.changed(db.ofRow(m).run(ctx, b.String(), values))
 }
 
 // DeleteWhere removes the rows of T's table matching where and returns the
