@@ -52,7 +52,7 @@ type growV2 struct {
 	ID   int64  `orm:"pk"`
 	Kind string `orm:"enum=a b c d e"`
 	Days int    `orm:"check=days >= 0"`
-	More int    `gorm:"default:1;check:orm_grow_more_ck,more <> 5"`
+	More int    `orm:"default=1,check=more <> 5"`
 }
 
 func (growV2) TableName() string { return "orm_grow" }

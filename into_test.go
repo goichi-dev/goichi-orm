@@ -42,6 +42,11 @@ func TestIntoSQL(t *testing.T) {
 		{"Group", into(q.Group(by).Sort(by.Sort("-n", "n")), "COUNT(*) AS n"), `SELECT "phone", "ok", COUNT(*) AS n` + from + ` WHERE (("name" = $1)) GROUP BY "phone", "ok" ORDER BY "n" DESC`, []any{"a"}},
 		{"grouped by the key", into(q.GroupBy("id"), "name"), `SELECT "id", name` + from + ` WHERE (("name" = $1)) GROUP BY "id"`, []any{"a"}},
 		{"a Filter in a total", into(q.GroupBy("ok"), "COUNT(CASE WHEN ? THEN 1 END) AS n", Where("score > ?", 1)), `SELECT "ok", COUNT(CASE WHEN ((score > $1)) THEN 1 END) AS n` + from + ` WHERE (("name" = $2)) GROUP BY "ok"`, []any{1, "a"}},
+		{"a column of the group written too", into(q.GroupBy("phone, ok"), "COUNT(*) AS n, list_rows.Phone"), `SELECT "ok", COUNT(*) AS n, list_rows.Phone` + from + ` WHERE (("name" = $1)) GROUP BY "phone", "ok"`, []any{"a"}},
+		{"and with another name", into(q.GroupBy("phone"), "phone AS tel"), `SELECT "phone", phone AS tel` + from + ` WHERE (("name" = $1)) GROUP BY "phone"`, []any{"a"}},
+		{"a column of the group in a Filter", into(q.GroupBy("ok"), "CASE WHEN ? THEN 1 END AS n", Where("ok")), `SELECT "ok", CASE WHEN ((ok)) THEN 1 END AS n` + from + ` WHERE (("name" = $1)) GROUP BY "ok"`, []any{"a"}},
+		{"Having a name given", into(q.GroupBy("ok").Having("n > ?", 1), "COUNT(*) AS N"), `SELECT "ok", COUNT(*) AS N` + from + ` WHERE (("name" = $1)) GROUP BY "ok" HAVING ((n > $2))`, []any{"a", 1}},
+		{"a function that is not known", into(q.GroupBy("ok"), "MY_TOTAL(phone) AS n"), `SELECT "ok", MY_TOTAL(phone) AS n` + from + ` WHERE (("name" = $1)) GROUP BY "ok"`, []any{"a"}},
 		{"ForUpdate", func() error { _, err := q.ForUpdate().Limit(1).All(ctx); return err }, "", nil},
 	} {
 		*c = captured{}
@@ -68,8 +73,9 @@ func TestIntoRefused(t *testing.T) {
 	db.inTx = false
 	q := db.From[listRow]().Eq("name", "a")
 	g := q.GroupBy("name")
-	eqScore := Filter{}
+	eqScore, eqText := Filter{}, Filter{}
 	eqScore.Eq("score", 1)
+	eqText.Eq("id", "12abc")
 	into := func(q Table[listRow], columns constSQL, args ...any) error {
 		_, err := q.Into[map[string]any](ctx, columns, args...)
 		return err
@@ -85,6 +91,16 @@ func TestIntoRefused(t *testing.T) {
 		"in a function":                 {into(q, "COALESCE(phone, '') AS p, SUM(score)"), "column phone has many"},
 		"next to a total in a function": {into(q, "phone, COALESCE(ROUND(SUM(score), 2), 0)"), "column phone has many"},
 		"in a CASE":                     {into(g, "CASE WHEN COUNT(*) > 1 THEN phone END AS p"), "column phone has many"},
+		"in any function":               {into(g, "HEX(phone) AS p, COUNT(*)"), "column phone has many"},
+		"in a total of your own":        {into(g, "MY_TOTAL(phone)"), "whole query for Select"},
+		"in a subquery":                 {into(g, "(SELECT MAX(b.n) FROM b WHERE b.a = list_rows.phone) AS p"), "column phone has many"},
+		"in one of the same table":      {into(g, "(SELECT 1 FROM app.list_rows AS r WHERE LOWER(r.phone) = LOWER(`list_rows`.`phone`)) AS p"), "column phone has many"},
+		"in a Filter":                   {into(g, "CASE WHEN ? THEN 1 END AS p, COUNT(*)", eqScore), "column score has many"},
+		"a Filter of another kind":      {into(g, "COUNT(CASE WHEN ? THEN 1 END) AS n", eqText), "convert the value"},
+		"with a name in quotes":         {into(g, `phone "p", COUNT(*)`), "column phone has many"},
+		"not in the struct":             {into(g, "hosp_name, COUNT(*)"), `no field for "hosp_name"`},
+		"not in the struct, a function": {into(q, "UPPER(list_rows.hosp_name), COUNT(*)"), `no field for "hosp_name"`},
+		"not in the struct, a subquery": {into(g, "(SELECT 1 FROM b WHERE b.a = list_rows.hosp_name)"), `no field for "hosp_name"`},
 		"not in the group":              {into(g, "phone, COUNT(*)"), "add it to GroupBy"},
 		"* in a group":                  {into(g, "*"), "* has many"},
 		"* with a total":                {into(q, "list_rows.*, COUNT(*)"), "* has many"},
@@ -131,6 +147,8 @@ func TestIntoRefused(t *testing.T) {
 		"Having a column":               {into(g.Having("score > 5"), "COUNT(*)"), "many values in a group"},
 		"Having one next to a total":    {into(g.Having("COUNT(*) > 1 AND score > 5"), "SUM(score) AS score"), "many values in a group"},
 		"Having Filter.Eq":              {into(g.Having("?", eqScore), "COUNT(*)"), "many values in a group"},
+		"Having in any function":        {into(g.Having("INSTR(phone, 'a') > 0"), "COUNT(*)"), "many values in a group"},
+		"Having not in the struct":      {into(g.Having("hosp_name = 'a'"), "COUNT(*) AS n"), `no field for "hosp_name"`},
 		"a rank by a column":            {into(g, "RANK() OVER (ORDER BY score), COUNT(*)"), "many values"},
 		"All with Having":               {second(q.Having("1 = 1").All(ctx)), "are for Into"},
 		"a total with ForUpdate":        {into(q.ForUpdate(), "COUNT(*)"), "no row that ForUpdate"},
@@ -153,6 +171,9 @@ func TestIntoRefused(t *testing.T) {
 	}
 	if c.query != "" {
 		t.Errorf("sent %s", c.query)
+	}
+	if err := into(g.Having("N > 1 AND COUNT(*) > 1"), "COUNT(*) AS n"); err == nil || err.Error() != "captured" {
+		t.Errorf("Having a name given with AS: %v", err)
 	}
 	if err := second(q.OrderBy("nope").Into[string](ctx, "name")); err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Error(err)
@@ -184,8 +205,11 @@ func TestIntoColumns(t *testing.T) {
 		{Postgres, "SUM(SUM(score)) OVER (ORDER BY name)", true, "name", "-"},
 		{SQLite, "LAG(score) OVER (ORDER BY ok) AS s", false, "score ok", "s"},
 		{Postgres, "SUM(score) FILTER (WHERE ok) AS s", true, "", "s"},
-		{Postgres, "SUM(score) FILTER (WHERE ok) OVER () AS s", false, "score", "s"},
-		{Postgres, "(SELECT COUNT(*) FROM b WHERE b.id = list_rows.id) AS n, name", false, "name", "n name"},
+		{Postgres, "SUM(score) FILTER (WHERE ok) OVER () AS s", false, "score ok", "s"},
+		{Postgres, "(SELECT COUNT(*) FROM b WHERE b.id = list_rows.id) AS n, name", false, "id name", "n name"},
+		{SQLite, "(SELECT COUNT(*) FROM list_rows WHERE list_rows.id > 1) AS n, HEX(name)", false, "name", "n -"},
+		{Postgres, "HEX(name), LOWER(phone), my.sums(id)", false, "phone", "- - -"},
+		{MariaDB, "`count`(id), CONVERT(name, DATE), day + INTERVAL id DAY, NOT ok", true, "name id ok", "- - - -"},
 		{Postgres, "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY score) AS half", true, "", "half"},
 		{Postgres, "age::code, CAST(age AS code) AS c, DATE '2020-01-01' AS d", false, "age age", "- c d"},
 		{Postgres, "name IS DISTINCT FROM phone AS other", false, "name phone", "other"},
@@ -213,6 +237,47 @@ func TestIntoColumns(t *testing.T) {
 		}
 		if r.totals != tt.total || strings.Join(cols, " ") != tt.cols || strings.Join(names, " ") != tt.names {
 			t.Errorf("%s: total %t, columns %v, names %v", tt.text, r.totals, cols, names)
+		}
+	}
+}
+
+type wordRow struct {
+	ID, Order, Desc, End, Time, From, As, Row, Current, Interval, Uuid, Null int64
+}
+
+func (wordRow) TableName() string { return "words" }
+
+// TestIntoWords reads columns that are named as words of SQL are.
+func TestIntoWords(t *testing.T) {
+	m, err := modelOf(reflect.TypeFor[wordRow]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		d    Dialect
+		text string
+		cols string
+	}{
+		{Postgres, `"order", words."desc", "end", "from", "time"`, "order desc end from time"},
+		{MySQL, "words.order, words.desc, words.end, words.from, words.as, words.null, `null`", "order desc end from as null null"},
+		{MySQL, "words.time 'a', words.interval \"b\", time c, words.time 'x'", "time interval time time"},
+		{SQLite, "desc, end, time, row, current, interval + 1", "desc end time row current interval"},
+		{Postgres, "RANK() OVER (PARTITION BY id ORDER BY uuid DESC ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)", "id uuid"},
+		{Postgres, "CASE WHEN id IS NOT NULL THEN NULL ELSE uuid END AS time, SUBSTRING(id FROM 1), TRIM(BOTH FROM uuid)", "id uuid id uuid"},
+		{Postgres, "id AT TIME ZONE uuid, id::time, uuid '7b', CAST(id AS uuid), INTERVAL '1 day'", "id uuid id id"},
+		{MySQL, "id + INTERVAL uuid DAY - INTERVAL 1 DAY, TIME '10:00', EXTRACT(HOUR FROM id), @row", "id uuid id"},
+	} {
+		r, err := m.readColumns(tt.d, tt.text, nil, false)
+		if err != nil {
+			t.Errorf("%s: %v", tt.text, err)
+			continue
+		}
+		var cols []string
+		for _, ci := range r.cols {
+			cols = append(cols, m.cols[ci].name)
+		}
+		if got := strings.Join(cols, " "); got != tt.cols || len(r.others) > 0 {
+			t.Errorf("%s: columns %s, others %v", tt.text, got, r.others)
 		}
 	}
 }

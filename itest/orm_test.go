@@ -158,12 +158,20 @@ func TestSelectAndGet(t *testing.T) {
 		}
 		inserts := 0
 		for _, q := range seen {
-			if strings.HasPrefix(q.SQL, "INSERT") && q.Args == 15 && q.Err == nil && q.Duration > 0 {
+			if strings.HasPrefix(q.SQL, "INSERT") && q.Args == 15 && q.Err == nil {
 				inserts++
 			}
 		}
 		if inserts != 1 {
 			t.Fatalf("OnQuery saw %d inserts with 15 values in %d statements", inserts, len(seen))
+		}
+		if isPostgres(d) {
+			mustExec(t, db, "SELECT pg_sleep(0.05)")
+		} else {
+			mustExec(t, db, "DO SLEEP(0.05)")
+		}
+		if took := seen[len(seen)-1].Duration; took < 30*time.Millisecond || took > 5*time.Second {
+			t.Fatalf("OnQuery says that a sleep of 50 ms took %v", took)
 		}
 	})
 }

@@ -99,8 +99,7 @@ func TestFixedValuesOfNulls(t *testing.T) {
 type fixedCheck struct {
 	ID   int64 `orm:"pk"`
 	Days int   `orm:"check=days >= 0 AND days IN (1, 2)"`
-	Old  int   `gorm:"check:old_ck,old > 1"`
-	Bare int   `gorm:"check:bare <> 5"`
+	Bare int   `orm:"check=bare <> 5"`
 }
 
 func (fixedCheck) TableName() string { return "fixed_checks" }
@@ -109,7 +108,6 @@ func TestDraftChecks(t *testing.T) {
 	got := draftOf(t, Postgres, fixedCheck{}, problem{fix: fixTable})
 	for _, want := range []string{
 		`CONSTRAINT "fixed_checks_days_check" CHECK (days >= 0 AND days IN (1, 2)),`,
-		`CONSTRAINT "old_ck" CHECK (old > 1),`,
 		`CONSTRAINT "fixed_checks_bare_check" CHECK (bare <> 5),`,
 	} {
 		if !strings.Contains(got, want) {

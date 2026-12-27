@@ -12,8 +12,16 @@
 ```go
 import _ "modernc.org/sqlite" // no cgo
 
-sqlDB, err := sql.Open("sqlite", "file:app.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
-db := orm.New(sqlDB, orm.SQLite)
+dsn := "file:app.db" +
+	"?_pragma=foreign_keys(1)" +
+	"&_pragma=busy_timeout(5000)" +
+	"&_pragma=journal_mode(WAL)"
+
+db, err := orm.Open(ctx, "sqlite", dsn, orm.SQLite)
+if err != nil {
+	return err
+}
+defer db.Close()
 ```
 
 Everything works as on the other databases but [`CacheStatements`](running.md#fewer-round-trips-on-mysql-and-mariadb),
@@ -21,6 +29,8 @@ which has no round trip to save, and what this list says.
 
 - **Turn on `foreign_keys` in the DSN.** SQLite does not check foreign keys without it.
   `Check` reports it when a table has any.
+- **`:memory:` is a database for each connection.** A table made on one is missing on the next:
+  give `orm.Pool(orm.PoolConfig{MaxOpen: 1})`, or use a file.
 - **Make tables `STRICT`** (SQLite 3.37), as `Draft` and `AutoMigrate` do. Without it a
   text goes into an `INTEGER` column as it is, and `Check` reports the table.
 - A time is written as text in UTC with six decimals, `2026-12-23 03:00:00.000000`,
@@ -114,8 +124,7 @@ which has no round trip to save, and what this list says.
 ```go
 import _ "github.com/syumai/workers-go/cloudflare/d1"
 
-sqlDB, err := sql.Open("d1", "DB") // the binding's name
-db := orm.New(sqlDB, orm.D1)
+db, err := orm.Open(ctx, "d1", "DB", orm.D1) // DB is the binding's name
 ```
 
 D1 is SQLite, so [the section above](#sqlite) holds, with these differences:
@@ -124,7 +133,7 @@ D1 is SQLite, so [the section above](#sqlite) holds, with these differences:
   `MigrationStatus` are errors, and [`Batch`](#several-writes-or-none-on-d1) takes the place
   of `Tx`. One statement is all or nothing by itself, and `InsertAll` and `UpsertAll` always
   send one: rows with more than 100 values go as one JSON text, up to 2,000,000 bytes. Rows that differ in which
-  `omitzero` columns they leave to the `DEFAULT` need two calls.
+  columns they leave to the `DEFAULT` (`omitzero`, or an unset time) need two calls.
 - **100 values a statement.** `Related` asks in several queries. For a longer list
   write `IN (SELECT value FROM json_each(?))` and give `orm.NewJSON(ids)`.
 - **Numbers pass through JavaScript.** An integer above 2^53 would lose its last digits, so
@@ -144,9 +153,14 @@ import (
 	"github.com/syumai/workers-go/cloudflare"
 )
 
-db := orm.New(sqlDB, orm.D1, orm.D1Batch(d1js.Batch(cloudflare.GetBinding("DB"))))
+db, err := orm.Open(ctx, "d1", "DB", orm.D1,
+	orm.D1Batch(d1js.Batch(cloudflare.GetBinding("DB"))),
+)
+if err != nil {
+	return err
+}
 
-err := db.Batch(ctx, func(b *orm.DB) error {
+err = db.Batch(ctx, func(b *orm.DB) error {
 	if err := b.Insert(ctx, &order); err != nil { // order.ID is a UUID
 		return err
 	}

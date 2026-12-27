@@ -12,37 +12,27 @@ import (
 
 type indexVisitV1 struct {
 	ID       int64
-	Hospcode string `gorm:"size:5"`
-	Date     string `gorm:"size:10"`
-	Clinic   string `gorm:"size:10"`
-	Status   string `gorm:"size:1"`
+	Hospcode string `orm:"size=5"`
+	Date     string `orm:"size=10"`
+	Clinic   string `orm:"size=10"`
+	Status   string `orm:"size=1"`
 }
 
 func (indexVisitV1) TableName() string { return "index_visits" }
 
 type indexVisit struct {
 	ID       int64
-	Hospcode string `gorm:"size:5;index:index_visits_date_hospcode_idx,priority:2;index"`
-	Date     string `gorm:"size:10;index:index_visits_date_hospcode_idx,priority:1"`
-	Clinic   string `orm:"index" gorm:"size:10"`
-	Status   string `gorm:"size:1"`
+	Hospcode string `orm:"size=5,index=index_visits_date_hospcode_idx:2,index"`
+	Date     string `orm:"size=10,index=index_visits_date_hospcode_idx:1"`
+	Clinic   string `orm:"index,size=10"`
+	Status   string `orm:"size=1"`
 }
 
 func (indexVisit) TableName() string { return "index_visits" }
 
-type indexVisitPartial struct {
-	ID       int64
-	Hospcode string `gorm:"size:5"`
-	Date     string `gorm:"size:10"`
-	Clinic   string `gorm:"size:10"`
-	Status   string `gorm:"size:1;index:index_visits_pending_idx,where:status = 'P'"`
-}
-
-func (indexVisitPartial) TableName() string { return "index_visits" }
-
 type indexDoc struct {
 	ID  int64
-	Doc string `gorm:"type:jsonb;index:index_docs_doc_idx,type:gin"`
+	Doc string `orm:"type=jsonb,index=index_docs_doc_idx:gin"`
 }
 
 func (indexDoc) TableName() string { return "index_docs" }
@@ -64,7 +54,7 @@ func TestIndexes(t *testing.T) {
 		}
 		cols := indexColumns(t, db, "index_visits", "index_visits_date_hospcode_idx")
 		if cols != "date,hospcode" {
-			t.Errorf("composite index columns %q, want date,hospcode (GORM priority)", cols)
+			t.Errorf("composite index columns %q, want date,hospcode", cols)
 		}
 
 		mustExec(t, db, "DROP TABLE index_visits")
@@ -86,19 +76,6 @@ func TestIndexes(t *testing.T) {
 		}
 		if err := orm.Check(ctx, db, indexVisit{}); err != nil {
 			t.Fatal(err)
-		}
-
-		err = orm.AutoMigrate(ctx, db, indexVisitPartial{})
-		if err == nil || !strings.Contains(err.Error(), "index_visits_pending_idx") {
-			t.Fatalf("an index with GORM's where must be left to the user: %v", err)
-		}
-		if d == orm.Postgres {
-			mustExec(t, db, "CREATE INDEX index_visits_pending_idx ON index_visits (status) WHERE status = 'P'")
-		} else {
-			mustExec(t, db, "CREATE INDEX index_visits_pending_idx ON index_visits (status)")
-		}
-		if err := orm.Check(ctx, db, indexVisitPartial{}); err != nil {
-			t.Fatalf("made by hand, found by name: %v", err)
 		}
 
 		if d != orm.Postgres {
@@ -138,10 +115,10 @@ func indexColumns(t *testing.T, db *orm.DB, table, index string) string {
 
 type orderVisitV1 struct {
 	ID        int64
-	Hospcode  string `gorm:"size:5"`
-	VisitDate string `gorm:"size:10"`
-	Clinic    string `gorm:"size:10"`
-	Cid       string `gorm:"size:13"`
+	Hospcode  string `orm:"size=5"`
+	VisitDate string `orm:"size=10"`
+	Clinic    string `orm:"size=10"`
+	Cid       string `orm:"size=13"`
 	Seq       int
 }
 
@@ -149,10 +126,10 @@ func (orderVisitV1) TableName() string { return "order_visits" }
 
 type orderVisit struct {
 	ID        int64
-	Hospcode  string `orm:"index=order_visits_list_idx:2" gorm:"size:5"`
-	VisitDate string `orm:"index=order_visits_list_idx:1:desc" gorm:"size:10"`
-	Clinic    string `orm:"index=order_visits_list_idx" gorm:"size:10"`
-	Cid       string `orm:"unique=order_visits_person_key:2" gorm:"size:13"`
+	Hospcode  string `orm:"index=order_visits_list_idx:2,size=5"`
+	VisitDate string `orm:"index=order_visits_list_idx:1:desc,size=10"`
+	Clinic    string `orm:"index=order_visits_list_idx,size=10"`
+	Cid       string `orm:"unique=order_visits_person_key:2,size=13"`
 	Seq       int    `orm:"unique=order_visits_person_key:1:desc"`
 }
 

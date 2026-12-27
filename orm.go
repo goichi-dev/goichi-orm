@@ -4,12 +4,12 @@
 //
 //	import orm "github.com/goichi-dev/goichi-orm"
 //
-//	db := orm.New(sqlDB, orm.Postgres)
+//	db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres)
 //	users, err := orm.Select[User](ctx, db, "SELECT * FROM users WHERE id IN (?)", ids)
 //
 // It works on database/sql, so the driver is yours (pgx's stdlib, lib/pq,
 // go-sql-driver/mysql, modernc.org/sqlite) and so is everything else that speaks database/sql:
-// sqlx shares the same *sql.DB and the same transaction through With.
+// New takes a *sql.DB you have, and sqlx shares it and its transactions through With.
 package orm
 
 import (
@@ -74,7 +74,7 @@ type Query struct {
 	Err      error
 }
 
-// Option changes a DB made by New.
+// Option changes a DB made by Open or New.
 type Option func(*config)
 
 type config struct {
@@ -87,6 +87,10 @@ type config struct {
 	statementLimit  int
 
 	batch func(context.Context, []BatchStatement) error
+
+	pool *PoolConfig
+	// opened is the pool that Open made, for Close.
+	opened *sql.DB
 }
 
 // OnQuery calls fn after every statement, for logs and metrics. fn runs on the
@@ -111,7 +115,8 @@ type DB struct {
 	filled *filledFields
 }
 
-// New returns a DB over q, usually a *sql.DB, for the dialect d.
+// New returns a DB over q, usually a *sql.DB you opened, for the dialect d. Open
+// does both.
 func New(q Querier, d Dialect, opts ...Option) *DB {
 	if d.kind == 0 {
 		panic("orm: New needs orm.Postgres, orm.MySQL, orm.MariaDB, orm.SQLite or orm.D1")
@@ -119,17 +124,43 @@ func New(q Querier, d Dialect, opts ...Option) *DB {
 	if q == nil {
 		panic("orm: New needs a database")
 	}
+	cfg, err := configOf(d, opts)
+	if err != nil {
+		panic(err.Error())
+	}
+	if cfg.pool != nil {
+		panic("orm: the option Pool is only for Open; New takes a pool that is yours, so set it on the *sql.DB")
+	}
+	return newRoot(q, d, cfg)
+}
+
+// configOf applies the options and checks what can be known before there is a database.
+func configOf(d Dialect, opts []Option) (*config, error) {
 	cfg := &config{}
 	for _, o := range opts {
 		o(cfg)
 	}
 	if cfg.batch != nil && !d.d1 {
-		panic("orm: the option D1Batch is only for orm.D1")
+		return nil, errors.New("orm: the option D1Batch is only for orm.D1")
 	}
+	if cfg.pool != nil {
+		if err := cfg.pool.check(); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.cacheStatements {
+		if err := checkStatementCache(d, cfg.statementLimit); err != nil {
+			return nil, err
+		}
+	}
+	return cfg, nil
+}
+
+func newRoot(q Querier, d Dialect, cfg *config) *DB {
 	_, canBegin := q.(beginner)
 	db := newDB(q, d, cfg, !canBegin)
 	if cfg.cacheStatements {
-		db.stmts = newStatements(q, d, cfg.statementLimit)
+		db.stmts = newStatements(q, cfg.statementLimit)
 	}
 	return db
 }
@@ -167,7 +198,7 @@ func (db *DB) With(q Querier) *DB {
 // Querier returns what db runs statements on, to hand to other code.
 func (db *DB) Querier() Querier { return db.q }
 
-// Dialect returns the dialect given to New.
+// Dialect returns the dialect given to Open or New.
 func (db *DB) Dialect() Dialect { return db.dialect }
 
 // Exec runs a statement that returns no rows. The statement must be a

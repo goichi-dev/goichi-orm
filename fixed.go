@@ -146,9 +146,6 @@ func (m *model) isTextCol(ci int) bool {
 }
 
 func (m *model) checkName(ci int) string {
-	if n := m.cols[ci].tag.chkName; n != "" {
-		return n
-	}
 	return m.table[strings.LastIndexByte(m.table, '.')+1:] + "_" + m.cols[ci].name + "_check"
 }
 

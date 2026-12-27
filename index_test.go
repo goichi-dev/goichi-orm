@@ -10,13 +10,12 @@ import (
 
 type indexed struct {
 	ID       int64
-	Hospcode string `gorm:"index:idx_visit_hosp_date,priority:2;index"`
-	Date     string `gorm:"index:idx_visit_hosp_date,priority:1"`
+	Hospcode string `orm:"index=idx_visit_hosp_date:2,index"`
+	Date     string `orm:"index=idx_visit_hosp_date:1"`
 	Clinic   string `orm:"index=visit_clinic_room_idx"`
 	Room     string `orm:"index=visit_clinic_room_idx"`
-	Cid      string `gorm:"index:visit_cid_idx,unique"`
-	Doc      string `gorm:"type:jsonb;index:visit_doc_idx,type:gin"`
-	Status   string `gorm:"index:visit_pending_idx,where:status = 'P'"`
+	Cid      string `orm:"unique=visit_cid_idx"`
+	Doc      string `orm:"type=jsonb,index=visit_doc_idx:gin"`
 	Email    string `orm:"unique,index"`
 	Note     string `orm:"index"`
 }
@@ -34,9 +33,6 @@ func TestIndexTags(t *testing.T) {
 		if len(ix.methods) > 0 {
 			s += " USING " + strings.Join(ix.methods, ":")
 		}
-		if ix.opaque {
-			s += " opaque"
-		}
 		got = append(got, s)
 	}
 	want := []string{
@@ -44,14 +40,13 @@ func TestIndexTags(t *testing.T) {
 		"visit_hospcode_idx (hospcode)",
 		"visit_clinic_room_idx (clinic, room)",
 		"visit_doc_idx (doc) USING gin",
-		"visit_pending_idx (status) opaque",
 		"visit_note_idx (note)",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("indexes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if !slicesHas(m, "visit_cid_idx (cid)") {
-		t.Error("index:...,unique is not a unique key")
+		t.Error("unique=name is not a unique key")
 	}
 }
 
@@ -74,7 +69,6 @@ func TestDraftIndexes(t *testing.T) {
 		`CREATE INDEX "visit_clinic_room_idx" ON "visit" ("clinic", "room")`,
 		`CREATE INDEX "visit_doc_idx" ON "visit" USING gin ("doc")`,
 		`CREATE INDEX "visit_note_idx" ON "visit" ("note")`,
-		`-- TODO visit: index visit_pending_idx uses GORM options`,
 	} {
 		if !strings.Contains(pg, s) {
 			t.Errorf("Postgres draft lacks %s:\n%s", s, pg)
@@ -96,8 +90,8 @@ type ixEmptyName struct {
 
 type ixTwoMethods struct {
 	ID int64
-	A  string `gorm:"index:x_idx,type:gin"`
-	B  string `gorm:"index:x_idx,type:btree"`
+	A  string `orm:"index=x_idx:gin"`
+	B  string `orm:"index=x_idx:btree"`
 }
 
 type ixNameTwice struct {
@@ -108,7 +102,7 @@ type ixNameTwice struct {
 
 type ixDefaultNameTwice struct {
 	ID int64
-	A  string `gorm:"index;index:,type:hash"`
+	A  string `orm:"index,index=t_a_idx:hash"`
 }
 
 func (ixEmptyName) TableName() string        { return "t" }
@@ -139,9 +133,8 @@ type ordered struct {
 	Bed       string    `orm:"index=visit_auto_idx:desc"`
 	Cid       string    `orm:"unique=visit_person_key:2"`
 	Seq       int       `orm:"unique=visit_person_key:1:DESC"`
-	Score     int       `gorm:"index:visit_score_idx,sort:desc"`
+	Score     int       `orm:"index=visit_score_idx:desc"`
 	Ward      string    `orm:"index=visit_ward_idx:asc"`
-	Lab       string    `gorm:"index:visit_lab_idx,sort:random"`
 	Unit      string    `orm:"index=visit_unit_idx:3"`
 	Shift     string    `orm:"index=visit_unit_idx"`
 	Team      string    `orm:"index=visit_unit_idx"`
@@ -171,18 +164,13 @@ func TestIndexOrderAndDirection(t *testing.T) {
 	}
 	var got []string
 	for _, ix := range m.indexes {
-		s := m.describe(ix)
-		if ix.opaque {
-			s += " opaque"
-		}
-		got = append(got, s)
+		got = append(got, m.describe(ix))
 	}
 	want := []string{
 		"visit_order_idx (visit_date DESC, hospcode, clinic)",
 		"visit_auto_idx (room, bed DESC)",
 		"visit_score_idx (score DESC)",
 		"visit_ward_idx (ward)",
-		"visit_lab_idx (lab) opaque",
 		"visit_unit_idx (shift, team, unit)",
 		"visit_code_idx (name, code, created_on)",
 	}
@@ -306,7 +294,7 @@ type typed struct {
 	Tags  string `orm:"index=place_tags_idx:gin"`
 	Geo   string `orm:"index=place_geo_idx:gist:spatial"`
 	Body  string `orm:"index=place_body_idx:fulltext"`
-	Title string `gorm:"index:place_title_idx,class:FULLTEXT"`
+	Title string `orm:"index=place_title_idx:FULLTEXT"`
 	Code  string `orm:"index=place_code_idx:hash"`
 	Zone  string `orm:"index=place_zone_idx:hash:btree"`
 	Near  string `orm:"index=place_near_idx:hnsw"`
@@ -367,9 +355,9 @@ type ixDescGin struct {
 	B  string `orm:"index=x_idx:desc"`
 }
 
-type ixDescGORMType struct {
+type ixDescGist struct {
 	ID int64
-	A  string `gorm:"index:x_idx,type:gist,sort:desc"`
+	A  string `orm:"index=x_idx:gist:desc"`
 }
 
 type ixUniqueGin struct {
@@ -382,17 +370,17 @@ type ixTypeTwice struct {
 	A  string `orm:"index=x_idx:gin:GIN"`
 }
 
-func (ixDescGin) TableName() string      { return "t" }
-func (ixDescGORMType) TableName() string { return "t" }
-func (ixUniqueGin) TableName() string    { return "t" }
-func (ixTypeTwice) TableName() string    { return "t" }
+func (ixDescGin) TableName() string   { return "t" }
+func (ixDescGist) TableName() string  { return "t" }
+func (ixUniqueGin) TableName() string { return "t" }
+func (ixTypeTwice) TableName() string { return "t" }
 
 func TestIndexTypeMistakes(t *testing.T) {
 	for v, want := range map[any]string{
-		ixDescGin{}:      "index x_idx is gin and has a desc column",
-		ixDescGORMType{}: "index x_idx is gist and has a desc column",
-		ixUniqueGin{}:    "a unique index is a btree",
-		ixTypeTwice{}:    "gives type gin twice",
+		ixDescGin{}:   "index x_idx is gin and has a desc column",
+		ixDescGist{}:  "index x_idx is gist and has a desc column",
+		ixUniqueGin{}: "a unique index is a btree",
+		ixTypeTwice{}: "gives type gin twice",
 	} {
 		_, err := modelOf(reflect.TypeOf(v))
 		if err == nil || !strings.Contains(err.Error(), want) {

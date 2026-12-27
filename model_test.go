@@ -9,10 +9,10 @@ import (
 
 type visit struct {
 	Hospcode  string `db:"hospcode,pk"`
-	Seq       int64  `gorm:"column:seq;primaryKey"`
+	Seq       int64  `orm:"seq,pk"`
 	Note      string
 	Status    string `db:"status,omitzero"`
-	Total     int    `gorm:"->"`
+	Total     int    `orm:"readonly"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

@@ -1,0 +1,142 @@
+abs({n})
+char(65, {n})
+coalesce({c}, 'x')
+concat({c}, 'x')
+concat_ws('-', {c}, {c})
+format('%s', {c})
+glob('a*', {c})
+hex({c})
+ifnull({c}, 'x')
+iif({n} > 1, 'a', 'b')
+instr({c}, 'a')
+like('a%', {c})
+like('a%', {c}, '!')
+likely({n})
+ltrim({c}, 'a')
+max({n}, 1)
+min({n}, {n}, 2)
+nullif({c}, 'x')
+octet_length({c})
+printf('%d', {n})
+quote({c})
+random()
+replace({c}, 'a', 'b')
+round({n}, 2)
+sign({n})
+sqlite_version()
+substr({c}, 1, 2)
+substring({c}, 1, 2)
+trim({c}, 'a')
+typeof({c})
+unicode({c})
+date({d})
+time({d})
+datetime({d}, '+1 day')
+julianday({d})
+unixepoch({d})
+strftime('%Y', {d})
+timediff({d}, {d})
+json({j})
+json_array({c}, {n})
+json_array_length({j}, '$.a')
+json_extract({j}, '$.a')
+{j} -> '$.a'
+{j} ->> '$.a'
+{j}->>'a' = 'b'
+json_object('a', {c})
+json_patch({j}, {j})
+json_valid({j})
+{c} || 'x'
+{n} + 1 * 2 / 3 % 4
+{n} & 1 | 2
+~{n}
+{n} << 1
+-{n}
++{n}
+{c} = 'a' AND NOT {c} <> 'b' OR {c} IS NULL
+{c} IS NOT NULL
+{c} NOTNULL
+{c} ISNULL
+{c} NOT NULL
+{c} NOT NULL AND {n} > 1
+{c} IS DISTINCT FROM 'a'
+{c} IS NOT DISTINCT FROM {c}
+{c} IN ('a', 'b')
+{c} NOT IN ('a', {c})
+{c} IN (SELECT b.hosp FROM orm_form_beds b)
+{c} LIKE 'a%' ESCAPE '!'
+{c} NOT LIKE 'a'
+{c} NOT LIKE {c}
+{c} GLOB 'a*'
+{c} NOT GLOB {c}
+{c} BETWEEN 'a' AND 'b'
+{c} NOT BETWEEN 'a' AND {c}
+{c} COLLATE NOCASE
+{c} COLLATE NOCASE = 'a'
+CASE WHEN {c} = 'a' THEN {n} ELSE NULL END
+CASE {c} WHEN 'a' THEN 1 ELSE {n} END
+CASE WHEN {c} IS NULL THEN 1 WHEN {n} > 1 THEN 2 END + 1
+CASE WHEN COUNT(*) > 1 THEN {c} END
+CASE CASE {c} WHEN 'a' THEN 'b' END WHEN 'b' THEN {n} END
+CAST({c} AS TEXT)
+CAST({n} AS DECIMAL(10,2))
+CAST({n} AS VARCHAR(10)) || 'x'
+EXISTS (SELECT 1 FROM orm_form_beds WHERE orm_form_beds.hosp = orm_forms.{c})
+NOT EXISTS (SELECT 1 FROM orm_form_beds WHERE orm_form_beds.hosp = orm_forms.{c})
+(SELECT COUNT(*) FROM orm_forms v2 WHERE v2.hosp = orm_forms.{c})
+(SELECT COUNT(*) FROM orm_forms AS v2 WHERE v2.hosp = orm_forms.{c})
+(SELECT MAX(n) FROM (SELECT b.n FROM orm_form_beds b WHERE b.hosp = orm_forms.{c}))
+(WITH w AS (SELECT hosp FROM orm_forms) SELECT COUNT(*) FROM w WHERE w.hosp = orm_forms.{c})
+(SELECT COUNT(*) FROM orm_forms)
+(SELECT COUNT(*) FROM orm_forms WHERE ward = 'a')
+CURRENT_DATE
+CURRENT_TIMESTAMP
+CURRENT_DATE > {d}
+TRUE
+NULL
+x'41'
+1e3
+.5
+0x1F
+'it''s, (' || {c}
+"{c}"
+[{c}]
+`{c}`
+orm_forms.{c}
+main.orm_forms.{c}
+orm_forms."{c}"
+SUM(COUNT(*)) OVER ()
+SUM(COUNT(*)) OVER (ORDER BY {c})
+RANK() OVER (PARTITION BY {c} ORDER BY SUM(amount) DESC NULLS LAST)
+RANK() OVER (PARTITION BY 1 ORDER BY {c} DESC NULLS LAST, {n} ASC)
+SUM(COUNT(*)) OVER (ORDER BY {c} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+SUM(COUNT(*)) OVER (ORDER BY {c} ROWS 1 PRECEDING)
+SUM(COUNT(*)) OVER (ROWS 1 PRECEDING)
+SUM(COUNT(*)) OVER (ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+SUM(COUNT(*)) OVER (ORDER BY {c} RANGE UNBOUNDED PRECEDING)
+SUM(COUNT(*)) OVER (ORDER BY {c} GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES)
+SUM(COUNT(*)) OVER (ORDER BY {c} ROWS UNBOUNDED PRECEDING EXCLUDE NO OTHERS)
+SUM(COUNT(*)) OVER (ORDER BY {c} ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW)
+LAG(SUM(amount), 1, 0) OVER (ORDER BY {c})
+NTILE(4) OVER (ORDER BY COUNT(*))
+FIRST_VALUE({c}) OVER (ORDER BY COUNT(*))
+SUM(COUNT(*)) FILTER (WHERE {c} = 'a') OVER ()
+COUNT(*) FILTER (WHERE ward = 'a')
+COUNT(*) FILTER (WHERE ward = 'a') + {n}
+GROUP_CONCAT(DISTINCT ward)
+GROUP_CONCAT(ward, ', ' ORDER BY ward DESC)
+SUM(amount) * 1.0 / COUNT(*)
+TOTAL(amount) + {n}
+json_group_array(ward)
+json_group_object(ward, amount)
+jsonb_group_array(ward)
+string_agg(ward, ',')
+MAX(amount) - MIN(amount)
+"count"(*)
+count ( * )
+{c} 'a name'
+{c} "a name"
+{c} a_name
+{c} AS 'a name'
+{c} NOT NULL AS a_name
+{c} IS NULL AS a_name

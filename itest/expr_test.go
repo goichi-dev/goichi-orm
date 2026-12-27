@@ -11,7 +11,7 @@ import (
 type exprItem struct {
 	ID    int64
 	Stock int
-	Code  string `gorm:"size:60"`
+	Code  string `orm:"size=60"`
 }
 
 func (exprItem) TableName() string { return "expr_items" }

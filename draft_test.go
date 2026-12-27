@@ -11,11 +11,11 @@ import (
 type draftUser struct {
 	ID        int64
 	Email     string `db:"email,unique"`
-	Name      string `gorm:"size:100"`
+	Name      string `orm:"size=100"`
 	Nick      *string
 	Score     sql.Null[float64]
 	Age       sql.NullInt32
-	Active    bool   `gorm:"default:true"`
+	Active    bool   `orm:"default=true"`
 	Hosp      string `db:"hosp,unique=draft_users_hosp_name_idx"`
 	Code      string `db:"code,unique=draft_users_hosp_name_idx"`
 	Data      []byte
@@ -129,15 +129,14 @@ CREATE UNIQUE INDEX "draft_users_email_idx" ON "draft_users" ("email");
 
 type draftBad struct {
 	ID   int64
-	Name string `gorm:"type:text; DROP TABLE x"`
-	Size string `gorm:"size:abc"`
+	Name string `orm:"type=text; DROP TABLE x"`
 }
 
 func (draftBad) TableName() string { return "draft_bad" }
 
 func TestDraftRefusesTags(t *testing.T) {
 	got := draftOf(t, Postgres, draftBad{}, problem{fix: fixTable})
-	if strings.Contains(got, "CREATE") || !strings.Contains(got, "column size: size") {
+	if strings.Contains(got, "CREATE") || !strings.Contains(got, "column name: type or default") {
 		t.Fatalf("got %s", got)
 	}
 }
@@ -203,5 +202,18 @@ func TestDraftMySQLCharsetAndKeys(t *testing.T) {
 	}
 	if strings.Contains(pg, "CHARACTER SET") {
 		t.Errorf("a character set on Postgres:\n%s", pg)
+	}
+}
+
+func TestTimestampDigits(t *testing.T) {
+	for typ, want := range map[string]string{"timestamp": "", "TIMESTAMP(6)": "(6)", " Timestamp ( 3 ) ": "( 3 )"} {
+		if digits, ok := timestampDigits(typ); !ok || digits != want {
+			t.Errorf("%q: %q %v", typ, digits, ok)
+		}
+	}
+	for _, typ := range []string{"", "datetime(6)", "timestamptz", "timestamptz(0)", "timestamp not null", "timestamp(6) NULL", "timestamp(6) DEFAULT CURRENT_TIMESTAMP(6)", "timestamp with time zone"} {
+		if digits, ok := timestampDigits(typ); ok {
+			t.Errorf("%q is taken for a plain TIMESTAMP: %q", typ, digits)
+		}
 	}
 }

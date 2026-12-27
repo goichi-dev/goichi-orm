@@ -15,7 +15,7 @@ import (
 // finds one, or ORDER BY and LIMIT 1 to take the first.
 var ErrManyRows = errors.New("orm: Get found more than one row; narrow the condition, or add ORDER BY and LIMIT 1")
 
-// Find reads the row of T's table with this primary key, or sql.ErrNoRows. A
+// Find reads the row of T's table with this primary key, or ErrNoRows. A
 // composite key takes its values in the order of the struct's fields. A key of
 // another kind than the field, such as a string for an int64, is an error:
 // MySQL would read '12abc' as 12 and find the wrong row.
