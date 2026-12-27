@@ -9,6 +9,8 @@ version is bumped for breaking changes.
 
 ### Added
 
+- `db.From[T]().Table(name, "lab_orders", "xray_orders")` runs a query on another table with the
+  columns of `T`. The name may come from a variable; one that is not in the list is `ErrTable`.
 - `orm.Open` connects in one call: `sql.Open`, a first answer from the server and `orm.New`, with `db.Close` and the
   option `orm.Pool` for the connection pool. Its error does not hold the password, which `lib/pq`, pgx and
   the MySQL driver can print for a connection string they cannot read.

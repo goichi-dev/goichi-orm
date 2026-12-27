@@ -11,6 +11,9 @@ import (
 )
 
 var (
+	// ErrTable is returned when the name given to Table is not in its list.
+	ErrTable = errors.New("orm: not a table to pick")
+
 	errNoFrom  = errors.New("orm: a Table comes from DB.From")
 	errOffset  = errors.New("orm: Offset needs a Limit")
 	errGrouped = errors.New("orm: GroupBy, Group and Having are for Into and IntoOne, which read a row for each group")
@@ -43,6 +46,8 @@ type Table[T any] struct {
 	having Filter
 	lock   rowLock
 	err    error
+	// named is T's model with the name of another table, or nil.
+	named *model
 	// other is the error of an OrderBy with something that is not a column of T,
 	// unless Into reads one of that name.
 	other error
@@ -60,6 +65,35 @@ func (db *DB) From[T any]() Table[T] { return Table[T]{db: db} }
 //		return err
 //	})
 func (t Table[T]) On(db *DB) Table[T] { t.db = db; return t }
+
+// Table runs the query on another table that has T's columns, for the same work
+// on several. name is one of tables, which are constants, and may come from a
+// variable; any other name, also an empty one, is ErrTable and runs nothing:
+//
+//	q := tx.From[Paper]().Table(name, "withdraw_papers", "receive_papers").Eq("id", id)
+//
+// Without it the table is that of T's TableName. Check looks at that one only.
+func (t Table[T]) Table(name string, tables ...constSQL) Table[T] {
+	m, err := modelOf(reflect.TypeFor[T]())
+	switch {
+	case err != nil:
+		return t.failed(err)
+	case name == "" || !slices.Contains(tables, constSQL(name)):
+		return t.failed(fmt.Errorf("%w: %q is not in the list for %s", ErrTable, name, m.typ))
+	}
+	t.named = m.withTable(name)
+	return t
+}
+
+// from is the DB to run on, which knows the table that Table picked.
+func (t Table[T]) from() *DB {
+	if t.named == nil {
+		return t.db
+	}
+	db := *t.db
+	db.named = t.named
+	return &db
+}
 
 // Where keeps the rows that meet condition, written as for Filter.Add: values in
 // place of ?, a slice for IN (?), and an OR if it needs one. Conditions of
@@ -261,7 +295,7 @@ func (t Table[T]) One(ctx context.Context) (T, error) {
 		return *new(T), err
 	}
 	if t.lock == (rowLock{}) {
-		return One[T](ctx, t.db, t.where)
+		return One[T](ctx, t.from(), t.where)
 	}
 	if t.where.Empty() {
 		return *new(T), ErrNoCondition
@@ -270,7 +304,7 @@ func (t Table[T]) One(ctx context.Context) (T, error) {
 	if err != nil {
 		return *new(T), err
 	}
-	query, args, _, err := tableQuery[T](t.db, "", []Filter{t.where})
+	query, args, _, err := tableQuery[T](t.from(), "", []Filter{t.where})
 	if err != nil {
 		return *new(T), err
 	}
@@ -288,7 +322,7 @@ func (t Table[T]) Page(ctx context.Context, page, size int) (rows []T, total int
 			return nil, 0, err
 		}
 	}
-	return ListPage[T](ctx, t.db, t.order, page, size, t.where)
+	return ListPage[T](ctx, t.from(), t.order, page, size, t.where)
 }
 
 // Count returns how many rows there are.
@@ -296,7 +330,7 @@ func (t Table[T]) Count(ctx context.Context) (int64, error) {
 	if err := t.unlocked("Count"); err != nil {
 		return 0, err
 	}
-	return Count[T](ctx, t.db, t.where)
+	return Count[T](ctx, t.from(), t.where)
 }
 
 // Exists reports whether there is a row.
@@ -304,7 +338,7 @@ func (t Table[T]) Exists(ctx context.Context) (bool, error) {
 	if err := t.unlocked("Exists"); err != nil {
 		return false, err
 	}
-	return Exists[T](ctx, t.db, t.where)
+	return Exists[T](ctx, t.from(), t.where)
 }
 
 // Update sets columns on every row and returns the number changed. No condition
@@ -314,7 +348,7 @@ func (t Table[T]) Update(ctx context.Context, set map[string]any) (int64, error)
 	if err := t.changes("Update"); err != nil {
 		return 0, err
 	}
-	return UpdateWhere[T](ctx, t.db, set, "?", t.where)
+	return UpdateWhere[T](ctx, t.from(), set, "?", t.where)
 }
 
 // Delete removes every row and returns the number removed. No condition is
@@ -323,7 +357,7 @@ func (t Table[T]) Delete(ctx context.Context) (int64, error) {
 	if err := t.changes("Delete"); err != nil {
 		return 0, err
 	}
-	return DeleteWhere[T](ctx, t.db, "?", t.where)
+	return DeleteWhere[T](ctx, t.from(), "?", t.where)
 }
 
 // whole refuses Limit and Offset where they would change nothing.
@@ -379,7 +413,7 @@ func (t Table[T]) query() (constSQL, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	query, args, m, err := tableQuery[T](t.db, "", []Filter{t.where})
+	query, args, m, err := tableQuery[T](t.from(), "", []Filter{t.where})
 	if err != nil {
 		return "", nil, err
 	}

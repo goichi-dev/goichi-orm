@@ -65,6 +65,7 @@ struct with the table.
 | `db.Model(&Visit{}).Select("hosp, COUNT(*) AS n").Group("hosp").Having("COUNT(*) > ?", 9).Scan(&rows)` | `rows, err := db.From[Visit]().GroupBy("hosp").Having("COUNT(*) > ?", 9).Into[Row](ctx, "COUNT(*) AS n")` |
 | `db.Model(&Visit{}).Distinct().Pluck("hn", &hns)` | `hns, err := db.From[Visit]().Into[string](ctx, "DISTINCT hn")` |
 | `tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s)` | `s, err := tx.From[Stock]().Eq("code", c).ForUpdate().One(ctx)` |
+| `db.Table(name).Where(...).Count(&n)` | `n, err := db.From[Line]().Table(name, "lab_orders", "xray_orders").Where(...).Count(ctx)`; see [One struct, several tables](from.md#one-struct-several-tables) |
 | `db.Raw(sql, args...).Scan(&rows)` | `rows, err := db.Select[Row](ctx, sql, args...)` |
 | `db.Exec(sql, args...)` | `db.Exec(ctx, sql, args...)` |
 | `db.Preload("Orders")` | [`orm.Related`](queries.md#rows-that-belong-to-a-list) |
