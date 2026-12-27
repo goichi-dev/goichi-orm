@@ -102,8 +102,32 @@ func (r *report) run(ctx context.Context) {
 	r.say("tables in a batch", err == nil, err)
 	err = orm.Check(ctx, db, models...)
 	r.say("Check", err == nil, err)
+	r.checkCatalog(ctx, db)
 	r.checkBatch(ctx, db)
 	r.checkRandom(ctx, db)
+}
+
+func (r *report) checkCatalog(ctx context.Context, db *orm.DB) {
+	tables, err := db.Tables(ctx)
+	var names []string
+	for _, t := range tables {
+		names = append(names, t.Name)
+	}
+	r.say("Tables", err == nil && slices.Equal(names, []string{"order_lines", "orders", "stock"}), fmt.Sprint(names, " ", err))
+	views, err := db.Views(ctx)
+	r.say("Views", err == nil && len(views) == 0, fmt.Sprint(views, " ", err))
+	cols, err := db.Columns(ctx, "stock")
+	r.say("Columns", err == nil && len(cols) == 2 && cols[0].PrimaryKey == 1, fmt.Sprint(cols, " ", err))
+	indexes, err := db.Indexes(ctx, "orders")
+	r.say("Indexes", err == nil && len(indexes) == 2, fmt.Sprint(indexes, " ", err))
+	text, err := db.CreateSQL(ctx, "stock")
+	r.say("CreateSQL", err == nil && strings.HasPrefix(text, "CREATE TABLE"), fmt.Sprint(text, " ", err))
+	found, err := db.FindColumns(ctx, "code")
+	r.say("FindColumns", err == nil && len(found) == 2, fmt.Sprint(found, " ", err))
+	for _, c := range found {
+		n, err := db.ChangeValue(ctx, c, "no such", "other")
+		r.say("ChangeValue in "+c.Table.Name, err == nil && n == 0, fmt.Sprint(n, " ", err))
+	}
 }
 
 // checkRules asks the driver without goichi-orm.

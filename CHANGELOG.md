@@ -7,6 +7,13 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `db.Tables`, `db.Views` and `db.TablesAndViews` list what is in the database, `db.Columns` and `db.Indexes` what a table has, and
+  `db.CreateSQL` the statement that makes it, the same on every database and without SQL of your own. A table that is not there is
+  `orm.ErrNoTable`.
+- `db.FindColumns(ctx, "hn", "pid")` finds every table with a column of that name, and `db.ChangeValue` writes a new value over an old one in it.
+
 ## [0.7.0] - 2026-12-27
 
 ### Added
