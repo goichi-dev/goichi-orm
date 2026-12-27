@@ -235,8 +235,10 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 			s.dest[i] = s.to(i, v.FieldByIndex(index))
 		}
 	}
-	if err := rows.Scan(s.dest...); err != nil || s.more == nil || !s.more.exact {
-		return err
+	if err := rows.Scan(s.dest...); err != nil {
+		return scanErr(err)
+	} else if s.more == nil || !s.more.exact {
+		return nil
 	}
 	if s.plan.scalar {
 		if changedNumber(v) {
@@ -250,6 +252,14 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 		}
 	}
 	return nil
+}
+
+// scanErr adds to database/sql's error for a NULL what to do about it.
+func scanErr(err error) error {
+	if strings.Contains(err.Error(), "converting NULL to ") {
+		return fmt.Errorf("orm: %w; a column can be NULL here, as that of a LEFT JOIN or the SUM of no rows: read it into a pointer, or write COALESCE", err)
+	}
+	return err
 }
 
 func (s *scanner) to(i int, f reflect.Value) any {

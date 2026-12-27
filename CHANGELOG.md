@@ -16,11 +16,19 @@ version is bumped for breaking changes.
   stay. `SortBy` takes the order a client asks for from the columns you allow, and a
   `Limit` adds the primary key, so no page repeats a row. [Moving from GORM](docs/moving-from-gorm.md)
   has each GORM call next to the one here.
+- `Into` and `IntoOne` read other columns than those of the struct in such a query, totals
+  included: `db.From[Visit]().GroupBy("hosp").OrderBy("visits DESC").Into[HospTotal](ctx,
+  "COUNT(*) AS visits")`. `GroupBy`, `Group` (columns the client picks) and `Having` go with
+  them. A column that has many values in a group is an error, where MariaDB and SQLite answer
+  with any one of them.
+- `ForUpdate`, `ForShare`, `SkipLocked` and `NoWait` lock the rows that such a query reads.
+  Outside a transaction, and on SQLite and D1, they are an error.
 - `cmd/ormvet` reports a step of such a query whose result is thrown away, which adds
   nothing and which `go vet` lets pass: `go tool ormvet ./...`.
 
 ### Changed
 
+- The error for a NULL read into a field that cannot hold one says what to do about it.
 - The README is short, and its sections are pages in [docs](docs).
 
 ### Fixed

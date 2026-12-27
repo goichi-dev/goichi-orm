@@ -30,6 +30,7 @@ func Use(ctx context.Context, db *orm.DB, name string) error {
 	func() { q.Null("name") }() // want
 	o := orm.Sort(name, "name")
 	o.Thai("name") // want
+	db.With(nil)   // want
 	_, err := q.Sort(o).Delete(ctx)
 	return err
 }

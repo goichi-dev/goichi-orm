@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -178,7 +179,7 @@ func check(cfg config) ([]string, error) {
 			default:
 				return true
 			}
-			if name := step(info.TypeOf(call)); name != "" {
+			if name := step(info.TypeOf(call)); name != "" && called(call) != "New" {
 				found = append(found, fmt.Sprintf("%s: the orm.%s that %s returns is thrown away, so the call changes nothing; keep it, as in q = q.Where(...)", fset.Position(call.Pos()), name, called(call)))
 			}
 			return true
@@ -191,17 +192,21 @@ type importFunc func(path string) (*types.Package, error)
 
 func (f importFunc) Import(path string) (*types.Package, error) { return f(path) }
 
-// step names the type of the orm that a step of a query returns, or is empty.
+// step names the type of the orm that a call returns and is worth nothing when
+// it is not kept, or is empty.
 func step(t types.Type) string {
 	if t == nil {
 		return ""
+	}
+	want := []string{"Table", "Order"}
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t, want = p.Elem(), []string{"DB"}
 	}
 	named, ok := types.Unalias(t).(*types.Named)
 	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != ormPath {
 		return ""
 	}
-	switch name := named.Obj().Name(); name {
-	case "Table", "Order":
+	if name := named.Obj().Name(); slices.Contains(want, name) {
 		return name
 	}
 	return ""
