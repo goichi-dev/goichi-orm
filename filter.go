@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -30,6 +32,9 @@ const (
 	maxLookBack = 4096
 
 	likeOp = " LIKE ?"
+
+	// maxFolded keeps a search on D1 within its 100 values.
+	maxFolded = 48
 )
 
 var (
@@ -85,6 +90,7 @@ type cond struct {
 	column string
 	typed  bool
 	after  *afterRow
+	fold   bool
 }
 
 // Where returns a Filter of one condition, written as for Add.
@@ -142,8 +148,9 @@ func (f *Filter) NotNull(column constSQL) { f.compare(column, " IS NOT NULL") }
 
 // Contains keeps the rows whose column has text in it; % and _ match only
 // themselves (see EscapeLike). Whether a and A are the same is up to the
-// column's collation. An empty text is an error, as every row has it: leave the
-// condition out. No index helps this search but a full-text or trigram one.
+// column's collation; on Postgres they are not, see ContainsFold. An empty text is an
+// error, as every row has it: leave the condition out. No index helps this search
+// but a trigram one on Postgres.
 func (f *Filter) Contains(column constSQL, text string) {
 	f.compare(column, likeOp, "%"+EscapeLike(text)+"%")
 }
@@ -151,6 +158,23 @@ func (f *Filter) Contains(column constSQL, text string) {
 // StartsWith keeps the rows whose column begins with text, as Contains does.
 func (f *Filter) StartsWith(column constSQL, text string) {
 	f.compare(column, likeOp, EscapeLike(text)+"%")
+}
+
+// ContainsFold is Contains that takes a and A, or é and É, for the same. A Postgres
+// database with the locale C does so for a to z only. A trigram index (index=name:trgm) serves it on Postgres. On MySQL and
+// MariaDB no index does.
+func (f *Filter) ContainsFold(column constSQL, text string) {
+	f.compareFold(column, "%"+EscapeLike(text)+"%")
+}
+
+// StartsWithFold is StartsWith that takes a and A for the same, as ContainsFold does.
+func (f *Filter) StartsWithFold(column constSQL, text string) {
+	f.compareFold(column, EscapeLike(text)+"%")
+}
+
+func (f *Filter) compareFold(column constSQL, pattern string) {
+	f.compare(column, likeOp, pattern)
+	f.conds[len(f.conds)-1].fold = true
 }
 
 func (f *Filter) compare(column, op constSQL, args ...any) {
@@ -168,6 +192,9 @@ func (c cond) written(d Dialect) (cond, error) {
 	if c.text == likeOp && d.kind == kindSQLite && strings.Contains(c.args[0].(string), "\x00") {
 		return c, valueErr(errors.New("orm: a zero byte ends a LIKE pattern on SQLite, so this search would find other rows"))
 	}
+	if c.text == likeOp && d.kind == kindSQLite && !utf8.ValidString(c.args[0].(string)) {
+		return c, valueErr(errors.New("orm: this search is not UTF-8, which SQLite would read as other text and find other rows"))
+	}
 	list := strings.HasSuffix(string(c.text), "(?)")
 	for _, v := range c.args {
 		items, isList := listItems(v)
@@ -181,11 +208,54 @@ func (c cond) written(d Dialect) (cond, error) {
 			return c, errNull
 		}
 	}
+	if c.fold {
+		return foldLike(d, quoteIdent(d, c.column), c.args[0].(string))
+	}
 	text := constSQL(quoteIdent(d, c.column)) + c.text
 	if c.text == likeOp && d.kind == kindSQLite {
 		text += ` ESCAPE '\'`
 	}
 	return cond{text: text, args: c.args}, nil
+}
+
+// foldLike is a LIKE that does not tell upper from lower case. The LIKE of SQLite
+// folds the letters of ASCII only, so the others in the pattern are made small
+// here and in the column. Each costs a REPLACE for every row, so a text with more of
+// them than an alphabet has is refused.
+func foldLike(d Dialect, column, pattern string) (cond, error) {
+	switch d.kind {
+	case kindPostgres:
+		return cond{text: constSQL(column + " ILIKE ?"), args: []any{pattern}}, nil
+	case kindMySQL:
+		return cond{text: constSQL("LOWER(" + column + ") LIKE LOWER(?)"), args: []any{pattern}}, nil
+	}
+	var args []any
+	seen := map[rune]bool{}
+	small := strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf || r == utf8.RuneError {
+			return r
+		}
+		low := unicode.ToLower(r)
+		forms := []rune{r}
+		for f := unicode.SimpleFold(low); f != low; f = unicode.SimpleFold(f) {
+			forms = append(forms, f)
+		}
+		for _, up := range forms {
+			if up != low && !seen[up] && unicode.ToLower(up) == low {
+				seen[up] = true
+				if len(seen) > maxFolded {
+					continue
+				}
+				column = "REPLACE(" + column + ", ?, ?)"
+				args = append(args, string(up), string(low))
+			}
+		}
+		return low
+	}, pattern)
+	if len(seen) > maxFolded {
+		return cond{}, valueErr(fmt.Errorf("orm: a search on SQLite that ignores case takes at most %d different letters other than a to z", maxFolded))
+	}
+	return cond{text: constSQL(column + ` LIKE ? ESCAPE '\'`), args: append(args, small)}, nil
 }
 
 func isNull(v any) bool {

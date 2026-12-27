@@ -154,6 +154,18 @@ func (t Table[T]) Contains(column constSQL, text string) Table[T] {
 	return t
 }
 
+// ContainsFold is Contains that takes a and A for the same.
+func (t Table[T]) ContainsFold(column constSQL, text string) Table[T] {
+	t.where.ContainsFold(column, text)
+	return t
+}
+
+// StartsWithFold is StartsWith that takes a and A for the same.
+func (t Table[T]) StartsWithFold(column constSQL, text string) Table[T] {
+	t.where.StartsWithFold(column, text)
+	return t
+}
+
 // StartsWith keeps the rows whose column begins with text, as Contains does.
 func (t Table[T]) StartsWith(column constSQL, text string) Table[T] {
 	t.where.StartsWith(column, text)

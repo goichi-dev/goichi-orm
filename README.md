@@ -104,6 +104,7 @@ _, err = q.Delete(ctx)
 | `In` `NotIn` | `IN (...)` `NOT IN (...)`, from a slice; an empty one is `ErrEmptyList` |
 | `Null` `NotNull` | `IS NULL` `IS NOT NULL` |
 | `Contains` `StartsWith` | `LIKE '%x%'` `LIKE 'x%'`; a `%` or `_` in the text matches itself |
+| `ContainsFold` `StartsWithFold` | the same, and `fever` finds `Fever` on every database; see [Search inside a text](docs/search.md#search-inside-a-text) |
 
 **Write `q = q.Where(...)`.** Every step returns a new query and leaves the old one as it
 was, so `q.Where(...)` on a line of its own adds nothing. `go tool ormvet ./...` finds
