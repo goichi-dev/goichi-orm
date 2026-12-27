@@ -225,8 +225,8 @@ func (db *DB) FindColumns(ctx context.Context, names ...string) ([]TableColumn, 
 
 // ChangeValue writes to in place of from in every row of c's table that has from in
 // that column, and returns how many rows changed. c comes from FindColumns. It is one
-// UPDATE: updated_at, a version and an audit user are not touched. Give it the DB of a
-// Tx, so a failure in one table, such as a unique key both values are in, undoes the
+// UPDATE: updated_at, a version and an audit user are not touched. On MySQL and MariaDB
+// the collation of the column decides what equals from. Give it the DB of a Tx, so a failure in one table, such as a unique key both values are in, undoes the
 // others too.
 func (db *DB) ChangeValue(ctx context.Context, c TableColumn, from, to any) (int64, error) {
 	if c.Table.Schema == "" || c.Table.Name == "" || c.Name == "" {

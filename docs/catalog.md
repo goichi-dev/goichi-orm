@@ -81,6 +81,8 @@ err = db.Tx(ctx, func(tx *orm.DB) error {
 - In a `Tx` either every table is changed or none. When both values are in one unique key, the error is
   `orm.ErrDuplicate` with the table and the column, and your code decides which row stays.
 - Each `ChangeValue` reads the whole table when no index starts with the column.
+- On MySQL and MariaDB the collation of the column decides what is equal to the old value: with `utf8mb4_0900_ai_ci`
+  `abc` is `ABC` and `ไก่` is `ไก้`. For numbers written as text it makes no difference.
 - It is a plain `UPDATE`: `updated_at`, a `version` field and the user of `WithUser` are not written.
 - Views, generated columns and partitions are not in the result, as they follow the tables they come from.
 - On D1 use [`Batch`](sqlite.md) in place of `Tx`; the number of rows is not known there.
