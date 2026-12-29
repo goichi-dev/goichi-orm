@@ -11,6 +11,9 @@ version is bumped for breaking changes.
 
 - PgBouncer 1.21 or later in transaction mode is supported and tested: see [Behind PgBouncer](docs/running.md#behind-pgbouncer) for what the
   driver needs.
+- `InsertValues` writes a row from a map, in which `orm.Expr` computes a value: `db.InsertValues[Visit](ctx, map[string]any{"seen_at":
+  orm.Expr("NOW()")})`.
+- `Insert` and `InsertValues` after `From` and `Table` write to the table that was picked.
 - `Upsert` gives an empty UUID key a new one, as `Insert` does, when the conflict key is another one.
 
 ### Changed

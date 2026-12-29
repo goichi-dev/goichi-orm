@@ -219,7 +219,7 @@ type Visit struct {
 ```
 
 It is written as JSON text wherever the struct is written (`Insert`, `Update`,
-`Upsert`) and in `UpdateWhere`, which takes a value of the field's type, not
+`Upsert`) and in `UpdateWhere` and `InsertValues`, which take a value of the field's type, not
 JSON text (anything else is an error, so it is not encoded twice). NULL
 reads as nil into a pointer, map, slice or interface, and is an error for any
 other type. A key or a version cannot be one.

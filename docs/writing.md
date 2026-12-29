@@ -21,6 +21,8 @@ func (Visit) TableName() string { return "m_visit" }
 
 err := orm.Insert(ctx, db, &v)                       // one row
 err = orm.InsertAll(ctx, db, visits)                 // many, in one transaction
+err = orm.InsertValues[Visit](ctx, db, map[string]any{ // these columns, some computed
+	"hospcode": "10001", "seq": orm.Expr("nextval('visit_seq')"), "note": ""})
 n, err := orm.Update(ctx, db, &v, "status", "note")  // only these columns, by primary key
 n, err = orm.Update(ctx, db, &v, orm.All)            // every column but the key and CreatedAt
 n, err = orm.UpdateWhere[Visit](ctx, db, map[string]any{"status": "closed"},
@@ -54,7 +56,14 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   are checked against the struct's columns before any SQL is built, and cannot
   be the primary key. Do not copy the names of a request into it: the client
   would choose which columns to change.
-- A value of `UpdateWhere` that the database computes is `orm.Expr`, GORM's
+- `InsertValues` writes one row from a map, with the same checks: for a value the
+  database computes, or when the other columns are the database's to fill. A UUID key
+  and the times, user and version are set as in `Insert`; a key that is neither numbered
+  nor a UUID must be in the map, and the key is not read back. A column left out gets
+  its default or NULL. One that is `NOT NULL` without a default is an error, except on a
+  MySQL or MariaDB whose `sql_mode` is not strict, which stores `''` or 0 in silence:
+  `orm.Check` reports that mode.
+- A value of `UpdateWhere` or `InsertValues` that the database computes is `orm.Expr`, GORM's
   `gorm.Expr`: `map[string]any{"stock": orm.Expr("stock - ?", n), "seen_at":
   orm.Expr("NOW()")}`. Its SQL is a constant like every query, and its
   values are parameters. It is written in parentheses, and a comment or a
@@ -103,7 +112,7 @@ err := orm.Insert(ctx, db, &p)                   // created_by and updated_by
 n, err := orm.Update(ctx, db, &p, "name")        // updated_by
 ```
 
-- With `WithUser`, `Insert`, `InsertAll`, `Upsert`, `Update` and `UpdateWhere`
+- With `WithUser`, `Insert`, `InsertAll`, `InsertValues`, `Upsert`, `Update` and `UpdateWhere`
   write the user over whatever the struct holds, so `"created_by": "admin"` in
   a request body changes nothing. An empty user is an error.
 - Without it the fields are ordinary ones, written as they are. Give

@@ -55,6 +55,9 @@ struct with the table.
 | `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsFold("name", text)`, where a `%` in the text matches itself |
 | `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
 | `db.Create(&p)` | `db.Insert(ctx, &p)` |
+| `db.Model(&Patient{}).Create(map[string]any{"name": n, "seen_at": gorm.Expr("NOW()")})` | `db.InsertValues[Patient](ctx, map[string]any{"name": n, "seen_at": orm.Expr("NOW()")})` |
+| `db.Table(name).Create(&line)` | `db.From[Line]().Table(name, "lab_orders", "xray_orders").Insert(ctx, &line)`, or `.InsertValues(ctx, map[string]any{...})` |
+| `db.Clauses(clause.Insert{Modifier: "IGNORE"}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoNothing())`. `IGNORE` also hides a value that does not fit and a missing foreign key; here those are errors |
 | `db.CreateInBatches(rows, 100)` | `db.InsertAll(ctx, rows)` |
 | `db.Save(&p)` | `db.Update(ctx, &p, orm.All)`; it does not insert a row that is missing |
 | `db.Model(&p).Select("name").Updates(p)` | `db.Update(ctx, &p, "name")` |

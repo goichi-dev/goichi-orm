@@ -117,7 +117,10 @@ func cancel(ctx context.Context, tx *orm.DB, table string, id int64) error {
   need to know the names of tables.
 - The struct holds the columns that all of the tables have. `Check` looks at the table of
   `TableName` only.
-- `Insert`, `Upsert` and the `Update` and `Delete` of one struct write to `TableName`.
+- `Insert` and `InsertValues` after `Table` write a new row to that table:
+  `tx.From[OrderLine]().Table(table, "lab_orders", "xray_orders").Insert(ctx, &line)`. A condition, an
+  order, a limit or a lock before them is an error.
+- `db.Insert`, `db.Upsert` and the `Update` and `Delete` of one struct write to `TableName`.
 
 Tables whose columns have other names, such as lookups with `unit_code` and `route_code`, get a
 struct each, and one generic function reads them all:
