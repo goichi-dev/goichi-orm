@@ -429,12 +429,10 @@ type setting struct {
 	Value string `db:"value"`
 }
 
-// settings reads what a SET can change on Postgres. pg_settings leaves out the
-// first two, and the transaction's own cannot be set back and end with it.
+// settings reads what a SET can change on Postgres, but for who the user is. Those
+// of the transaction cannot be set back and end with it.
 func (db *DB) settings(ctx context.Context) ([]setting, error) {
-	list, err := Select[setting](ctx, db, `SELECT 'session_authorization' AS name, current_setting('session_authorization') AS value
-		UNION ALL SELECT 'role', current_setting('role')
-		UNION ALL SELECT name, setting FROM pg_settings WHERE context IN ('user', 'superuser') AND setting IS NOT NULL AND name NOT LIKE 'transaction%'`)
+	list, err := Select[setting](ctx, db, `SELECT name, setting AS value FROM pg_settings WHERE context IN ('user', 'superuser') AND setting IS NOT NULL AND name NOT LIKE 'transaction%'`)
 	if err != nil {
 		err = fmt.Errorf("orm: read the settings of the connection: %w", err)
 	}
@@ -448,15 +446,22 @@ func (db *DB) keepSettings(ctx context.Context, fn func() error) error {
 	if err != nil {
 		return err
 	}
+	who, err := Get[struct {
+		User string `db:"usr"`
+		Role string `db:"rol"`
+	}](ctx, db, "SELECT current_setting('session_authorization') AS usr, current_setting('role') AS rol")
+	if err != nil {
+		return fmt.Errorf("orm: read the user of the connection: %w", err)
+	}
 	failed := fn()
 	if failed != nil && db.inTx {
 		return failed
 	}
 	ctx = context.WithoutCancel(ctx)
 	restore := func() error {
-		for _, s := range before[:2] {
+		for _, s := range []setting{{"session_authorization", who.User}, {"role", who.Role}} {
 			if _, err := db.Exec(ctx, "SELECT set_config(?, ?, false)", s.Name, s.Value); err != nil {
-				return err
+				return fmt.Errorf("orm: set %s back: %w", s.Name, err)
 			}
 		}
 		after, err := db.settings(ctx)
@@ -467,7 +472,7 @@ func (db *DB) keepSettings(ctx context.Context, fn func() error) error {
 		for _, s := range after {
 			now[s.Name] = s.Value
 		}
-		for _, s := range before[2:] {
+		for _, s := range before {
 			if v, ok := now[s.Name]; ok && v != s.Value {
 				if _, err := db.Exec(ctx, "SELECT set_config(?, ?, false)", s.Name, s.Value); err != nil {
 					return fmt.Errorf("orm: set %s back: %w", s.Name, err)

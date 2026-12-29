@@ -49,14 +49,20 @@ defer db.Close()
 ### Behind PgBouncer
 
 With `pool_mode = session` nothing changes. With `transaction` every statement outside a `Tx` may run on
-another connection of the server, and what matters is whether PgBouncer keeps prepared statements:
+another connection of the server. **PgBouncer 1.21 (October 2023) or later is supported**: CI runs 1.21.0 and 1.26.2.
+Run 1.26.2 or later, which fixes holes that need no password, and one that mixes connections in transaction mode
+([changelog](https://www.pgbouncer.org/changelog.html)). The driver needs to know too:
 
-| PgBouncer | pgx | lib/pq |
+| driver | PgBouncer | add to the connection string |
 |---|---|---|
-| 1.21 or later with `max_prepared_statements` above 0 | nothing to set | nothing to set |
-| older, or `max_prepared_statements = 0` | add `default_query_exec_mode=cache_describe` to the connection string | add `binary_parameters=yes` |
+| pgx | `max_prepared_statements` above 0, as it is by default since 1.24 | nothing |
+| pgx | `max_prepared_statements = 0`, the default before 1.24 | `default_query_exec_mode=cache_describe` |
+| lib/pq | any | `binary_parameters=yes` |
 
-- Without that pgx answers `prepared statement "stmtcache_..." already exists` (42P05) or `does not exist` (26000).
+- **lib/pq without `binary_parameters=yes` can run the statement of another client.** It prepares and runs in two steps,
+  and in between the connection goes to somebody else. Most of the time that is an error (`bind message supplies 1 parameters, but
+  prepared statement "" requires 2`), but not when both have the same parameters.
+- pgx without `cache_describe` answers `prepared statement "stmtcache_..." already exists` (42P05) or `does not exist` (26000).
 - **Do not take `simple_protocol` or `exec` instead.** In both, pgx sends a `time.Time` as UTC, so 08:30 in Bangkok goes
   into a `timestamp` column as 01:30, and a time before 07:00 into a `date` column as the day before, without an error.
   A `timestamptz` column is right in every mode.

@@ -9,7 +9,7 @@ version is bumped for breaking changes.
 
 ### Added
 
-- PgBouncer in transaction mode is supported and tested: see [Behind PgBouncer](docs/running.md#behind-pgbouncer) for what the
+- PgBouncer 1.21 or later in transaction mode is supported and tested: see [Behind PgBouncer](docs/running.md#behind-pgbouncer) for what the
   driver needs.
 
 ### Changed
