@@ -7,6 +7,25 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- PgBouncer 1.21 or later in transaction mode is supported and tested: see [Behind PgBouncer](docs/running.md#behind-pgbouncer) for what the
+  driver needs.
+
+### Changed
+
+- On Postgres a `SET` in a migration lasts to the end of its file, not for the files after it. Those already depended on
+  which files ran together. MySQL, MariaDB and SQLite are as before.
+- On Postgres a migration with `-- orm:no-transaction` needs a second connection, which holds the lock. With a `*sql.Conn` or a pool
+  of one it is an error.
+
+### Fixed
+
+- `Migrate` and `AutoMigrate` could wait for ever behind PgBouncer in transaction mode: their lock was taken on one connection of the
+  server and given back on another, where it stayed.
+- Instances that started together could end in a deadlock (40P01) while one of them ran `CREATE INDEX CONCURRENTLY` from a
+  migration, with or without PgBouncer.
+
 ## [0.8.1] - 2026-12-29
 
 ### Security

@@ -92,16 +92,19 @@ applied, err := orm.Migrate(ctx, db, migrations)
   file older than the newest applied one (`orm.AllowOutOfOrder()` allows it,
   for merged branches).
 - Instances that start at the same time take turns on a database lock
-  (`pg_advisory_lock`, `GET_LOCK` on MySQL and MariaDB, `BEGIN IMMEDIATE` on SQLite), so each
-  migration runs once. `db` must be a database, not a transaction.
+  (an advisory lock on Postgres, `GET_LOCK` on MySQL and MariaDB, `BEGIN IMMEDIATE` on SQLite), so each
+  migration runs once. `db` must be a database, not a transaction. A deadline in `ctx` limits
+  the wait. It works [behind PgBouncer](running.md#behind-pgbouncer) too.
 - SQL runs as written: `?` is not a placeholder here, so jsonb operators work.
-- The files of one run share a connection, so a `SET` in one lasts for the next
-  ones. It is closed afterwards and never reaches your app's queries.
+- The files of one run share a connection. It is closed afterwards, so a `SET` never reaches
+  your app's queries. On Postgres a `SET` lasts to the end of its file, on the others for the
+  next ones too: write it in every file that needs it.
 
 **Postgres** and [**SQLite**](sqlite.md#sqlite) run each file in one transaction together with its record: a
 failure leaves nothing of it behind. Statements that cannot run in a
 transaction, such as `CREATE INDEX CONCURRENTLY`, go in a file that starts
-with `-- orm:no-transaction`. `BEGIN` or `COMMIT` in an ordinary file is an
+with `-- orm:no-transaction`. On Postgres `Migrate` needs a second connection for one, which holds the lock: a `*sql.Conn`
+or a pool with a `MaxOpen` of 1 is an error. `BEGIN` or `COMMIT` in an ordinary file is an
 error.
 
 **MySQL and MariaDB** commit most DDL as they go, so each file runs statement

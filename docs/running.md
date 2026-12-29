@@ -46,6 +46,52 @@ defer db.Close()
   with the pool used up both wait for ever: use `tx`.
 - For a limit on one query pass a `context.WithTimeout`.
 
+### Behind PgBouncer
+
+With `pool_mode = session` nothing changes. With `transaction` every statement outside a `Tx` may run on
+another connection of the server. **PgBouncer 1.21 (October 2023) or later is supported**: CI runs 1.21.0 and 1.26.2.
+Run 1.26.2 or later, which fixes holes that need no password, and one that mixes connections in transaction mode
+([changelog](https://www.pgbouncer.org/changelog.html)). The driver needs to know too:
+
+| driver | PgBouncer | add to the connection string |
+|---|---|---|
+| pgx | `max_prepared_statements` above 0, as it is by default since 1.24 | nothing |
+| pgx | `max_prepared_statements = 0`, the default before 1.24 | `default_query_exec_mode=cache_describe` |
+| lib/pq | any | `binary_parameters=yes` |
+
+- **lib/pq without `binary_parameters=yes` can run the statement of another client.** It prepares and runs in two steps,
+  and in between the connection goes to somebody else. Most of the time that is an error (`bind message supplies 1 parameters, but
+  prepared statement "" requires 2`), but not when both have the same parameters.
+- pgx without `cache_describe` answers `prepared statement "stmtcache_..." already exists` (42P05) or `does not exist` (26000).
+- **Do not take `simple_protocol` or `exec` instead.** In both, pgx sends a `time.Time` as UTC, so 08:30 in Bangkok goes
+  into a `timestamp` column as 01:30, and a time before 07:00 into a `date` column as the day before, without an error.
+  A `timestamptz` column is right in every mode.
+- `Tx`, savepoints, `ForUpdate`, `Upsert`, `Migrate` and `AutoMigrate` work, and instances take turns as without PgBouncer.
+- What belongs to a session does not last from one statement to the next: `SET`, `LISTEN`, temporary tables and
+  `pg_advisory_lock`. In a `Tx` use `SET LOCAL` and `pg_advisory_xact_lock`. A `SET` outside one stays on a connection that
+  others use.
+- In a migration that starts with `-- orm:no-transaction` leave `SET` out for the same reason.
+- `MaxOpen` limits connections to PgBouncer, `default_pool_size` those to the database. A `Tx` keeps one of each until it ends.
+
+### More than one instance
+
+In Kubernetes with an autoscaler, or behind a load balancer, everything the program starts by itself runs in
+every instance: timers, workers and jobs too. `Migrate` and `AutoMigrate` take turns by themselves. For a job that must run once, let the
+database decide:
+
+```go
+err := db.Tx(ctx, func(tx *orm.DB) error {
+	mine, err := orm.Get[bool](ctx, tx, "SELECT pg_try_advisory_xact_lock(?)", nightlyReport)
+	if err != nil || !mine {
+		return err
+	}
+	return runNightlyReport(ctx, tx)
+})
+```
+
+`nightlyReport` is an `int64` of your own for this job. The lock keeps two from running at the same time, not one
+after the other, so store that the job is done for today as well. For a queue of rows use [`ForUpdate` with `SkipLocked`](from.md#locking-rows).
+
 ## Transactions
 
 `db.Tx(ctx, fn)` commits when `fn` returns nil and rolls back when it returns

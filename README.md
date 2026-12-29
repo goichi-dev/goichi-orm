@@ -189,7 +189,7 @@ syntax. `orm.Postgres` and `orm.SQLite` read quotes and comments by their own ru
 | [Models](docs/models.md) | Tags, indexes, fixed values, foreign keys, JSON, UUID, dates and times. |
 | [Writing rows](docs/writing.md) | Insert, update, delete, upsert, who changed a row, and two people editing one. |
 | [Tables and migrations](docs/migrations.md) | Checking structs against the database, SQL files, drafting them, `AutoMigrate`. |
-| [Running it](docs/running.md) | Connections, transactions, a handle that only reads, errors, sqlx, prepared statements, logging, queries in a loop. |
+| [Running it](docs/running.md) | Connections, PgBouncer 1.21 or later, transactions, a handle that only reads, errors, sqlx, prepared statements, logging, queries in a loop. |
 | [What is in the database](docs/catalog.md) | Listing tables, views, columns and indexes, and changing one value in every table that has it. |
 | [SQLite and Cloudflare D1](docs/sqlite.md) | The DSN, what is different, and the SQL SQLite writes otherwise. |
 
