@@ -297,6 +297,9 @@ func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*u
 				target = &m.uniques[i]
 			}
 		}
+		if target == nil && slices.ContainsFunc(m.indexes, func(u uniqueKey) bool { return u.unique && strings.EqualFold(u.name, c.index) }) {
+			return nil, fmt.Errorf("orm: unique index %s has an expression given with SQL, for which Upsert cannot tell whether two rows are alike; it has: %s", c.index, m.uniqueList())
+		}
 		if target == nil {
 			return nil, fmt.Errorf("orm: %s declares no unique index %s; it has: %s", m.typ, c.index, m.uniqueList())
 		}
@@ -350,8 +353,12 @@ func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*u
 			if u == target || (u.pk && newKeys) {
 				continue
 			}
-			return nil, fmt.Errorf("orm: on %s any unique key starts the update, and %s has %s besides %s; rows could update the wrong row",
-				d, m.typ, m.describe(*u), m.describe(*target))
+			return nil, m.anyKey(d, u, target)
+		}
+		for i := range m.indexes {
+			if u := &m.indexes[i]; u.unique {
+				return nil, m.anyKey(d, u, target)
+			}
 		}
 	}
 	seen := make(map[string]int, len(rows))
@@ -382,6 +389,11 @@ rows:
 		seen[key.String()] = i
 	}
 	return target, nil
+}
+
+func (m *model) anyKey(d Dialect, u, target *uniqueKey) error {
+	return fmt.Errorf("orm: on %s any unique key starts the update, and %s has %s besides %s; rows could update the wrong row",
+		d, m.typ, m.describe(*u), m.describe(*target))
 }
 
 func keyValue(f reflect.Value) (any, bool) {

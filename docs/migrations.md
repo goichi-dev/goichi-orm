@@ -35,7 +35,8 @@ Run it at startup or in CI. It reports:
   declare, since any unique key starts an upsert's update there;
 - an index declared in the struct that no index of the table covers: the same
   columns in the same order and direction, and the same type, under any name,
-  so the `idx_...` names GORM gave count;
+  so the `idx_...` names GORM gave count. One with an expression or a condition is found
+  [by its name](models.md#indexes-that-a-tag-cannot-say);
 - a foreign key declared in the struct that is missing or has another
   `ON DELETE`;
 - a column tagged `oneof` or `enum` that the database does not hold to the same

@@ -119,10 +119,45 @@ A field needs no tag when its column is the name in snake_case.
   for one index; a `TEXT`, `BLOB` or `JSON` column takes a prefix length to be
   indexed at all. `Draft` leaves a TODO for both instead of a statement the
   server refuses (fulltext and spatial indexes are not measured).
-- A tag cannot say an index with a condition or an expression. A unique one goes in
-  [`Indexes()`](writing.md#upsert); write any other in a migration.
+- A tag cannot say an index with a condition, an expression or an operator class. Those go in
+  [`Indexes()`](#indexes-that-a-tag-cannot-say).
 - An index that a unique key or the primary key already gives, the same
   columns in the same order and direction, is not made twice.
+
+### Indexes that a tag cannot say
+
+An `Indexes() []orm.Index` method lists them, and `Draft`, `AutoMigrate` and `Check` read it:
+
+```go
+func (Event) Indexes() []orm.Index {
+	return []orm.Index{
+		orm.NewIndex("events_applied_idx", orm.Col("applied")).Where("applied IS NULL"),
+		orm.NewIndex("events_hns_idx", orm.Col("hns").Ops("jsonb_path_ops")).Using("gin"),
+		orm.NewIndex("events_hid_idx", orm.SQL("length(hid)").Desc(), orm.Col("hid").Desc()),
+		orm.UniqueIndex("events_ward_idx", orm.Col("hosp"), orm.SQL("COALESCE(ward, '')")),
+	}
+}
+```
+
+- A part is `Col`, `Lower`, `Upper` or `SQL`, an expression. `Desc` turns its order round, and
+  `Ops` gives it an operator class.
+- `Using` takes the types of the table above; a database uses the first that it has.
+- The SQL of `SQL` and `Where` is a constant and takes no value. The operator `?` is written `??`.
+  A comment, a semicolon or a parenthesis that does not match leaves a TODO in place of the index.
+- What a database does not have is a TODO in the draft, never an index that is a little different:
+
+  | | Postgres | SQLite, D1 | MySQL | MariaDB |
+  |---|---|---|---|---|
+  | `Where` | yes | yes | no | no |
+  | `SQL`, `Lower`, `Upper` | yes | yes | 8.0.13 or later | no: index a generated column |
+  | `Ops` | yes | no | no | no |
+
+- **`Check` finds an index with an expression or a condition by its name.** A database gives such
+  text back in words of its own, so `Check` compares the rest: the type, the plain columns, the order,
+  the operator classes, whether it is unique and whether it has a condition. When you change
+  the text itself, change the name too, or the old index stays without a word.
+- `Upsert` can target a unique index of columns, `Lower` and `Upper` with
+  [`OnConflictIndex`](writing.md#upsert), but not one with `SQL`.
 
 ### Columns with fixed values
 

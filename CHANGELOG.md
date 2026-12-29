@@ -15,6 +15,8 @@ version is bumped for breaking changes.
   orm.Expr("NOW()")})`.
 - `Insert` and `InsertValues` after `From` and `Table` write to the table that was picked.
 - `OrderExpr` sorts by an expression with values: `q.OrderExpr("id = ?", otherID).OrderBy("name")`.
+- Indexes that are not unique can have a condition, an expression and an operator class: `NewIndex`, `Using`, `SQL` and `Ops` in an
+  [`Indexes()`](docs/models.md#indexes-that-a-tag-cannot-say) method. Before, only unique ones on columns, `LOWER` and `UPPER` could be declared.
 - `Upsert` gives an empty UUID key a new one, as `Insert` does, when the conflict key is another one.
 
 ### Changed
