@@ -201,6 +201,8 @@ silently inserts a duplicate row.
 
   and target those with `OnConflictIndex("logins_email_idx")`. Search with
   the same expression (`WHERE lower(email) = lower(?)`) so the index is used.
+  Indexes that are not unique go in the same method: see
+  [Indexes that a tag cannot say](models.md#indexes-that-a-tag-cannot-say).
 - `DoUpdate(columns...)` writes only those columns; `DoUpdateAll()` all but
   the key, the conflict columns, `CreatedAt`, `CreatedBy` and read-only ones;
   `UpdatedAt` is written in both. `DoNothing()` keeps the existing row.

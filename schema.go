@@ -45,6 +45,7 @@ type dbIndexColumn struct {
 	Method string         `db:"method"`
 	Class  string         `db:"class"`
 	Whole  bool           `db:"whole"`
+	Unique bool           `db:"is_unique"`
 	Col    sql.NullString `db:"col"`
 	Desc   bool           `db:"descending"`
 }
@@ -53,7 +54,11 @@ type dbPlainIndex struct {
 	name   string
 	method string
 	cols   []string
+	class  []string
 	desc   []bool
+	whole  bool
+	unique bool
+	// usable is one of plain columns without a condition.
 	usable bool
 }
 
@@ -254,9 +259,9 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 	)
 	switch db.dialect.kind {
 	case kindSQLite:
-		rows, err = Select[dbIndexColumn](ctx, db, "SELECT l.name AS index_name, 'btree' AS method, '' AS class, NOT l.partial AS whole, x.name AS col, x.`desc` AS descending FROM pragma_index_list(?, ?) l JOIN pragma_index_xinfo(l.name, ?) x WHERE x.`key` ORDER BY l.name, x.seqno", table, schema, schema)
+		rows, err = Select[dbIndexColumn](ctx, db, "SELECT l.name AS index_name, 'btree' AS method, '' AS class, NOT l.partial AS whole, l.`unique` AS is_unique, x.name AS col, x.`desc` AS descending FROM pragma_index_list(?, ?) l JOIN pragma_index_xinfo(l.name, ?) x WHERE x.`key` ORDER BY l.name, x.seqno", table, schema, schema)
 	case kindPostgres:
-		rows, err = Select[dbIndexColumn](ctx, db, `SELECT c.relname AS index_name, am.amname AS method, o.opcname AS class, i.indpred IS NULL AS whole, a.attname AS col,
+		rows, err = Select[dbIndexColumn](ctx, db, `SELECT c.relname AS index_name, am.amname AS method, o.opcname AS class, i.indpred IS NULL AS whole, i.indisunique AS is_unique, a.attname AS col,
 			(i.indoption[k.n - 1] & 1) = 1 AS descending
 			FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam
 			CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, n)
@@ -264,7 +269,7 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 			LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
 			WHERE i.indrelid = to_regclass(?) AND i.indisvalid AND k.n <= i.indnkeyatts ORDER BY c.relname, k.n`, m.quoted.ansi)
 	default:
-		rows, err = Select[dbIndexColumn](ctx, db, `SELECT INDEX_NAME AS index_name, LOWER(INDEX_TYPE) AS method, '' AS class, TRUE AS whole, COLUMN_NAME AS col,
+		rows, err = Select[dbIndexColumn](ctx, db, `SELECT INDEX_NAME AS index_name, LOWER(INDEX_TYPE) AS method, '' AS class, TRUE AS whole, NON_UNIQUE = 0 AS is_unique, COLUMN_NAME AS col,
 			COALESCE(COLLATION = 'D', FALSE) AS descending
 			FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
 			ORDER BY INDEX_NAME, SEQ_IN_INDEX`, schema, table)
@@ -282,12 +287,13 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 			r.Method = trigram
 		}
 		if n := len(have); n == 0 || have[n-1].name != r.Index {
-			have = append(have, dbPlainIndex{name: r.Index, method: r.Method, usable: r.Whole})
+			have = append(have, dbPlainIndex{name: r.Index, method: r.Method, usable: r.Whole, whole: r.Whole, unique: r.Unique})
 		}
 		ix := &have[len(have)-1]
 		ix.usable = ix.usable && r.Method == ix.method
 		ix.cols = append(ix.cols, r.Col.String)
 		ix.desc = append(ix.desc, r.Desc)
+		ix.class = append(ix.class, r.Class)
 		ix.usable = ix.usable && r.Col.Valid
 	}
 	for xi, ix := range m.indexes {
@@ -308,7 +314,9 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 		want := make([]string, len(ix.parts))
 		desc := make([]bool, len(ix.parts))
 		for i, p := range ix.parts {
-			want[i], desc[i] = m.cols[p.col].name, p.desc
+			if desc[i] = p.desc; p.col >= 0 && p.fn == "" {
+				want[i] = m.cols[p.col].name
+			}
 		}
 		switch method {
 		case "":
@@ -316,8 +324,28 @@ func (m *model) checkIndexes(ctx context.Context, db *DB, schema, table string, 
 		case "ngram":
 			method = "fulltext"
 		}
+		if ix.where != "" && db.dialect.kind == kindMySQL {
+			problems = append(problems, problem{text: fmt.Sprintf("%s has a condition, and %s has no partial indexes", m.describe(ix), db.dialect)})
+			continue
+		}
+		classes := func(h dbPlainIndex) bool {
+			for i, p := range ix.parts {
+				if p.ops != "" && (i >= len(h.class) || h.class[i] != p.ops[strings.LastIndexByte(p.ops, '.')+1:]) {
+					return false
+				}
+			}
+			return true
+		}
+		if ix.text() {
+			if !slices.ContainsFunc(have, func(h dbPlainIndex) bool {
+				return same(h.name, ix.name) && h.method == method && h.unique == ix.unique && h.whole == (ix.where == "") && slices.EqualFunc(want, h.cols, same) && slices.Equal(desc, h.desc) && classes(h)
+			}) {
+				problems = append(problems, problem{text: fmt.Sprintf("no index named %s that is like %s", ix.name, m.describe(ix)), fix: fixIndex, ref: xi})
+			}
+			continue
+		}
 		if !slices.ContainsFunc(have, func(h dbPlainIndex) bool {
-			return h.usable && (h.method == method || (len(ix.methods) == 0 && h.method == "hash" && db.dialect.kind == kindMySQL)) && slices.EqualFunc(want, h.cols, same) && slices.Equal(desc, h.desc)
+			return classes(h) && h.usable && (h.method == method || (len(ix.methods) == 0 && h.method == "hash" && db.dialect.kind == kindMySQL)) && slices.EqualFunc(want, h.cols, same) && slices.Equal(desc, h.desc)
 		}) {
 			problems = append(problems, problem{text: fmt.Sprintf("no index on %s", m.describe(ix)), fix: fixIndex, ref: xi})
 		}
@@ -491,7 +519,7 @@ func (m *model) checkMySQLUniques(d Dialect, indexes []dbIndex, problems []probl
 		}
 	}
 	for i, ix := range indexes {
-		if !matched[i] {
+		if !matched[i] && !slices.ContainsFunc(m.indexes, func(u uniqueKey) bool { return u.unique && strings.EqualFold(u.name, ix.name) }) {
 			problems = append(problems, problem{text: fmt.Sprintf("unique index %s (%s) is not declared in the struct; on %s any unique key starts an upsert's update, so declare it", ix.name, strings.Join(ix.shown, ", "), d)})
 		}
 	}

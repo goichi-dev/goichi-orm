@@ -22,20 +22,26 @@ type tabler interface{ TableName() string }
 
 type indexer interface{ Indexes() []Index }
 
-// Index declares a unique index of a struct's table, for indexes that tags
-// cannot describe: on LOWER or UPPER of a column, or partial (Postgres and SQLite). The
-// struct returns them from an Indexes() []orm.Index method, and Upsert can
-// target one by name with OnConflictIndex.
+// Index declares an index of a struct's table that tags cannot describe: on an
+// expression, partial (Postgres and SQLite), or with an operator class. The
+// struct returns them from an Indexes() []orm.Index method, for Draft, AutoMigrate
+// and Check. Upsert can target a unique one by name with OnConflictIndex, unless
+// SQL is part of it.
 type Index struct {
-	name  string
-	parts []Part
-	where string
+	name    string
+	parts   []Part
+	where   string
+	unique  bool
+	methods []string
 }
 
-// Part is one key part of an Index: a column, or LOWER / UPPER of one.
+// Part is one key part of an Index: a column, LOWER or UPPER of one, or an expression.
 type Part struct {
 	col  string
 	fn   string
+	sql  string
+	expr bool
+	ops  string
 	desc bool
 }
 
@@ -48,6 +54,19 @@ func Lower(name string) Part { return Part{col: name, fn: "lower"} }
 // Upper is UPPER(column) in an Index.
 func Upper(name string) Part { return Part{col: name, fn: "upper"} }
 
+// SQL is an expression in an Index, such as orm.SQL("length(hid)") or
+// orm.SQL("COALESCE(ward, ”)"). It is a constant, takes no placeholder, and the
+// operator ? is written ??. MariaDB has no index on an expression. Check sees that
+// the index has an expression in this place, not which one.
+func SQL(expression constSQL) Part { return Part{sql: string(expression), expr: true} }
+
+// Ops gives the part an operator class of Postgres, such as jsonb_path_ops for a gin
+// index or varchar_pattern_ops for LIKE 'x%'.
+func (p Part) Ops(class string) Part {
+	p.ops = class
+	return p
+}
+
 // Desc sorts the part in descending order in the index.
 func (p Part) Desc() Part {
 	p.desc = true
@@ -56,7 +75,20 @@ func (p Part) Desc() Part {
 
 // UniqueIndex declares a unique index named name over parts.
 func UniqueIndex(name string, parts ...Part) Index {
+	return Index{name: name, parts: parts, unique: true}
+}
+
+// NewIndex declares an index named name over parts that is not unique. For plain
+// columns the tag orm:"index" does the same.
+func NewIndex(name string, parts ...Part) Index {
 	return Index{name: name, parts: parts}
+}
+
+// Using gives the index a type, one of those that the tag index= takes: "gin", or
+// several, of which a database takes the first that it has.
+func (ix Index) Using(types ...string) Index {
+	ix.methods = slices.Clone(types)
+	return ix
 }
 
 // Where makes the index partial: it covers only rows matching predicate, as
@@ -73,13 +105,25 @@ type uniqueKey struct {
 	where   string
 	methods []string
 	pk      bool
+	// unique is set in model.indexes for a unique index with an expression, which
+	// Upsert cannot target.
+	unique bool
 }
 
+// keyPart is a column, or with col -1 the expression sql.
 type keyPart struct {
 	col  int
 	fn   string
+	sql  string
+	ops  string
 	pos  int
 	desc bool
+}
+
+// text reports whether part of u is SQL text, which a database gives back in words
+// of its own.
+func (u *uniqueKey) text() bool {
+	return u.where != "" || slices.ContainsFunc(u.parts, func(p keyPart) bool { return p.col < 0 || p.fn != "" })
 }
 
 // Model is the usual start of a table, to embed in a struct: a key the
@@ -534,25 +578,69 @@ func (m *model) declaredIndexes(t reflect.Type) error {
 				return fmt.Errorf("orm: %s: index %s declared twice", t, ix.name)
 			}
 		}
-		u := uniqueKey{name: ix.name, where: ix.where}
-		for _, p := range ix.parts {
-			ci, err := m.column(p.col)
-			if err != nil {
-				return fmt.Errorf("orm: %s.Indexes() %s: %w", t, ix.name, err)
-			}
-			u.parts = append(u.parts, keyPart{col: ci, fn: p.fn, desc: p.desc})
+		u, err := m.declared(ix)
+		if err != nil {
+			return fmt.Errorf("orm: %s.Indexes() %s: %w", t, ix.name, err)
 		}
-		m.uniques = append(m.uniques, u)
+		if ix.unique && !slices.ContainsFunc(u.parts, func(p keyPart) bool { return p.col < 0 }) {
+			m.uniques = append(m.uniques, u)
+			continue
+		}
+		u.unique = ix.unique
+		m.indexes = append(m.indexes, u)
 	}
 	return nil
+}
+
+func (m *model) declared(ix Index) (uniqueKey, error) {
+	u := uniqueKey{name: ix.name, where: ix.where, methods: ix.methods}
+	other := func(method string) bool { return method != "btree" }
+	for i, method := range ix.methods {
+		if !slices.Contains(indexTypes, method) || slices.Contains(ix.methods[:i], method) {
+			return u, fmt.Errorf("Using(%q) is not an index type, or is given twice; the types are %s", method, strings.Join(indexTypes, ", "))
+		}
+	}
+	if ix.unique && slices.ContainsFunc(ix.methods, other) {
+		return u, errors.New("a unique index is a btree")
+	}
+	for _, p := range ix.parts {
+		part := keyPart{col: -1, fn: p.fn, sql: p.sql, ops: p.ops, desc: p.desc}
+		if p.expr && strings.TrimSpace(p.sql) == "" {
+			return u, errors.New("SQL without an expression")
+		}
+		if !p.expr {
+			ci, err := m.column(p.col)
+			if err != nil {
+				return u, err
+			}
+			part.col = ci
+		}
+		switch {
+		case p.ops != "" && !isIdentifier(strings.ReplaceAll(p.ops, ".", "_")):
+			return u, fmt.Errorf("Ops(%q) is not the name of an operator class", p.ops)
+		case p.ops != "" && slices.Contains(ix.methods, trigram):
+			return u, fmt.Errorf("%s has an operator class of its own; for another write Using(\"gin\")", trigram)
+		case p.desc && slices.ContainsFunc(ix.methods, other):
+			return u, errors.New("only a btree index has an order, and it has a Desc")
+		}
+		u.parts = append(u.parts, part)
+	}
+	return u, nil
 }
 
 func (m *model) describe(u uniqueKey) string {
 	parts := make([]string, len(u.parts))
 	for i, p := range u.parts {
-		parts[i] = m.cols[p.col].name
+		if p.col < 0 {
+			parts[i] = "(" + p.sql + ")"
+		} else {
+			parts[i] = m.cols[p.col].name
+		}
 		if p.fn != "" {
 			parts[i] = strings.ToUpper(p.fn) + "(" + parts[i] + ")"
+		}
+		if p.ops != "" {
+			parts[i] += " " + p.ops
 		}
 		if p.desc {
 			parts[i] += " DESC"

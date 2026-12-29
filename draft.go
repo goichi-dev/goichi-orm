@@ -386,6 +386,9 @@ func (dr *draft) keyTooLong(m *model, parts []keyPart) string {
 	}
 	total := 0
 	for _, p := range parts {
+		if p.col < 0 {
+			continue
+		}
 		c := m.cols[p.col]
 		ty := strings.ToUpper(dr.column(m, p.col).typ)
 		base, args, _ := strings.Cut(ty, "(")
@@ -452,23 +455,10 @@ func (dr *draft) createUnique(m *model, ui int) {
 		dr.todo(m, "unique key %s %s", u.name, why)
 		return
 	}
-	parts := make([]string, len(u.parts))
-	for i, p := range u.parts {
-		col := m.cols[p.col].quoted.in(dr.d)
-		switch {
-		case p.fn == "":
-			parts[i] = col
-		case dr.d.maria:
-			dr.todo(m, "%s needs an index on an expression, which MariaDB does not have; add a generated column and index it", m.describe(u))
-			return
-		case dr.d.kind == kindMySQL:
-			parts[i] = "(" + strings.ToUpper(p.fn) + "(" + col + "))"
-		default:
-			parts[i] = p.fn + "(" + col + ")"
-		}
-		if p.desc {
-			parts[i] += " DESC"
-		}
+	parts, why := dr.keyParts(m, u)
+	if why != "" {
+		dr.todo(m, "%s", why)
+		return
 	}
 	s := "CREATE UNIQUE INDEX " + indexOn(dr.d, m, u.name) + " (" + strings.Join(parts, ", ") + ")"
 	if u.where != "" {
@@ -480,6 +470,65 @@ func (dr *draft) createUnique(m *model, ui int) {
 		s += " WHERE " + where
 	}
 	dr.stmts = append(dr.stmts, s)
+}
+
+// keyParts are the parts of an index as CREATE INDEX takes them, or why the database
+// does not have them.
+func (dr *draft) keyParts(m *model, u uniqueKey) (parts []string, why string) {
+	for _, p := range u.parts {
+		var part string
+		if p.col >= 0 {
+			part = m.cols[p.col].quoted.in(dr.d)
+		}
+		switch {
+		case p.ops != "" && dr.d.kind != kindPostgres:
+			return nil, fmt.Sprintf("%s has an operator class, which only Postgres has; for %s write its index in a migration", m.describe(u), dr.d)
+		case p.col >= 0 && p.fn == "":
+		case dr.d.maria:
+			return nil, m.describe(u) + " needs an index on an expression, which MariaDB does not have; add a generated column and index it"
+		case p.col < 0:
+			text, err := indexText(dr.d, m, p.sql)
+			if err != nil {
+				return nil, fmt.Sprintf("index %s: SQL(%q): %v", u.name, p.sql, err)
+			}
+			part = "(" + text + ")"
+		case dr.d.kind == kindMySQL:
+			part = "(" + strings.ToUpper(p.fn) + "(" + part + "))"
+		default:
+			part = p.fn + "(" + part + ")"
+		}
+		if p.ops != "" {
+			part += " " + p.ops
+		}
+		if p.desc {
+			part += " DESC"
+		}
+		parts = append(parts, part)
+	}
+	return parts, ""
+}
+
+// indexText is an expression or condition of an index as the database reads it. What
+// would reach past it is an error.
+func indexText(d Dialect, m *model, text string) (string, error) {
+	if strings.Contains(text, "--") || strings.Contains(text, "/*") || d.kind == kindMySQL && strings.Contains(text, "#") {
+		return "", errors.New("a comment could hide what comes after it")
+	}
+	out, err := indexWhere(d, text)
+	if err != nil {
+		return "", err
+	}
+	if p, err := parseCached(d, text, false); err != nil {
+		return "", err
+	} else if p.loose {
+		return "", errors.New("the parentheses do not match")
+	}
+	for _, tok := range (&listReader{d: d, m: m}).tokens(text) {
+		if tok.kind == ',' || tok.kind == ';' {
+			return "", fmt.Errorf("a %c outside parentheses; each SQL is one expression", tok.kind)
+		}
+	}
+	return out, nil
 }
 
 func (dr *draft) createIndex(m *model, xi int) {
@@ -517,18 +566,24 @@ func (dr *draft) createIndex(m *model, xi int) {
 			return
 		}
 	}
-	parts := make([]string, len(ix.parts))
-	for i, p := range ix.parts {
-		parts[i] = m.cols[p.col].quoted.in(dr.d)
-		if p.desc {
-			parts[i] += " DESC"
-		}
-		if method == trigram {
+	if ix.where != "" && dr.d.kind == kindMySQL {
+		dr.todo(m, "%s has a condition, and %s has no partial indexes", m.describe(ix), dr.d)
+		return
+	}
+	parts, why := dr.keyParts(m, ix)
+	if why != "" {
+		dr.todo(m, "%s", why)
+		return
+	}
+	if method == trigram {
+		for i := range parts {
 			parts[i] += " " + dr.class
 		}
 	}
 	s := "CREATE INDEX "
 	switch {
+	case ix.unique:
+		s = "CREATE UNIQUE INDEX "
 	case dr.d.kind == kindMySQL && method == "ngram":
 		s = "CREATE FULLTEXT INDEX "
 	case dr.d.kind == kindMySQL && (method == "fulltext" || method == "spatial"):
@@ -544,6 +599,14 @@ func (dr *draft) createIndex(m *model, xi int) {
 	s += " (" + strings.Join(parts, ", ") + ")"
 	if method == "ngram" {
 		s += " WITH PARSER ngram"
+	}
+	if ix.where != "" {
+		where, err := indexText(dr.d, m, ix.where)
+		if err != nil {
+			dr.todo(m, "index %s: Where(%q): %v", ix.name, ix.where, err)
+			return
+		}
+		s += " WHERE " + where
 	}
 	if method == trigram {
 		s = whereTrigrams(s)
