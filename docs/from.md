@@ -75,8 +75,11 @@ _, err = q.Delete(ctx)
 - `Contains` and `StartsWith` with an empty text are an error: every row has it.
 - A nil value in `Eq` and the like, or in `Where("phone = ?", nil)`, is an error, since
   nothing equals NULL: use `Null`. `Where("? IS NULL OR name = ?", v, v)` is fine.
-- A value of another kind than the field is an error too, such as `"12abc"` for an `int64`,
-  which MySQL reads as 12.
+- In `Eq`, `In` and the like a value of another kind than the field is an error too, such as
+  `"12abc"` for an `int64`, which MySQL reads as 12. The text of `Where` is not looked at for
+  this: `Where("token = ?", v)` with a `v` of type `any` from JSON sends the number `0` as it
+  is, and MySQL finds every token there that does not start with a digit. Read JSON into a
+  struct with real types, or use `Eq`.
 - `NotEq` and `NotIn` leave out the rows with NULL in that column, as SQL does.
 - `Page` counts from page 1 and runs two queries. For a list that is only scrolled
   [`Keyset`](search.md#page-by-page) is faster: `q.Sort(p.Order()).Filter(p.After()).Limit(20)`,

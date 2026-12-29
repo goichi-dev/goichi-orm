@@ -9,6 +9,9 @@ import (
 	"sync/atomic"
 )
 
+// maxKnownRead keeps a statement with a long list, which rarely comes again, from filling memory.
+const maxKnownRead = 2 << 10
+
 var (
 	// ErrReadOnly is a statement refused by a DB made with ReadOnly.
 	ErrReadOnly = errors.New("orm: the DB is read-only")
@@ -61,7 +64,7 @@ func (db *DB) readOnlyErr(q string) error {
 	if err := readsOnly(db.dialect, q); err != nil {
 		return err
 	}
-	if len(q) <= maxCachedLen && knownReadCount.Load() < maxCachedQueries {
+	if len(q) <= maxKnownRead && knownReadCount.Load() < maxCachedQueries {
 		if _, loaded := knownReads.LoadOrStore(key, struct{}{}); !loaded {
 			knownReadCount.Add(1)
 		}
@@ -82,21 +85,24 @@ func readsOnly(d Dialect, q string) error {
 	}
 	pg, my := d.kind == kindPostgres, d.kind == kindMySQL
 	n := len(q)
+	// end is where a number or a dollar quote ended: what follows is a new word without a space.
+	end := -1
+	starts := func(i int) bool { return i == 0 || i == end || !isIdent(q[i-1]) }
 	for i := 0; i < n; {
 		c := q[i]
 		switch {
 		case c == '\'':
-			end, ok := skipString(q, i, d.kind)
+			after, ok := skipString(q, i, d.kind)
 			if !ok {
 				return errors.New("orm: unterminated string literal")
 			}
-			i = end
+			i = after
 		case c == '"' || (c == '`' && !pg):
-			end, ok := skipQuoted(q, i, c, c == '"' && my)
+			after, ok := skipQuoted(q, i, c, c == '"' && my)
 			if !ok {
 				return errors.New("orm: unterminated quoted identifier")
 			}
-			i = end
+			i = after
 		case c == '-' && i+1 < n && q[i+1] == '-' && (!my || i+2 >= n || q[i+2] <= ' '):
 			i = skipLine(q, i, d.kind)
 		case c == '#' && my:
@@ -105,29 +111,33 @@ func readsOnly(d Dialect, q string) error {
 			if my && (strings.HasPrefix(q[i:], "/*!") || strings.HasPrefix(q[i:], "/*M!")) {
 				return fmt.Errorf("%w: a /*! comment, which %s runs", ErrReadOnly, d)
 			}
-			end, ok := skipBlock(q, i, pg)
+			after, ok := skipBlock(q, i, pg)
 			if !ok {
 				return errors.New("orm: unterminated comment")
 			}
-			i = end
-		case c == '$' && pg && (i == 0 || !isIdent(q[i-1])):
-			if end, ok := skipDollarQuote(q, i); ok {
-				i = end
+			i = after
+		case c == '$' && pg && starts(i):
+			if after, ok := skipDollarQuote(q, i); ok {
+				i, end = after, after
 				continue
 			}
 			i++
+			end = i
+		case '0' <= c && c <= '9' && starts(i):
+			i = skipNumber(q, i)
+			end = i
 		case c == '[' && d.kind == kindSQLite:
-			end := strings.IndexByte(q[i:], ']')
-			if end < 0 {
+			size := strings.IndexByte(q[i:], ']')
+			if size < 0 {
 				return errors.New("orm: unterminated quoted identifier")
 			}
-			i += end + 1
+			i += size + 1
 		case c == ';':
 			if strings.Trim(q[i:], asciiSpace+";") != "" {
 				return errReadMany
 			}
 			return nil
-		case isIdentStart(c) && (i == 0 || !isIdent(q[i-1]) && q[i-1] != '.'):
+		case isIdentStart(c) && starts(i) && (i == 0 || i == end || q[i-1] != '.'):
 			j := i
 			for j < n && isIdent(q[j]) && q[j] != '$' {
 				j++
@@ -145,4 +155,28 @@ func readsOnly(d Dialect, q string) error {
 		}
 	}
 	return nil
+}
+
+// skipNumber returns where the number at i ends: 12, 1.5, 1. or 1e-5.
+func skipNumber(q string, i int) int {
+	digits := func(i int) int {
+		for i < len(q) && '0' <= q[i] && q[i] <= '9' {
+			i++
+		}
+		return i
+	}
+	i = digits(i)
+	if i < len(q) && q[i] == '.' {
+		i = digits(i + 1)
+	}
+	if i < len(q) && (q[i] == 'e' || q[i] == 'E') {
+		j := i + 1
+		if j < len(q) && (q[j] == '+' || q[j] == '-') {
+			j++
+		}
+		if k := digits(j); k > j {
+			i = k
+		}
+	}
+	return i
 }

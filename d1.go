@@ -23,7 +23,7 @@ const (
 )
 
 var (
-	d1Refused = []string{checkFailed, "NOT NULL constraint failed: ", "cannot store ", "datatype mismatch", "string or blob too big"}
+	d1Refused = []string{checkFailed, "NOT NULL constraint failed: ", "cannot store ", "datatype mismatch", "string or blob too big", "LIKE or GLOB pattern too complex"}
 
 	errD1Tx = errors.New("orm: D1 has no transactions; write with Batch, and InsertAll and UpsertAll write all of their rows or none by themselves")
 )

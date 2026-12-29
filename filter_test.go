@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -296,5 +297,62 @@ func TestFilterParentheses(t *testing.T) {
 				t.Errorf("%s: %s: %v", d, text, err)
 			}
 		}
+	}
+}
+
+type smallState uint8
+
+// A list of a type made from uint8 looks like []byte, which is one value.
+func TestListOfSmallNumbers(t *testing.T) {
+	ctx := context.Background()
+	for _, d := range []Dialect{Postgres, MySQL, SQLite} {
+		q := &captured{}
+		_, _ = New(q, d).Rows(ctx, "SELECT id FROM t WHERE state NOT IN (?)", []smallState{1, 2})
+		if len(q.args) != 2 {
+			t.Errorf("%s: sent %q with %v", d, q.query, q.args)
+		}
+		q = &captured{}
+		_, _ = New(q, d).Rows(ctx, "SELECT id FROM t WHERE photo = ?", []byte{1, 2})
+		if len(q.args) != 1 {
+			t.Errorf("%s: []byte sent as %v", d, q.args)
+		}
+		if _, err := New(q, d).Rows(ctx, "SELECT id FROM t WHERE state = ?", []smallState{1}); err == nil {
+			t.Errorf("%s: a list where one value belongs is taken", d)
+		}
+	}
+}
+
+func TestSearchTheDatabaseCannotTake(t *testing.T) {
+	ctx := context.Background()
+	send := func(d Dialect, add func(*Filter)) error {
+		var f Filter
+		add(&f)
+		return second(New(&captured{}, d).Rows(ctx, "SELECT id FROM t WHERE ?", f))
+	}
+	long := strings.Repeat("a", maxPattern)
+	for name, add := range map[string]func(*Filter){
+		"Contains":       func(f *Filter) { f.Contains("name", long) },
+		"StartsWithFold": func(f *Filter) { f.StartsWithFold("name", long) },
+	} {
+		if err := send(SQLite, add); !errors.Is(err, ErrValue) {
+			t.Errorf("%s on SQLite: %v", name, err)
+		}
+		if err := send(Postgres, add); errors.Is(err, ErrValue) {
+			t.Errorf("%s on Postgres: %v", name, err)
+		}
+	}
+	nan, one := math.NaN(), 1.0
+	for name, add := range map[string]func(*Filter){
+		"Gt": func(f *Filter) { f.Gt("price", nan) }, "Lte": func(f *Filter) { f.Lte("price", &nan) }, "Lt": func(f *Filter) { f.Lt("price", float32(nan)) },
+	} {
+		if err := send(Postgres, add); !errors.Is(err, ErrValue) {
+			t.Errorf("NaN in %s: %v", name, err)
+		}
+	}
+	if err := send(Postgres, func(f *Filter) { f.Lt("price", &one) }); errors.Is(err, ErrValue) {
+		t.Errorf("a number: %v", err)
+	}
+	if err := d1Error(errors.New(d1ErrorTag + "LIKE or GLOB pattern too complex: SQLITE_ERROR")); !errors.Is(err, ErrValue) {
+		t.Errorf("a long search on D1: %v", err)
 	}
 }
