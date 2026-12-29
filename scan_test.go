@@ -82,6 +82,30 @@ func TestPlan(t *testing.T) {
 	}
 }
 
+// The memory of sql.RawBytes is the driver's: a row would change when the next is read.
+func TestRawBytesRefused(t *testing.T) {
+	ctx := context.Background()
+	type row struct{ Name sql.RawBytes }
+	type outer struct{ row }
+	type pointer struct{ Name *sql.RawBytes }
+	for what, read := range map[string]func(*DB) error{
+		"a value":    func(db *DB) error { return second(Select[sql.RawBytes](ctx, db, "SELECT name FROM t")) },
+		"a pointer":  func(db *DB) error { return second(Select[*sql.RawBytes](ctx, db, "SELECT name FROM t")) },
+		"a field":    func(db *DB) error { return second(Select[row](ctx, db, "SELECT name FROM t")) },
+		"an inner":   func(db *DB) error { return second(Select[outer](ctx, db, "SELECT name FROM t")) },
+		"a pointer ": func(db *DB) error { return second(Get[pointer](ctx, db, "SELECT name FROM t")) },
+	} {
+		db := mapDB(t, &mapDriver{cols: []string{"name"}, types: []string{"TEXT"}, rows: [][]driver.Value{{[]byte("a")}, {[]byte("b")}}})
+		if err := read(db); err == nil || !strings.Contains(err.Error(), "use []byte") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	db := mapDB(t, &mapDriver{cols: []string{"name"}, types: []string{"TEXT"}, rows: [][]driver.Value{{[]byte("a")}, {[]byte("b")}}})
+	if got, err := Select[[]byte](ctx, db, "SELECT name FROM t"); err != nil || len(got) != 2 || string(got[0]) != "a" {
+		t.Errorf("[]byte: %q %v", got, err)
+	}
+}
+
 func TestPointerToOneValue(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, time.December, 25, 8, 30, 0, 0, time.UTC)

@@ -7,6 +7,24 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-29
+
+### Security
+
+- A list of a type made from `uint8`, such as `[]Status` with `type Status uint8`, went to `IN (?)` and `NOT IN (?)` as one value:
+  `DELETE ... WHERE status NOT IN (?)` deleted every row, without an error. It is a list now. `[]uint8` itself is `[]byte` to Go
+  and stays one value.
+- Reading into `sql.RawBytes` is an error. Its memory belongs to the driver, which writes the next row, or the row of another
+  request, over it: use `[]byte`.
+- `Open` still showed parts of a password with many signs in it when a connection string is written wrong.
+- `ReadOnly` let `INTO` pass right after a number or a dollar quote, as in `SELECT $$a$$INTO t`.
+- With `ReadOnly`, statements with long lists stayed in memory, up to 64 MB of them.
+
+### Fixed
+
+- `Gt`, `Gte`, `Lt` and `Lte` with NaN are `ErrValue`: Postgres puts it above every number, so `Lt` found every row.
+- A search longer than SQLite or D1 takes is `ErrValue`, the client's mistake. D1 takes 50 bytes.
+
 ## [0.8.0] - 2026-12-27
 
 ### Added

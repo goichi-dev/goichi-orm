@@ -3,6 +3,7 @@ package orm
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -16,8 +17,11 @@ var (
 	plans       sync.Map
 	scannerType = reflect.TypeFor[sql.Scanner]()
 	timeType    = reflect.TypeFor[time.Time]()
+	byteType    = reflect.TypeFor[byte]()
+	rawType     = reflect.TypeFor[sql.RawBytes]()
 	mapType     = reflect.TypeFor[map[string]any]()
 	binaryTypes = []string{"BYTEA", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY", "VECTOR"}
+	errRaw      = errors.New("sql.RawBytes is overwritten by the next row; use []byte")
 	nullTexts   = []string{"converting NULL to ", "driver.Value type <nil> into type ", "convert <nil> (<nil>) into type ", "cannot scan NULL into "}
 )
 
@@ -291,6 +295,9 @@ func planFor(t reflect.Type) *typePlan {
 	}
 	p := &typePlan{typ: t, isMap: t == mapType}
 	base := t
+	if isRaw(t) {
+		p.err = errRaw
+	}
 	if t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct {
 		p.ptr = true
 		base = t.Elem()
@@ -331,6 +338,9 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 			}
 			continue
 		}
+		if isRaw(f.Type) {
+			return fmt.Errorf("orm: %s.%s: %w", t, f.Name, errRaw)
+		}
 		key := strings.ToLower(tag.name)
 		ref := fieldRef{index: index, depth: len(index), json: tag.json}
 		if old, ok := fields[key]; ok {
@@ -346,6 +356,14 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 		fields[key] = ref
 	}
 	return nil
+}
+
+// isRaw finds sql.RawBytes, memory of the driver that the next row or query writes over.
+func isRaw(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t == rawType
 }
 
 // snakeCase names a field as GORM does by default: UserID -> user_id,

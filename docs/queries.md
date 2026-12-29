@@ -28,6 +28,8 @@
   unused, an empty list for `IN (?)` (`ErrEmptyList`; `IN ()` is not SQL and
   `NOT IN (NULL)` would match nothing), and a list where one value belongs
   (`a = ?`, `LIMIT ?`), which would work until the list has two.
+- `[]byte` is one value and `[]uint8` is the same type to Go, so a list of `uint8` needs a
+  type of its own (`type Status uint8`, `[]Status`) or a wider one.
 - The reader takes the servers' default settings: with `NO_BACKSLASH_ESCAPES`
   in MySQL's `sql_mode`, or `standard_conforming_strings` off in Postgres, keep
   backslashes out of string literals in the SQL text and pass them as values.

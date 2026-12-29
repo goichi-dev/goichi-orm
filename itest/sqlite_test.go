@@ -409,3 +409,19 @@ func TestSQLiteReadOnly(t *testing.T) {
 	}
 	mustExec(t, db, "CREATE TABLE lite_after (n INTEGER) STRICT")
 }
+
+type liteState uint8
+
+func TestSQLiteDeleteNotInSmallNumbers(t *testing.T) {
+	db, _ := openSQLite(t)
+	ctx := t.Context()
+	mustExec(t, db, "CREATE TABLE lite_states (id INTEGER PRIMARY KEY, state INTEGER NOT NULL) STRICT")
+	mustExec(t, db, "INSERT INTO lite_states (state) VALUES (0), (1), (2), (3)")
+	res, err := db.Exec(ctx, "DELETE FROM lite_states WHERE state NOT IN (?)", []liteState{1, 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 2 {
+		t.Errorf("deleted %d rows of 2: %v", n, err)
+	}
+}

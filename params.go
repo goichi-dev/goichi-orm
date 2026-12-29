@@ -408,7 +408,7 @@ func isList(v any) bool {
 	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
 		return false
 	}
-	return !rv.Type().Implements(valuerType) && rv.Type().Elem().Kind() != reflect.Uint8
+	return !rv.Type().Implements(valuerType) && rv.Type().Elem() != byteType
 }
 
 func listItems(v any) ([]any, bool) {

@@ -33,6 +33,7 @@ func TestReadOnlyStatements(t *testing.T) {
 			"EXPLAIN SELECT * FROM visit",
 			"SELECT insert_date, updated_by, deleted FROM visit",
 			"SELECT REPLACE(name, 'a', 'b') FROM visit",
+			"SELECT 1.5e-3, 2., 0x1F, v1.update_1, a1into, t2.x FROM v1, t2",
 		}
 		refused := []string{
 			"INSERT INTO visit (id) VALUES (1)",
@@ -49,9 +50,16 @@ func TestReadOnlyStatements(t *testing.T) {
 			"MERGE INTO visit USING x ON true WHEN MATCHED THEN DELETE",
 			"EXPLAIN ANALYSE CREATE TABLE x AS SELECT 1",
 			"ROLLBACK TO sp; DELETE FROM visit",
+			"SELECT 1.INTO backup",
+			"SELECT 0.5INTO backup",
+			"SELECT .5INTO backup",
+			"SELECT 1e5INTO backup",
+			"SELECT 1INTO backup",
+			"SELECT 1FOR UPDATE",
 		}
 		if d == Postgres {
 			allowed = append(allowed, `SELECT "update", $$INSERT$$ FROM visit WHERE id = $1`)
+			refused = append(refused, "SELECT $$a$$INTO backup", "SELECT $a$x$a$INTO backup")
 		} else {
 			allowed = append(allowed, "SELECT `delete` FROM visit # UPDATE", "SELECT /*+ MAX_EXECUTION_TIME(1000) */ id FROM visit")
 			refused = append(refused, "WITH c AS (SELECT 1) /*!DELETE*/ FROM visit", "/*!DELETE FROM visit WHERE 1 OR*/ VALUES(id) IS NULL",
@@ -82,6 +90,20 @@ func TestReadOnlyStatements(t *testing.T) {
 		if !errors.Is(err, ErrReadOnly) || q.query != "" {
 			t.Errorf("%s: a locking SELECT in a transaction: %v", d, err)
 		}
+	}
+}
+
+func TestReadOnlyWordAfterParameter(t *testing.T) {
+	for _, s := range []string{"SELECT 1$a$; DELETE FROM visit; $a$", "SELECT $1$a$; DELETE FROM visit; $a$", "SELECT $$a$$$$; DELETE FROM visit; $$", "SELECT 1$a$'$a$ INTO t -- '"} {
+		if err := readsOnly(Postgres, s); !errors.Is(err, ErrReadOnly) {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+	if err := readsOnly(Postgres, "SELECT $1INTO backup"); !errors.Is(err, ErrReadOnly) {
+		t.Error(err)
+	}
+	if err := readsOnly(Postgres, "SELECT a$1into FROM visit"); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -127,7 +149,7 @@ func FuzzReadOnly(f *testing.F) {
 		"SELECT 1", "SELECT 'x; DELETE FROM a'", "SELECT 1; DELETE FROM a", "SELECT $$;$$, 1", "SELECT $a$ $$; $a$",
 		"SELECT E'\\'; DELETE FROM a; --'", "SELECT 1 -- ;\nFROM a", "SELECT /* /* */ ; */ 1", "SELECT `a;b` FROM t # ;\n",
 		"WITH d AS (DELETE FROM a RETURNING *) SELECT * FROM d", "SELECT \"x\"\"; DELETE\" FROM a", "SELECT 'a\\'; DELETE FROM b; -- '",
-		"SELECT 1--1;\nDELETE FROM a", "EXPLAIN ANALYZE SELECT 1", "SELECT * FROM a FOR UPDATE",
+		"SELECT 1$a$; DELETE FROM a; $a$", "SELECT $1$a$; $a$", "SELECT $$a$$$$; $$", "SELECT 1--1;\nDELETE FROM a", "EXPLAIN ANALYZE SELECT 1", "SELECT * FROM a FOR UPDATE",
 	} {
 		f.Add(s, true)
 		f.Add(s, false)

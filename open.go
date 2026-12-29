@@ -144,13 +144,29 @@ func quotesPassword(d Dialect, dsn, text string) bool {
 		}
 		outside := dsn[:s.start] + "\x00" + dsn[s.end:]
 		parts := strings.FieldsFunc(value, cutsSecret)
-		if plain, err := url.PathUnescape(value); err == nil && plain != value {
+		plain, err := url.PathUnescape(value)
+		if err == nil && plain != value {
 			parts = append(parts, strings.FieldsFunc(plain, cutsSecret)...)
 		}
 		for _, part := range parts {
 			if len(part) >= 3 && strings.Contains(text, part) && !strings.Contains(outside, part) {
 				return true
 			}
+		}
+		if hasPiece(text, value, outside) || hasPiece(text, plain, outside) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPiece finds four characters of value in text that nothing else in the connection string
+// explains, for a password with so many signs in it that no part is a word.
+func hasPiece(text, value, outside string) bool {
+	const n = 4
+	for i := 0; i+n <= len(value); i++ {
+		if piece := value[i : i+n]; strings.Contains(text, piece) && !strings.Contains(outside, piece) {
+			return true
 		}
 	}
 	return false

@@ -198,6 +198,8 @@ func TestOpenErrorHidesPassword(t *testing.T) {
 		{MySQL, "u:SEKRETtcp(127.0.0.1:1)/db", "unknown network u:SEKRETtcp", true},
 		{SQLite, "file:x.db?_pragma=key('SEKRET')", "near SEKRET", true},
 		{SQLite, "file:x.db?_auth_pass=SEKRET", "SEKRET", true},
+		{Postgres, "postgres://app:RN2gqb:nKU@NK%gM@db.local/x", `parse "postgres://app:xxxxx@NK%gM@db.local/x": no`, true},
+		{MySQL, "app:=*ZQBVkw/Yb=R%4v@tcp(db:3306)/x", `invalid dbname "Yb=R%4v@tcp(db:3306)/x"`, true},
 
 		{Postgres, "postgres://postgres:postgres@h/postgres", `lookup h: user "postgres"`, false},
 		{Postgres, "postgres://localhost:5432/db", "dial tcp 127.0.0.1:5432", false},

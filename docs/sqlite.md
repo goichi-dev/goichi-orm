@@ -104,6 +104,8 @@ which has no round trip to save, and what this list says.
 | age in years | `CAST(STRFTIME('%Y%m%d', ?) - STRFTIME('%Y%m%d', born) AS INTEGER) / 10000` |
 | weekday, Monday 1; ISO week with its year | `STRFTIME('%u', d)`; `STRFTIME('%G%V', d)` |
 
+- A search takes 50,000 bytes on SQLite and 50 on D1, some 16 Thai letters with the `%` around
+  them. A longer one is `ErrValue`.
 - `Contains`, `StartsWith` and `LIKE` do not tell `a` from `A`, but only for these 26
   letters: `é` does not find `É`, but with `ContainsFold` it does. `Eq` and `=` do tell them apart.
 - **Do not compare a time with `DATETIME(...)`.** That text has no decimals, so

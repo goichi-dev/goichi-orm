@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -32,6 +33,9 @@ const (
 	maxLookBack = 4096
 
 	likeOp = " LIKE ?"
+
+	// maxPattern is the longest pattern LIKE takes on SQLite.
+	maxPattern = 50_000
 
 	// maxFolded keeps a search on D1 within its 100 values.
 	maxFolded = 48
@@ -195,6 +199,9 @@ func (c cond) written(d Dialect) (cond, error) {
 	if c.text == likeOp && d.kind == kindSQLite && !utf8.ValidString(c.args[0].(string)) {
 		return c, valueErr(errors.New("orm: this search is not UTF-8, which SQLite would read as other text and find other rows"))
 	}
+	if c.text == likeOp && d.kind == kindSQLite && len(c.args[0].(string)) > maxPattern {
+		return c, valueErr(fmt.Errorf("orm: a search on SQLite takes at most %d bytes", maxPattern))
+	}
 	list := strings.HasSuffix(string(c.text), "(?)")
 	for _, v := range c.args {
 		items, isList := listItems(v)
@@ -207,6 +214,9 @@ func (c cond) written(d Dialect) (cond, error) {
 		if slices.ContainsFunc(items, isNull) {
 			return c, errNull
 		}
+		if strings.ContainsAny(string(c.text), "<>") && c.text != " <> ?" && isNaN(v) {
+			return c, valueErr(errors.New("orm: NaN is above every number on Postgres and says nothing elsewhere, so this would find all rows or none"))
+		}
 	}
 	if c.fold {
 		return foldLike(d, quoteIdent(d, c.column), c.args[0].(string))
@@ -216,6 +226,14 @@ func (c cond) written(d Dialect) (cond, error) {
 		text += ` ESCAPE '\'`
 	}
 	return cond{text: text, args: c.args}, nil
+}
+
+func isNaN(v any) bool {
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer && !rv.IsNil() {
+		rv = rv.Elem()
+	}
+	return rv.CanFloat() && math.IsNaN(rv.Float())
 }
 
 // foldLike is a LIKE that does not tell upper from lower case. The LIKE of SQLite
