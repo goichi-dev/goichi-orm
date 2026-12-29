@@ -32,6 +32,8 @@ var (
 	// orm:"version" when the row was changed or deleted since it was read. Read
 	// it again and decide: a 409 in an API.
 	ErrStale = errors.New("orm: the row was changed or deleted since it was read")
+
+	errNoKey = errors.New("orm: insert returned no key")
 )
 
 type userKey struct{}
@@ -93,7 +95,7 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 			if err := rows.Err(); err != nil {
 				return db.failed(err)
 			}
-			return errors.New("orm: insert returned no key")
+			return errNoKey
 		}
 		if err := rows.Scan(field.Addr().Interface()); err != nil {
 			return err
@@ -742,7 +744,7 @@ func (m *model) changed(res sql.Result, err error) (int64, error) {
 }
 
 // filledFields are the versions that Update raised in the structs of a transaction
-// and the keys that Insert read back into them. Undone, they must go back: the
+// and the keys that Insert and Upsert read back into them. Undone, they must go back: the
 // database gives the same version, and SQLite the same key, to the next writer,
 // whose row an Update with this struct would then change.
 type filledFields struct {
@@ -753,7 +755,11 @@ type filledFields struct {
 type filledField struct {
 	field   reflect.Value
 	was, is uint64
+	key     *filledKey
 }
+
+// filledKey is for a key that is not an integer.
+type filledKey struct{ was, is reflect.Value }
 
 func intOf(f reflect.Value) uint64 {
 	if f.CanInt() {
@@ -770,6 +776,21 @@ func (l *filledFields) add(f reflect.Value, was uint64) {
 	}
 }
 
+func (l *filledFields) addKey(f, was reflect.Value) {
+	if l == nil {
+		return
+	}
+	if isInteger(f.Kind()) {
+		l.add(f, intOf(was))
+		return
+	}
+	is := reflect.New(f.Type()).Elem()
+	is.Set(f)
+	l.mu.Lock()
+	l.list = append(l.list, filledField{field: f, key: &filledKey{was: was, is: is}})
+	l.mu.Unlock()
+}
+
 func (l *filledFields) len() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -783,6 +804,10 @@ func (l *filledFields) undo(keep int) {
 	defer l.mu.Unlock()
 	for _, v := range slices.Backward(l.list[keep:]) {
 		switch {
+		case v.key != nil:
+			if reflect.DeepEqual(v.field.Interface(), v.key.is.Interface()) {
+				v.field.Set(v.key.was)
+			}
 		case intOf(v.field) != v.is:
 		case v.field.CanInt():
 			v.field.SetInt(int64(v.was))

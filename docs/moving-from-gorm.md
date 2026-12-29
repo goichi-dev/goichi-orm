@@ -63,7 +63,7 @@ struct with the table.
 | `db.Delete(&Patient{}, 7)` | `db.Delete(ctx, &Patient{ID: 7})` |
 | `db.Where(...).Delete(&Patient{})` | `db.From[Patient]().Where(...).Delete(ctx)` |
 | `db.Clauses(clause.OnConflict{...}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoUpdate("name"))` |
-| `db.Where(Device{Code: c}).Assign(d).FirstOrCreate(&d)` | `db.Upsert(ctx, &d, orm.OnConflict("code").DoUpdate("active"))`, or `.DoNothing()` for `Attrs`; read the row after it for its key |
+| `db.Where(Device{Code: c}).Assign(d).FirstOrCreate(&d)` | `db.Upsert(ctx, &d, orm.OnConflict("code").DoUpdate("active"))`, or `.DoNothing()` for `Attrs`; `d` then has the key of the row, and its other fields need a `Find` |
 | `db.Model(&Visit{}).Select("hosp, COUNT(*) AS n").Group("hosp").Having("COUNT(*) > ?", 9).Scan(&rows)` | `rows, err := db.From[Visit]().GroupBy("hosp").Having("COUNT(*) > ?", 9).Into[Row](ctx, "COUNT(*) AS n")` |
 | `db.Model(&Visit{}).Distinct().Pluck("hn", &hns)` | `hns, err := db.From[Visit]().Into[string](ctx, "DISTINCT hn")` |
 | `tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s)` | `s, err := tx.From[Stock]().Eq("code", c).ForUpdate().One(ctx)` |

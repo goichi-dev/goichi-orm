@@ -201,9 +201,19 @@ silently inserts a duplicate row.
   primary key counts unless the database numbers it for these rows) is an
   error there, and partial indexes, which they do not have, too. MySQL
   8.0.19 or later is needed (row alias `AS goichi_new`); MariaDB uses `VALUES()`.
-- Rows are split and run in one transaction like `InsertAll`; new keys are
-  not read back. An empty UUID key is an error, not made as in `Insert`: set it with
-  `uuid.NewV7()`.
+- When the conflict key is not the primary key, `Upsert` reads the primary key of
+  the row back into the struct: the new one, or that of the row that was there, also
+  over a key you set. An empty UUID key gets a new one first, as in `Insert`.
+  **Only the key is read.** After a conflict the other fields are what you gave, not
+  the row; read it with `Find` before showing or updating it.
+- `DoNothing` finds the key of the row it keeps with a second query, by the conflict
+  key (not on MySQL and MariaDB, which need none). When that finds no row, as with a
+  value the column rounds, it is an error, and so is a conflict column left to the
+  database's default.
+- `UpsertAll` splits rows and runs them in one transaction like `InsertAll`, and reads
+  no key back: an empty UUID key is an error (set it with `uuid.NewV7()`), and after a
+  conflict the key you set is not the row's. Use it when the key does not matter, and
+  in a [`Batch`](sqlite.md) on D1, which cannot read.
 - The text of `Where(...)` goes into the SQL as written, takes no placeholder, and the
   operator `?` of JSONB is written `??`.
 - A unique key declared in the struct but missing in the table is found by
