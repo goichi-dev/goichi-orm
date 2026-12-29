@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,9 +23,14 @@ const (
 	maxVersionDigits       = 18
 	maxMigrationName       = 255
 	asciiSpace             = " \t\n\r\f\v"
+	secondConnWait         = 30 * time.Second
 )
 
-var txControl = []string{"BEGIN", "START", "COMMIT", "ROLLBACK", "ABORT"}
+var (
+	txControl = []string{"BEGIN", "START", "COMMIT", "ROLLBACK", "ABORT"}
+
+	errPooled = errors.New("orm: a migration with -- orm:no-transaction cannot be locked here: the connection goes through a pooler in transaction mode; give Migrate a *sql.DB that may open two connections or more, or connect to the database itself")
+)
 
 // Migration is one versioned SQL file, read by ReadMigrations.
 type Migration struct {
@@ -234,8 +240,8 @@ func migrationDirectives(text string) (noTx bool, err error) {
 // database has not applied yet, in version order, and returns the ones it
 // applied. db must run on a database (a *sql.DB or *sql.Conn), not inside a
 // transaction. Instances that start together take turns: a database lock
-// (pg_advisory_lock, GET_LOCK on MySQL and MariaDB, BEGIN IMMEDIATE on SQLite) is held while
-// migrating, so each migration runs once.
+// (an advisory lock on Postgres, GET_LOCK on MySQL and MariaDB, BEGIN IMMEDIATE on SQLite) is held while
+// a file runs, so each migration runs once.
 //
 // Nothing runs unless every check passes first: an applied migration whose
 // file changed (by checksum; line endings do not count) or is gone, one left
@@ -257,8 +263,16 @@ func migrationDirectives(text string) (noTx bool, err error) {
 // table by ON DELETE CASCADE. The keys are checked before the commit, and a file
 // that leaves more rows pointing at nothing than it found is an error.
 //
-// All files of one call run on one connection, so a SET in one lasts for the
-// files after it; on a *sql.DB that connection is closed afterwards.
+// All files of one call run on one connection, and on a *sql.DB that connection is
+// closed afterwards. A SET in a file lasts for the files after it on MySQL, MariaDB and
+// SQLite. On Postgres it lasts to the end of its file: with PgBouncer in transaction
+// mode it would otherwise stay on a connection of the server that others use.
+//
+// The lock on Postgres is held by a transaction, so it works behind PgBouncer in
+// transaction mode too. For a file with "-- orm:no-transaction" that is a second
+// connection. A *sql.Conn has none, and neither has a pool of one, so there
+// the lock belongs to the session, and such a file is an error where a pooler in
+// transaction mode is seen to change the session.
 func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]Migration, error) {
 	if db.dialect.d1 {
 		return nil, errD1Migrate("Migrate")
@@ -279,6 +293,11 @@ func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]
 		if db.dialect.kind == kindSQLite {
 			var err error
 			done, err = cdb.migrateSQLite(ctx, cfg, files)
+			return len(done) > 0 || err != nil, err
+		}
+		if db.dialect.kind == kindPostgres {
+			var err error
+			done, err = cdb.migratePostgres(ctx, db, cfg, files)
 			return len(done) > 0 || err != nil, err
 		}
 		if err := cdb.createMigrationsTable(ctx, cfg.table); err != nil {
@@ -303,8 +322,230 @@ func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]
 	return done, err
 }
 
+// migratePostgres takes the lock anew for each file. The records are read again
+// under it, since another instance may have been there in between. db is the one
+// connection the files run on, and pool what it came from.
+func (db *DB) migratePostgres(ctx context.Context, pool *DB, cfg migrateConfig, files []Migration) ([]Migration, error) {
+	if err := db.turn(ctx, cfg.table, func(tx *DB) error { return tx.createMigrationsTable(ctx, cfg.table) }); err != nil {
+		return nil, err
+	}
+	next := func(q *DB) (*pendingMigration, error) {
+		rows, err := Select[appliedRow](ctx, q, constSQL(q.appliedQuery(cfg.table)))
+		if err != nil {
+			return nil, err
+		}
+		pending, err := pendingMigrations(q.dialect, files, rows, cfg)
+		if err != nil || len(pending) == 0 {
+			return nil, err
+		}
+		return &pending[0], nil
+	}
+	var done []Migration
+	for {
+		var p *pendingMigration
+		err := db.turn(ctx, cfg.table, func(tx *DB) error {
+			var err error
+			if p, err = next(tx); err != nil || p == nil || p.NoTransaction {
+				return err
+			}
+			return tx.applyInTx(ctx, cfg.table, *p)
+		})
+		if err != nil || p == nil {
+			return done, err
+		}
+		if p.NoTransaction {
+			err = db.alone(ctx, pool, cfg.table, func() error {
+				var err error
+				if p, err = next(db); err != nil || p == nil {
+					return err
+				}
+				if !p.NoTransaction {
+					p = nil
+					return nil
+				}
+				return db.keepSettings(ctx, func() error { return db.applyMigration(ctx, cfg.table, *p) })
+			})
+			if err != nil {
+				return done, err
+			}
+			if p == nil {
+				continue
+			}
+		}
+		done = append(done, p.Migration)
+	}
+}
+
+// turn runs fn in a transaction that holds the migration lock named after table.
+// The lock is of the transaction and not of the session: PgBouncer in transaction
+// mode gives the next statement another session, which cannot unlock what this one
+// locked. It is asked for again and again, not waited for, since a statement that
+// waits holds a snapshot, and CREATE INDEX CONCURRENTLY of the instance that has
+// the lock waits for every snapshot. READ COMMITTED makes fn see what the instance
+// before it left.
+func (db *DB) turn(ctx context.Context, table string, fn func(tx *DB) error) error {
+	return retryLock(ctx, func() (bool, error) {
+		got := false
+		err := db.TxOptions(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *DB) error {
+			var err error
+			if got, err = Get[bool](ctx, tx, "SELECT pg_try_advisory_xact_lock(?)", lockKey(table)); err != nil {
+				return fmt.Errorf("orm: migration lock: %w", err)
+			}
+			if !got {
+				return nil
+			}
+			return fn(tx)
+		})
+		return got, err
+	})
+}
+
+// alone runs fn, which uses db outside a transaction, while a transaction on another
+// connection of pool holds the lock. Without another connection the session of db
+// holds it.
+func (db *DB) alone(ctx context.Context, pool *DB, table string, fn func() error) error {
+	if q, ok := pool.q.(conner); ok {
+		limit := 0
+		if s, ok := q.(interface{ Stats() sql.DBStats }); ok {
+			limit = s.Stats().MaxOpenConnections
+		}
+		if limit != 1 {
+			waiting, stop := context.WithTimeout(ctx, secondConnWait)
+			conn, err := q.Conn(waiting)
+			stop()
+			if err != nil {
+				return fmt.Errorf("orm: migration lock: a file with -- orm:no-transaction needs a second connection of the pool, which has at most %d: %w", limit, err)
+			}
+			defer conn.Close()
+			holder := &DB{q: conn, dialect: db.dialect, cfg: db.cfg}
+			return holder.turn(ctx, table, func(tx *DB) error {
+				if _, err := tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = 0"); err != nil {
+					return fmt.Errorf("orm: migration lock: %w", err)
+				}
+				return fn()
+			})
+		}
+	}
+	if err := db.oneSession(ctx); err != nil {
+		return err
+	}
+	err := retryLock(ctx, func() (bool, error) {
+		got, err := Get[bool](ctx, db, "SELECT pg_try_advisory_lock(?)", lockKey(table))
+		if err != nil {
+			err = fmt.Errorf("orm: migration lock: %w", err)
+		}
+		return got, err
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if ok, err := Get[bool](context.WithoutCancel(ctx), db, "SELECT pg_advisory_unlock(?)", lockKey(table)); err != nil || !ok {
+			_ = db.q.(*sql.Conn).Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	if err := db.oneSession(ctx); err != nil {
+		return err
+	}
+	return fn()
+}
+
+// oneSession is an error when statements of db's one connection run in different
+// sessions of the server. A pooler with nothing else to do gives the same one each
+// time, and then the lock holds as well.
+func (db *DB) oneSession(ctx context.Context) error {
+	first := 0
+	for i := range 8 {
+		pid, err := Get[int](ctx, db, "SELECT pg_backend_pid()")
+		if err != nil {
+			return fmt.Errorf("orm: migration lock: %w", err)
+		}
+		if i == 0 {
+			first = pid
+		}
+		if pid != first {
+			return errPooled
+		}
+	}
+	return nil
+}
+
+type setting struct {
+	Name  string `db:"name"`
+	Value string `db:"value"`
+}
+
+// settings reads what a SET can change on Postgres. pg_settings leaves out the
+// first two, and the transaction's own cannot be set back and end with it.
+func (db *DB) settings(ctx context.Context) ([]setting, error) {
+	list, err := Select[setting](ctx, db, `SELECT 'session_authorization' AS name, current_setting('session_authorization') AS value
+		UNION ALL SELECT 'role', current_setting('role')
+		UNION ALL SELECT name, setting FROM pg_settings WHERE context IN ('user', 'superuser') AND setting IS NOT NULL AND name NOT LIKE 'transaction%'`)
+	if err != nil {
+		err = fmt.Errorf("orm: read the settings of the connection: %w", err)
+	}
+	return list, err
+}
+
+// keepSettings runs fn, a migration, and then gives every setting it changed the
+// value from before. After an error in a transaction the rollback does that.
+func (db *DB) keepSettings(ctx context.Context, fn func() error) error {
+	before, err := db.settings(ctx)
+	if err != nil {
+		return err
+	}
+	failed := fn()
+	if failed != nil && db.inTx {
+		return failed
+	}
+	ctx = context.WithoutCancel(ctx)
+	restore := func() error {
+		for _, s := range before[:2] {
+			if _, err := db.Exec(ctx, "SELECT set_config(?, ?, false)", s.Name, s.Value); err != nil {
+				return err
+			}
+		}
+		after, err := db.settings(ctx)
+		if err != nil {
+			return err
+		}
+		now := make(map[string]string, len(after))
+		for _, s := range after {
+			now[s.Name] = s.Value
+		}
+		for _, s := range before[2:] {
+			if v, ok := now[s.Name]; ok && v != s.Value {
+				if _, err := db.Exec(ctx, "SELECT set_config(?, ?, false)", s.Name, s.Value); err != nil {
+					return fmt.Errorf("orm: set %s back: %w", s.Name, err)
+				}
+			}
+		}
+		return nil
+	}
+	return errors.Join(failed, restore())
+}
+
+func retryLock(ctx context.Context, try func() (bool, error)) error {
+	for wait := 20 * time.Millisecond; ; wait = min(2*wait, 500*time.Millisecond) {
+		if got, err := try(); got || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("orm: migration lock: another instance holds it: %w", ctx.Err())
+		case <-time.After(wait/2 + rand.N(wait)):
+		}
+	}
+}
+
+func lockKey(table string) int64 {
+	h := fnv.New64a()
+	h.Write([]byte("goichi-orm migrations " + table))
+	return int64(h.Sum64())
+}
+
 // locked runs fn on one connection of db while holding the migration lock
-// named after table. When fn reports that it ran SQL of the user's, the
+// named after table; on Postgres fn takes it itself, with turn. When fn reports that it ran SQL of the user's, the
 // connection is closed and not given back to the pool: a SET in a migration,
 // such as FOREIGN_KEY_CHECKS=0 of a dump, must not reach the app's queries.
 func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) (spent bool, err error)) error {
@@ -337,6 +578,16 @@ func (db *DB) locked(ctx context.Context, what, table string, fn func(cdb *DB) (
 		if owned && spent && !cdb.inMemory(ctx) {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
+		return err
+	}
+	if db.dialect.kind == kindPostgres {
+		spent := true
+		defer func() {
+			if owned && spent {
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}()
+		spent, err = fn(cdb)
 		return err
 	}
 	unlock, err := cdb.migrationLock(ctx, table)
@@ -497,28 +748,31 @@ func pendingMigrations(d Dialect, files []Migration, rows []appliedRow, cfg migr
 	return pending, nil
 }
 
+// applyInTx runs m and records it in the transaction db on Postgres.
+func (db *DB) applyInTx(ctx context.Context, table string, m pendingMigration) error {
+	start := time.Now()
+	err := db.keepSettings(ctx, func() error {
+		_, err := db.run(ctx, m.SQL, nil)
+		return err
+	})
+	if err == nil {
+		_, err = db.Exec(ctx, constSQL("INSERT INTO "+quoteIdent(db.dialect, table)+" (version, name, checksum, dirty, applied_at, duration_ms) VALUES (?, ?, ?, FALSE, now(), ?)"),
+			m.Version, m.Name, m.checksum, time.Since(start).Milliseconds())
+	}
+	if err != nil {
+		hint := ""
+		if strings.Contains(err.Error(), "inside a transaction block") {
+			hint = " (start the file with -- orm:no-transaction)"
+		}
+		return fmt.Errorf("orm: migration %s failed, nothing of it was applied%s: %w", m.File, hint, err)
+	}
+	return nil
+}
+
 func (db *DB) applyMigration(ctx context.Context, table string, m pendingMigration) error {
 	t := quoteIdent(db.dialect, table)
 	start := time.Now()
 	ms := func() int64 { return time.Since(start).Milliseconds() }
-	if db.dialect.kind == kindPostgres && !m.NoTransaction {
-		err := db.Tx(ctx, func(tx *DB) error {
-			if _, err := tx.run(ctx, m.SQL, nil); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, constSQL("INSERT INTO "+t+" (version, name, checksum, dirty, applied_at, duration_ms) VALUES (?, ?, ?, FALSE, now(), ?)"),
-				m.Version, m.Name, m.checksum, ms())
-			return err
-		})
-		if err != nil {
-			hint := ""
-			if strings.Contains(err.Error(), "inside a transaction block") {
-				hint = " (start the file with -- orm:no-transaction)"
-			}
-			return fmt.Errorf("orm: migration %s failed, nothing of it was applied%s: %w", m.File, hint, err)
-		}
-		return nil
-	}
 	if _, err := db.Exec(ctx, constSQL("INSERT INTO "+t+" (version, name, checksum, dirty, applied_at, duration_ms) VALUES (?, ?, ?, TRUE, "+db.nowUTC()+", 0)"),
 		m.Version, m.Name, m.checksum); err != nil {
 		return fmt.Errorf("orm: migration %s: record it: %w", m.File, err)
@@ -587,20 +841,9 @@ func (db *DB) tableExists(ctx context.Context, table string) (bool, error) {
 
 // migrationLock takes the lock on db's connection and returns the function
 // that releases it, which reports false when the lock may still be held, so
-// the connection must not go back to the pool.
+// the connection must not go back to the pool. It is for MySQL and MariaDB.
 func (db *DB) migrationLock(ctx context.Context, table string) (func() bool, error) {
 	h := fnv.New64a()
-	if db.dialect.kind == kindPostgres {
-		h.Write([]byte("goichi-orm migrations " + table))
-		key := int64(h.Sum64())
-		if _, err := db.Exec(ctx, "SELECT pg_advisory_lock(?)", key); err != nil {
-			return nil, fmt.Errorf("orm: migration lock: %w", err)
-		}
-		return func() bool {
-			ok, err := Get[bool](context.WithoutCancel(ctx), db, "SELECT pg_advisory_unlock(?)", key)
-			return err == nil && ok
-		}, nil
-	}
 	schema := ""
 	if i := strings.IndexByte(table, '.'); i >= 0 {
 		schema = table[:i]

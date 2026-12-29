@@ -3,6 +3,10 @@ package itest
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -229,6 +233,142 @@ func TestMigrateNoTransaction(t *testing.T) {
 		n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM pg_indexes WHERE tablename = 'orm_mig_n'")
 		if err != nil || n != 2 {
 			t.Fatalf("indexes %d %v", n, err)
+		}
+	})
+}
+
+// Instances that wait for their turn must not stop CREATE INDEX CONCURRENTLY,
+// which waits for every transaction with a snapshot older than its own.
+func TestMigrateConcurrentIndex(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		if !isPostgres(d) {
+			t.Skip("Postgres only")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		for _, limit := range []int{0, 1, 2, 4} {
+			db := orm.New(sqlDB, d)
+			table := fmt.Sprintf("orm_mig_iv%d", limit)
+			dropAll(t, db, "orm_mig_i", table)
+			fsys := fstest.MapFS{
+				"1_create.sql": {Data: []byte("CREATE TABLE orm_mig_i (id INT)")},
+				"2_index.sql":  {Data: []byte("-- orm:no-transaction\nSELECT pg_sleep(0.3);\nCREATE INDEX CONCURRENTLY orm_mig_i_id_idx ON orm_mig_i (id);\nSELECT pg_sleep(0.2);\nCREATE INDEX CONCURRENTLY orm_mig_i_id2_idx ON orm_mig_i (id);")},
+				"3_insert.sql": {Data: []byte("INSERT INTO orm_mig_i VALUES (1)")},
+			}
+			var (
+				wg    sync.WaitGroup
+				mu    sync.Mutex
+				total int
+				errs  []error
+			)
+			for range 4 {
+				wg.Go(func() {
+					pool, err := sql.Open("pgx", os.Getenv("GOICHI_ORM_POSTGRES"))
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer pool.Close()
+					pool.SetMaxOpenConns(limit)
+					done, err := orm.Migrate(ctx, orm.New(pool, d), fsys, orm.MigrationsTable(table))
+					mu.Lock()
+					defer mu.Unlock()
+					total += len(done)
+					if err != nil {
+						errs = append(errs, err)
+					}
+				})
+			}
+			wg.Wait()
+			if limit == 1 && slices.ContainsFunc(errs, func(err error) bool { return strings.Contains(err.Error(), "pooler in transaction mode") }) {
+				continue
+			}
+			if len(errs) > 0 || total != 3 || count(t, db, "orm_mig_i") != 1 {
+				t.Fatalf("limit %d: applied %d, errors %v", limit, total, errs)
+			}
+		}
+	})
+}
+
+func TestMigrateLockTimeout(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		if !isPostgres(d) {
+			t.Skip("Postgres only")
+		}
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_mig_t", "orm_mig_tv")
+		started := make(chan struct{})
+		stop := make(chan struct{})
+		finished := make(chan error, 1)
+		slow := orm.New(sqlDB, d, orm.OnQuery(func(q orm.Query) {
+			if strings.Contains(q.SQL, "orm_mig_t (id") {
+				close(started)
+				<-stop
+			}
+		}))
+		fsys := fstest.MapFS{"1_create.sql": {Data: []byte("CREATE TABLE orm_mig_t (id INT)")}}
+		go func() {
+			_, err := orm.Migrate(ctx, slow, fsys, orm.MigrationsTable("orm_mig_tv"))
+			finished <- err
+		}()
+		<-started
+		short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		defer cancel()
+		if _, err := orm.Migrate(short, db, fsys, orm.MigrationsTable("orm_mig_tv")); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("while another instance migrates: %v", err)
+		}
+		close(stop)
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
+		if done, err := orm.Migrate(ctx, db, fsys, orm.MigrationsTable("orm_mig_tv")); err != nil || len(done) != 0 {
+			t.Fatalf("afterwards %+v %v", done, err)
+		}
+	})
+}
+
+// A migration may change what it likes: the next file, the record of this one and
+// the queries of the app find the connection as it was.
+func TestMigrateKeepsSettings(t *testing.T) {
+	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		if !isPostgres(d) {
+			t.Skip("Postgres only")
+		}
+		ctx := context.Background()
+		db := orm.New(sqlDB, d)
+		dropAll(t, db, "orm_mig_s", "orm_mig_sv")
+		role := fmt.Sprintf("orm_mig_role_%d", time.Now().UnixNano())
+		mustExec(t, db, "CREATE ROLE "+role)
+		t.Cleanup(func() { mustExec(t, db, "DROP ROLE "+role) })
+		const show = "SELECT concat_ws('|', current_user, session_user, current_setting('search_path'), current_setting('statement_timeout'), current_setting('work_mem'), current_setting('TimeZone'), current_setting('row_security'))"
+		before, err := orm.Get[string](ctx, db, show)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := "SET statement_timeout = '7min'; SET LOCAL work_mem = '9MB'; SET TimeZone = 'Asia/Tokyo'; SET row_security = off; SELECT pg_catalog.set_config('search_path', '', false); SET ROLE " + role + ";"
+		fsys := fstest.MapFS{
+			"1_create.sql": {Data: []byte("CREATE TABLE orm_mig_s (v TEXT)")},
+			"2_dump.sql":   {Data: []byte(change)},
+			"3_after.sql":  {Data: []byte("INSERT INTO orm_mig_s " + show)},
+			"4_auth.sql":   {Data: []byte("SET SESSION AUTHORIZATION " + role + "; SET TRANSACTION READ WRITE")},
+			"5_after.sql":  {Data: []byte("INSERT INTO orm_mig_s " + show)},
+		}
+		if done, err := orm.Migrate(ctx, db, fsys, orm.MigrationsTable("orm_mig_sv")); err != nil || len(done) != 5 {
+			t.Fatalf("%+v %v", done, err)
+		}
+		seen, err := orm.Select[string](ctx, db, "SELECT v FROM orm_mig_s")
+		if err != nil || len(seen) != 2 || seen[0] != before || seen[1] != before {
+			t.Errorf("the files after saw %q, want %q (%v)", seen, before, err)
+		}
+		fsys["6_bad.sql"] = &fstest.MapFile{Data: []byte(change + "SELECT 1/0")}
+		if _, err := orm.Migrate(ctx, db, fsys, orm.MigrationsTable("orm_mig_sv")); err == nil {
+			t.Error("a failing file passed")
+		}
+		for range 30 {
+			if after, err := orm.Get[string](ctx, db, show); err != nil || after != before {
+				t.Fatalf("the app sees %q, want %q (%v)", after, before, err)
+			}
 		}
 	})
 }

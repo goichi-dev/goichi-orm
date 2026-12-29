@@ -46,6 +46,47 @@ defer db.Close()
   with the pool used up both wait for ever: use `tx`.
 - For a limit on one query pass a `context.WithTimeout`.
 
+### Behind PgBouncer
+
+With `pool_mode = session` nothing changes. With `transaction` every statement outside a `Tx` may run on
+another connection of the server, and what matters is whether PgBouncer keeps prepared statements:
+
+| PgBouncer | pgx | lib/pq |
+|---|---|---|
+| 1.21 or later with `max_prepared_statements` above 0 | nothing to set | nothing to set |
+| older, or `max_prepared_statements = 0` | add `default_query_exec_mode=cache_describe` to the connection string | add `binary_parameters=yes` |
+
+- Without that pgx answers `prepared statement "stmtcache_..." already exists` (42P05) or `does not exist` (26000).
+- **Do not take `simple_protocol` or `exec` instead.** In both, pgx sends a `time.Time` as UTC, so 08:30 in Bangkok goes
+  into a `timestamp` column as 01:30, and a time before 07:00 into a `date` column as the day before, without an error.
+  A `timestamptz` column is right in every mode.
+- `Tx`, savepoints, `ForUpdate`, `Upsert`, `Migrate` and `AutoMigrate` work, and instances take turns as without PgBouncer.
+- What belongs to a session does not last from one statement to the next: `SET`, `LISTEN`, temporary tables and
+  `pg_advisory_lock`. In a `Tx` use `SET LOCAL` and `pg_advisory_xact_lock`. A `SET` outside one stays on a connection that
+  others use.
+- In a migration that starts with `-- orm:no-transaction` leave `SET` out for the same reason, and give `Migrate` the pool and
+  not a `*sql.Conn`, with a `MaxOpen` of 2 or more: the lock needs a connection of its own.
+- `MaxOpen` limits connections to PgBouncer, `default_pool_size` those to the database. A `Tx` keeps one of each until it ends.
+
+### More than one instance
+
+In Kubernetes with an autoscaler, or behind a load balancer, everything the program starts by itself runs in
+every instance: timers, workers and jobs too. `Migrate` and `AutoMigrate` take turns by themselves. For a job that must run once, let the
+database decide:
+
+```go
+err := db.Tx(ctx, func(tx *orm.DB) error {
+	mine, err := orm.Get[bool](ctx, tx, "SELECT pg_try_advisory_xact_lock(?)", nightlyReport)
+	if err != nil || !mine {
+		return err
+	}
+	return runNightlyReport(ctx, tx)
+})
+```
+
+`nightlyReport` is an `int64` of your own for this job. The lock keeps two from running at the same time, not one
+after the other, so store that the job is done for today as well. For a queue of rows use [`ForUpdate` with `SkipLocked`](from.md#locking-rows).
+
 ## Transactions
 
 `db.Tx(ctx, fn)` commits when `fn` returns nil and rolls back when it returns

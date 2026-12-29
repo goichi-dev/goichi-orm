@@ -121,6 +121,28 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 60
+      pgbouncer:
+        image: edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
+        env:
+          DB_HOST: postgres
+          DB_USER: postgres
+          DB_PASSWORD: test
+          AUTH_TYPE: scram-sha-256
+          POOL_MODE: transaction
+          MAX_CLIENT_CONN: 500
+          MAX_PREPARED_STATEMENTS: 200
+        ports: ['6432:5432']
+      pgbouncer-unprepared:
+        image: edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
+        env:
+          DB_HOST: postgres
+          DB_USER: postgres
+          DB_PASSWORD: test
+          AUTH_TYPE: scram-sha-256
+          POOL_MODE: transaction
+          MAX_CLIENT_CONN: 500
+          MAX_PREPARED_STATEMENTS: 0
+        ports: ['6433:5432']
     env:
       GOICHI_ORM_POSTGRES: postgres://postgres:test@127.0.0.1:5432/orm?sslmode=disable
       GOICHI_ORM_MYSQL: root:test@tcp(127.0.0.1:3306)/orm?parseTime=true&loc=UTC
@@ -136,6 +158,15 @@ jobs:
       - name: integration tests
         working-directory: itest
         run: go test -race -count=1 -v ./...
+      - name: through PgBouncer in transaction mode
+        working-directory: itest
+        env:
+          GOICHI_ORM_MYSQL: ''
+          GOICHI_ORM_MARIADB: ''
+        run: |
+          GOICHI_ORM_POSTGRES='postgres://postgres:test@127.0.0.1:6432/orm?sslmode=disable' go test -race -count=1 ./...
+          GOICHI_ORM_POSTGRES='postgres://postgres:test@127.0.0.1:6433/orm?sslmode=disable&default_query_exec_mode=cache_describe' \
+            go test -race -count=1 -skip '^TestOpen$' ./...
 
   d1:
     runs-on: ubuntu-latest

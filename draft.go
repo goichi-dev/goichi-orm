@@ -110,6 +110,9 @@ func AutoMigrate(ctx context.Context, db *DB, models ...any) error {
 		if db.dialect.kind == kindSQLite {
 			return false, cdb.immediate(ctx, func(tx *DB) error { return tx.autoMigrate(ctx, models) })
 		}
+		if db.dialect.kind == kindPostgres {
+			return false, cdb.turn(ctx, defaultMigrationsTable, func(tx *DB) error { return tx.autoMigrate(ctx, models) })
+		}
 		return false, cdb.autoMigrate(ctx, models)
 	})
 }
@@ -125,18 +128,12 @@ func (db *DB) autoMigrate(ctx context.Context, models []any) error {
 	if len(dr.stmts) == 0 {
 		return nil
 	}
-	run := func(q *DB) error {
-		for _, s := range dr.stmts {
-			if _, err := q.run(ctx, s, nil); err != nil {
-				return fmt.Errorf("orm: AutoMigrate: %w", err)
-			}
+	for _, s := range dr.stmts {
+		if _, err := db.run(ctx, s, nil); err != nil {
+			return fmt.Errorf("orm: AutoMigrate: %w", err)
 		}
-		return nil
 	}
-	if db.dialect.kind == kindPostgres {
-		return db.Tx(ctx, run)
-	}
-	return run(db)
+	return nil
 }
 
 // AutoMigratePlan returns the statements AutoMigrate would run now, or the
