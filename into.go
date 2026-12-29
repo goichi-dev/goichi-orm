@@ -322,9 +322,28 @@ func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
 	for _, ci := range t.group {
 		known = append(known, m.cols[ci].name)
 	}
+	for _, o := range order.terms {
+		if o.expr == nil {
+			continue
+		}
+		if grouped || r.distinct {
+			return Order{}, errors.New("orm: OrderExpr does not go with GroupBy or DISTINCT; read the expression with AS and name it in OrderBy")
+		}
+		l := &listReader{d: t.db.dialect, m: m, r: &readList{}}
+		var twice string
+		if l.anyName(l.tokens(string(o.expr.text)), func(name string, bare bool) bool {
+			twice = name
+			return bare && slices.ContainsFunc(r.renamed, func(s string) bool { return strings.EqualFold(s, name) })
+		}) {
+			return Order{}, fmt.Errorf("orm: OrderExpr(%q): %s is a column and a name given with AS, and databases differ in which they take; give it another name, or write the table before it", string(o.expr.text), twice)
+		}
+	}
 	if t.other != nil || grouped || r.distinct {
 		order.terms = slices.Clone(order.terms)
 		for i, o := range order.terms {
+			if o.expr != nil {
+				continue
+			}
 			at := slices.IndexFunc(known, func(name string) bool { return strings.EqualFold(name, o.column) })
 			ci, own := m.byName[strings.ToLower(o.column)]
 			switch {

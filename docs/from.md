@@ -69,6 +69,11 @@ _, err = q.Delete(ctx)
 - `First`, `Page` and `Limit` add the primary key to the order, or sort by it when there is
   no `OrderBy`. Rows alike in the order would otherwise change places between two pages, and
   one be shown twice and another never.
+- `OrderExpr` sorts by one expression, with `?` for its values, and another call sorts what is alike in it:
+  `q.OrderExpr("id = ?", otherID).OrderBy("updated_at DESC, id")` puts that row last, as false comes before
+  true. `ASC`, `DESC` and, on Postgres and SQLite, `NULLS FIRST` or `NULLS LAST` may follow it. A comma, a comment
+  and an expression without a column are errors. An index on the columns does not help such an order: keep it for
+  short lists.
 - `OrderBy` takes a constant. For an order the client picks give a list it may pick from:
   `q.SortBy(input, "name", "created_at")` takes `name`, `-created_at` and nothing else; see
   [Search and sort from a request](search.md#search-and-sort-from-a-request).

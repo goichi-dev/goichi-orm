@@ -17,6 +17,7 @@ func FuzzFragments(f *testing.F) {
 			f.Add(s, d, []byte{4, 2, 4, 3})
 			f.Add(s, d, []byte{2, 2, 3, 0})
 			f.Add(s, d, []byte{4, 4, 4, 1})
+			f.Add(s, d, []byte{4, 2, 4, 6})
 		}
 	}
 	f.Fuzz(func(t *testing.T, q string, dialect uint8, kinds []byte) {
@@ -30,10 +31,11 @@ func FuzzFragments(f *testing.F) {
 		filter.Contains("c", fuzzMark)
 		filter.Add("d = ? OR e = ?", fuzzMark, fuzzMark)
 		by := GroupBy("g,h", "g", "h", "i")
+		sorted := New(&captured{}, d).From[listRow]().OrderExpr("id = ? DESC", fuzzMark).OrderExpr("name IN (?)", []string{fuzzMark, fuzzMark}).order
 		args := make([]any, len(kinds))
 		want := 0
 		for i, k := range kinds {
-			switch k % 6 {
+			switch k % 7 {
 			case 0:
 				args[i], want = fuzzMark, want+1
 			case 1:
@@ -46,6 +48,8 @@ func FuzzFragments(f *testing.F) {
 				args[i] = by
 			case 5:
 				args[i] = by.Sort("n,-h", "n")
+			case 6:
+				args[i], want = sorted, want+3
 			}
 		}
 		out, values, err := bind(d, q, args)

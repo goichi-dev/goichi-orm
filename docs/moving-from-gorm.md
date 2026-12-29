@@ -52,6 +52,8 @@ struct with the table.
 | `db.Where("hosp = ?", h).Find(&list)` | `list, err := db.From[Patient]().Where("hosp = ?", h).All(ctx)` |
 | `.Where(...).First(&p)` | `p, err := db.From[Patient]().Where(...).First(ctx)` |
 | `.Order("id DESC").Limit(20).Offset(40)` | `.OrderBy("id DESC").Limit(20).Offset(40)`, or `.Page(ctx, 3, 20)` |
+| `.Order(clause.OrderBy{Expression: clause.Expr{SQL: "id = ?, name", Vars: []any{x}, WithoutParentheses: true}})` | `.OrderExpr("id = ?", x).OrderBy("name")` |
+| `.Order("COALESCE(updated_at, created_at) DESC, id")` | `.OrderExpr("COALESCE(updated_at, created_at) DESC").OrderBy("id")` |
 | `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsFold("name", text)`, where a `%` in the text matches itself |
 | `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
 | `db.Create(&p)` | `db.Insert(ctx, &p)` |

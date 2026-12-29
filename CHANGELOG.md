@@ -14,6 +14,7 @@ version is bumped for breaking changes.
 - `InsertValues` writes a row from a map, in which `orm.Expr` computes a value: `db.InsertValues[Visit](ctx, map[string]any{"seen_at":
   orm.Expr("NOW()")})`.
 - `Insert` and `InsertValues` after `From` and `Table` write to the table that was picked.
+- `OrderExpr` sorts by an expression with values: `q.OrderExpr("id = ?", otherID).OrderBy("name")`.
 - `Upsert` gives an empty UUID key a new one, as `Insert` does, when the conflict key is another one.
 
 ### Changed

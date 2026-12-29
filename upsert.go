@@ -79,7 +79,8 @@ func (c *Conflict) DoNothing() *Conflict {
 // gave, not the row. DoNothing asks for it with a second query, by the conflict
 // key, and it is an error when that finds no row. An empty UUID key gets a new
 // one first, as in Insert. In a Batch, which cannot read, it is an error; use
-// UpsertAll.
+// UpsertAll. The row that was there can be someone else's: when the values of the
+// conflict key come from a request, have the owner in the key too.
 func Upsert[T any](ctx context.Context, db *DB, v *T, c *Conflict) error {
 	if v == nil {
 		return errors.New("orm: Upsert of a nil pointer")

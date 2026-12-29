@@ -69,7 +69,7 @@ type fragment struct {
 
 func (f *fragment) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 	if f.kind != filterFragment {
-		return f.order.writeSQL(d, b)
+		return f.order.writeSQL(d, b, out)
 	}
 	return f.filter.writeSQL(d, b, out)
 }
@@ -425,7 +425,8 @@ type term struct {
 	desc   bool
 	thai   bool
 	// at sorts by the column read at this place, counted from 1, and not by name.
-	at int
+	at   int
+	expr *orderExpr
 }
 
 // Sort turns a sort order from a request into the value of the placeholder
@@ -525,7 +526,7 @@ func thaiCompare(d Dialect, col string) (expr, open, end string) {
 	return "CONVERT(" + col + " USING tis620) COLLATE tis620_thai_ci", "CONVERT(CAST(", " AS CHAR CHARACTER SET utf8mb4) USING tis620) COLLATE tis620_thai_ci"
 }
 
-func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
+func (o Order) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 	if o.err != nil {
 		return o.err
 	}
@@ -539,6 +540,13 @@ func (o Order) writeSQL(d Dialect, b *strings.Builder) error {
 		dir := ""
 		if t.desc {
 			dir = " DESC"
+		}
+		if t.expr != nil {
+			if err := t.expr.writeSQL(d, b, out); err != nil {
+				return err
+			}
+			b.WriteString(dir + t.expr.nulls)
+			continue
 		}
 		if t.at > 0 {
 			b.WriteString(strconv.Itoa(t.at))

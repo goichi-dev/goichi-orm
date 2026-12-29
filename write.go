@@ -352,7 +352,8 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 	if len(set) == 0 {
 		return 0, errors.New("orm: UpdateWhere with nothing to set")
 	}
-	idx, vals, err := m.mapValues(ctx, db.dialect, "UpdateWhere", set, false)
+	vals := make(map[int]any, len(set)+1)
+	idx, err := m.mapValues(ctx, db.dialect, "UpdateWhere", set, false, make([]int, 0, len(set)+1), vals)
 	if err != nil {
 		return 0, err
 	}
@@ -391,40 +392,39 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 	return res.RowsAffected()
 }
 
-// mapValues checks the columns and values of a map for who, adds those that are
-// set by themselves, and returns the columns in the order of the struct.
-func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[string]any, inserting bool) ([]int, map[int]any, error) {
-	idx := make([]int, 0, len(set)+1)
-	vals := make(map[int]any, len(set)+1)
+// mapValues checks the columns and values of set for who, puts them in vals with
+// those that are set by themselves, and returns idx with the columns in the order of
+// the struct. The caller makes idx and vals, so that they need not be on the heap.
+func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[string]any, inserting bool, idx []int, vals map[int]any) ([]int, error) {
 	for name, v := range set {
 		ci, err := m.column(name)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		switch c := m.cols[ci]; {
 		case c.pk && !inserting:
-			return nil, nil, fmt.Errorf("orm: %s cannot change primary key %s", who, c.name)
+			return nil, fmt.Errorf("orm: %s cannot change primary key %s", who, c.name)
 		case ci == m.version && inserting:
-			return nil, nil, fmt.Errorf("orm: %s is the version, which starts at 1 by itself", c.name)
+			return nil, fmt.Errorf("orm: %s is the version, which starts at 1 by itself", c.name)
 		case ci == m.version:
-			return nil, nil, fmt.Errorf("orm: %s is the version, which goes up by itself", c.name)
+			return nil, fmt.Errorf("orm: %s is the version, which goes up by itself", c.name)
 		case c.readOnly:
-			return nil, nil, fmt.Errorf("orm: column %s is read-only", c.name)
+			return nil, fmt.Errorf("orm: column %s is read-only", c.name)
 		}
 		if _, dup := vals[ci]; dup {
-			return nil, nil, fmt.Errorf("orm: column %s given twice", m.cols[ci].name)
+			return nil, fmt.Errorf("orm: column %s given twice", m.cols[ci].name)
 		}
 		e, isExpr := v.(Expression)
 		if isExpr {
 			if err := e.check(d); err != nil {
-				return nil, nil, fmt.Errorf("orm: orm.Expr for column %s: %w", m.cols[ci].name, err)
+				return nil, fmt.Errorf("orm: orm.Expr for column %s: %w", m.cols[ci].name, err)
 			}
 		}
 		idx = append(idx, ci)
 		if m.cols[ci].tag.json && !isExpr {
 			ft := m.typ.FieldByIndex(m.cols[ci].index).Type
 			if v == nil && !slices.Contains(nullableKinds, ft.Kind()) || v != nil && !reflect.TypeOf(v).AssignableTo(ft) {
-				return nil, nil, fmt.Errorf("orm: column %s is JSON of %s; give %s that type, not %T", m.cols[ci].name, ft, who, v)
+				return nil, fmt.Errorf("orm: column %s is JSON of %s; give %s that type, not %T", m.cols[ci].name, ft, who, v)
 			}
 			v = jsonArg{v}
 		}
@@ -438,7 +438,7 @@ func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[st
 	}
 	user, hasUser, err := m.userOf(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, ci := range [...]int{m.createdBy, m.updatedBy} {
 		if ci < 0 || !hasUser || !inserting && ci == m.createdBy {
@@ -449,12 +449,12 @@ func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[st
 		}
 		f := reflect.New(m.typ.FieldByIndex(m.cols[ci].index).Type).Elem()
 		if err := setUser(f, user); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		vals[ci] = f.Interface()
 	}
 	slices.Sort(idx)
-	return idx, vals, nil
+	return idx, nil
 }
 
 // InsertValues writes a new row of T's table with the columns in set, for a row
@@ -466,7 +466,8 @@ func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[st
 // A UUID key that is left out gets a new one, and any other is an error.
 // CreatedAt and UpdatedAt are set to now unless set lists them, CreatedBy and
 // UpdatedBy as in Insert, and a version to 1. The key is not read back; Insert
-// does that.
+// does that. Do not fill set with whatever names a request holds: the client would
+// choose which columns to write, the primary key among them.
 func InsertValues[T any](ctx context.Context, db *DB, set map[string]any) error {
 	m, err := modelIn[T](db)
 	if err != nil {
@@ -475,7 +476,8 @@ func InsertValues[T any](ctx context.Context, db *DB, set map[string]any) error 
 	if len(set) == 0 {
 		return errors.New("orm: InsertValues with no values")
 	}
-	idx, vals, err := m.mapValues(ctx, db.dialect, "InsertValues", set, true)
+	vals := make(map[int]any, len(set)+4)
+	idx, err := m.mapValues(ctx, db.dialect, "InsertValues", set, true, make([]int, 0, len(set)+4), vals)
 	if err != nil {
 		return err
 	}

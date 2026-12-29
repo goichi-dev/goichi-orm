@@ -55,7 +55,8 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   to mean every row, write it: `"1 = 1"`. The keys of `UpdateWhere`'s map
   are checked against the struct's columns before any SQL is built, and cannot
   be the primary key. Do not copy the names of a request into it: the client
-  would choose which columns to change.
+  would choose which columns to change. The same goes for `InsertValues`, where the
+  client could pick the primary key too.
 - `InsertValues` writes one row from a map, with the same checks: for a value the
   database computes, or when the other columns are the database's to fill. A UUID key
   and the times, user and version are set as in `Insert`; a key that is neither numbered
@@ -215,6 +216,10 @@ silently inserts a duplicate row.
   over a key you set. An empty UUID key gets a new one first, as in `Insert`.
   **Only the key is read.** After a conflict the other fields are what you gave, not
   the row; read it with `Find` before showing or updating it.
+- **An upsert reaches any row with that key, whoever owns it.** With `unique` on `code`
+  alone, a client of one hospital that sends the code of another one overwrites that
+  row and gets its key. Put the owner in the unique key,
+  `OnConflict("hospcode", "code")`, and set it from the login, not from the request.
 - `DoNothing` finds the key of the row it keeps with a second query, by the conflict
   key (not on MySQL and MariaDB, which need none). When that finds no row, as with a
   value the column rounds, it is an error, and so is a conflict column left to the

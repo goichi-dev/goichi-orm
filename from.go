@@ -175,7 +175,7 @@ func (t Table[T]) StartsWith(column constSQL, text string) Table[T] {
 // OrderBy sorts by columns of T: "name", "id DESC", or several with a comma. A
 // second call sorts the rows that are alike in the first. For Into a name that it
 // gives with AS will do too. For an order that a
-// client picks use Sort, and for an expression write the query for Select.
+// client picks use Sort, and for an expression OrderExpr.
 func (t Table[T]) OrderBy(columns constSQL) Table[T] {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -220,7 +220,7 @@ func (t Table[T]) SortBy(input string, columns ...constSQL) Table[T] {
 func (t Table[T]) sorted(terms []term) Table[T] {
 	all := slices.Clone(t.order.terms)
 	for _, n := range terms {
-		if !slices.ContainsFunc(all, func(o term) bool { return strings.EqualFold(o.column, n.column) }) {
+		if n.expr != nil || !slices.ContainsFunc(all, func(o term) bool { return strings.EqualFold(o.column, n.column) }) {
 			all = append(all, n)
 		}
 	}
