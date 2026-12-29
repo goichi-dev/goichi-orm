@@ -103,7 +103,8 @@ applied, err := orm.Migrate(ctx, db, migrations)
 **Postgres** and [**SQLite**](sqlite.md#sqlite) run each file in one transaction together with its record: a
 failure leaves nothing of it behind. Statements that cannot run in a
 transaction, such as `CREATE INDEX CONCURRENTLY`, go in a file that starts
-with `-- orm:no-transaction`. `BEGIN` or `COMMIT` in an ordinary file is an
+with `-- orm:no-transaction`. On Postgres `Migrate` needs a second connection for one, which holds the lock: a `*sql.Conn`
+or a pool with a `MaxOpen` of 1 is an error. `BEGIN` or `COMMIT` in an ordinary file is an
 error.
 
 **MySQL and MariaDB** commit most DDL as they go, so each file runs statement

@@ -29,7 +29,7 @@ const (
 var (
 	txControl = []string{"BEGIN", "START", "COMMIT", "ROLLBACK", "ABORT"}
 
-	errPooled = errors.New("orm: a migration with -- orm:no-transaction cannot be locked here: the connection goes through a pooler in transaction mode; give Migrate a *sql.DB that may open two connections or more, or connect to the database itself")
+	errOneConn = errors.New("orm: a migration with -- orm:no-transaction needs a second connection on Postgres, which holds the lock; give Migrate a *sql.DB, not a *sql.Conn, that may open two connections or more")
 )
 
 // Migration is one versioned SQL file, read by ReadMigrations.
@@ -270,9 +270,8 @@ func migrationDirectives(text string) (noTx bool, err error) {
 //
 // The lock on Postgres is held by a transaction, so it works behind PgBouncer in
 // transaction mode too. For a file with "-- orm:no-transaction" that is a second
-// connection. A *sql.Conn has none, and neither has a pool of one, so there
-// the lock belongs to the session, and such a file is an error where a pooler in
-// transaction mode is seen to change the session.
+// connection, which a *sql.Conn and a pool of one do not have: there it is an error, and the
+// files before it stay applied.
 func Migrate(ctx context.Context, db *DB, fsys fs.FS, opts ...MigrateOption) ([]Migration, error) {
 	if db.dialect.d1 {
 		return nil, errD1Migrate("Migrate")
@@ -401,73 +400,28 @@ func (db *DB) turn(ctx context.Context, table string, fn func(tx *DB) error) err
 }
 
 // alone runs fn, which uses db outside a transaction, while a transaction on another
-// connection of pool holds the lock. Without another connection the session of db
-// holds it.
+// connection of pool holds the lock. The session of db cannot hold it: behind
+// PgBouncer in transaction mode the lock would stay on the server for good, and
+// nothing tells for sure that there is a PgBouncer.
 func (db *DB) alone(ctx context.Context, pool *DB, table string, fn func() error) error {
-	if q, ok := pool.q.(conner); ok {
-		limit := 0
-		if s, ok := q.(interface{ Stats() sql.DBStats }); ok {
-			limit = s.Stats().MaxOpenConnections
-		}
-		if limit != 1 {
-			waiting, stop := context.WithTimeout(ctx, secondConnWait)
-			conn, err := q.Conn(waiting)
-			stop()
-			if err != nil {
-				return fmt.Errorf("orm: migration lock: a file with -- orm:no-transaction needs a second connection of the pool, which has at most %d: %w", limit, err)
-			}
-			defer conn.Close()
-			holder := &DB{q: conn, dialect: db.dialect, cfg: db.cfg}
-			return holder.turn(ctx, table, func(tx *DB) error {
-				if _, err := tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = 0"); err != nil {
-					return fmt.Errorf("orm: migration lock: %w", err)
-				}
-				return fn()
-			})
-		}
+	q, ok := pool.q.(conner)
+	if s, limited := pool.q.(interface{ Stats() sql.DBStats }); !ok || limited && s.Stats().MaxOpenConnections == 1 {
+		return errOneConn
 	}
-	if err := db.oneSession(ctx); err != nil {
-		return err
-	}
-	err := retryLock(ctx, func() (bool, error) {
-		got, err := Get[bool](ctx, db, "SELECT pg_try_advisory_lock(?)", lockKey(table))
-		if err != nil {
-			err = fmt.Errorf("orm: migration lock: %w", err)
-		}
-		return got, err
-	})
+	waiting, stop := context.WithTimeout(ctx, secondConnWait)
+	defer stop()
+	conn, err := q.Conn(waiting)
 	if err != nil {
-		return err
+		return fmt.Errorf("orm: migration lock: a second connection for a file with -- orm:no-transaction: %w", err)
 	}
-	defer func() {
-		if ok, err := Get[bool](context.WithoutCancel(ctx), db, "SELECT pg_advisory_unlock(?)", lockKey(table)); err != nil || !ok {
-			_ = db.q.(*sql.Conn).Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
-	if err := db.oneSession(ctx); err != nil {
-		return err
-	}
-	return fn()
-}
-
-// oneSession is an error when statements of db's one connection run in different
-// sessions of the server. A pooler with nothing else to do gives the same one each
-// time, and then the lock holds as well.
-func (db *DB) oneSession(ctx context.Context) error {
-	first := 0
-	for i := range 8 {
-		pid, err := Get[int](ctx, db, "SELECT pg_backend_pid()")
-		if err != nil {
+	defer conn.Close()
+	holder := &DB{q: conn, dialect: db.dialect, cfg: db.cfg}
+	return holder.turn(ctx, table, func(tx *DB) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = 0"); err != nil {
 			return fmt.Errorf("orm: migration lock: %w", err)
 		}
-		if i == 0 {
-			first = pid
-		}
-		if pid != first {
-			return errPooled
-		}
-	}
-	return nil
+		return fn()
+	})
 }
 
 type setting struct {

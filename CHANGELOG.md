@@ -16,6 +16,8 @@ version is bumped for breaking changes.
 
 - On Postgres a `SET` in a migration lasts to the end of its file, not for the files after it. Those already depended on
   which files ran together. MySQL, MariaDB and SQLite are as before.
+- On Postgres a migration with `-- orm:no-transaction` needs a second connection, which holds the lock. With a `*sql.Conn` or a pool
+  of one it is an error.
 
 ### Fixed
 

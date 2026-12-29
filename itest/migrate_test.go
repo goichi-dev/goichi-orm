@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -230,6 +229,20 @@ func TestMigrateNoTransaction(t *testing.T) {
 		if done, err := orm.Migrate(ctx, db, fsys, table); err != nil || len(done) != 1 {
 			t.Fatalf("no-transaction %+v %v", done, err)
 		}
+		fsys["3_more.sql"] = &fstest.MapFile{Data: []byte("-- orm:no-transaction\nCREATE INDEX CONCURRENTLY orm_mig_n_id3_idx ON orm_mig_n (id)")}
+		conn, err := sqlDB.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done, err := orm.Migrate(ctx, orm.New(conn, d), fsys, table); err == nil || !strings.Contains(err.Error(), "second connection") || len(done) != 0 {
+			t.Errorf("one connection: %+v %v", done, err)
+		}
+		conn.Close()
+		sqlDB.SetMaxOpenConns(1)
+		if done, err := orm.Migrate(ctx, db, fsys, table); err == nil || !strings.Contains(err.Error(), "second connection") || len(done) != 0 {
+			t.Errorf("a pool of one: %+v %v", done, err)
+		}
+		sqlDB.SetMaxOpenConns(0)
 		n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM pg_indexes WHERE tablename = 'orm_mig_n'")
 		if err != nil || n != 2 {
 			t.Fatalf("indexes %d %v", n, err)
@@ -246,7 +259,7 @@ func TestMigrateConcurrentIndex(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		for _, limit := range []int{0, 1, 2, 4} {
+		for _, limit := range []int{0, 2, 4} {
 			db := orm.New(sqlDB, d)
 			table := fmt.Sprintf("orm_mig_iv%d", limit)
 			dropAll(t, db, "orm_mig_i", table)
@@ -280,9 +293,6 @@ func TestMigrateConcurrentIndex(t *testing.T) {
 				})
 			}
 			wg.Wait()
-			if limit == 1 && slices.ContainsFunc(errs, func(err error) bool { return strings.Contains(err.Error(), "pooler in transaction mode") }) {
-				continue
-			}
 			if len(errs) > 0 || total != 3 || count(t, db, "orm_mig_i") != 1 {
 				t.Fatalf("limit %d: applied %d, errors %v", limit, total, errs)
 			}
