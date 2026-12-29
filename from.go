@@ -175,7 +175,7 @@ func (t Table[T]) StartsWith(column constSQL, text string) Table[T] {
 // OrderBy sorts by columns of T: "name", "id DESC", or several with a comma. A
 // second call sorts the rows that are alike in the first. For Into a name that it
 // gives with AS will do too. For an order that a
-// client picks use Sort, and for an expression write the query for Select.
+// client picks use Sort, and for an expression OrderExpr.
 func (t Table[T]) OrderBy(columns constSQL) Table[T] {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
@@ -220,7 +220,7 @@ func (t Table[T]) SortBy(input string, columns ...constSQL) Table[T] {
 func (t Table[T]) sorted(terms []term) Table[T] {
 	all := slices.Clone(t.order.terms)
 	for _, n := range terms {
-		if !slices.ContainsFunc(all, func(o term) bool { return strings.EqualFold(o.column, n.column) }) {
+		if n.expr != nil || !slices.ContainsFunc(all, func(o term) bool { return strings.EqualFold(o.column, n.column) }) {
 			all = append(all, n)
 		}
 	}
@@ -372,6 +372,36 @@ func (t Table[T]) Delete(ctx context.Context) (int64, error) {
 	return DeleteWhere[T](ctx, t.from(), "?", t.where)
 }
 
+// Insert writes v as a new row, as DB.Insert does, into the table that Table
+// picked. A condition, an order, a limit or a lock is an error, as an insert has
+// no use for one.
+func (t Table[T]) Insert(ctx context.Context, v *T) error {
+	if err := t.bare("Insert"); err != nil {
+		return err
+	}
+	return Insert(ctx, t.from(), v)
+}
+
+// InsertValues writes a new row with the columns in set, as DB.InsertValues does,
+// into the table that Table picked, with what Insert says.
+func (t Table[T]) InsertValues(ctx context.Context, set map[string]any) error {
+	if err := t.bare("InsertValues"); err != nil {
+		return err
+	}
+	return InsertValues[T](ctx, t.from(), set)
+}
+
+// bare refuses everything but Table.
+func (t Table[T]) bare(what string) error {
+	if err := t.unlocked(what); err != nil {
+		return err
+	}
+	if !t.where.Empty() || len(t.order.terms) > 0 {
+		return fmt.Errorf("orm: %s writes a new row and takes no condition or order", what)
+	}
+	return nil
+}
+
 // whole refuses Limit and Offset where they would change nothing.
 func (t Table[T]) whole(what string) error {
 	if err := t.mistake(); err != nil {
@@ -488,6 +518,14 @@ func (db *DB) Insert[T any](ctx context.Context, v *T) error { return Insert(ctx
 // InsertAll writes rows in as few statements as the database allows; see
 // orm.InsertAll.
 func (db *DB) InsertAll[T any](ctx context.Context, rows []T) error { return InsertAll(ctx, db, rows) }
+
+// InsertValues writes a new row with the columns in set, some of which orm.Expr can
+// compute; see orm.InsertValues.
+//
+//	err := db.InsertValues[Visit](ctx, map[string]any{"hosp": hosp, "seen_at": orm.Expr("NOW()")})
+func (db *DB) InsertValues[T any](ctx context.Context, set map[string]any) error {
+	return InsertValues[T](ctx, db, set)
+}
 
 // Update writes the named columns of v, or those of orm.All, to the row with its
 // primary key; see orm.Update.

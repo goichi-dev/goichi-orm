@@ -21,6 +21,8 @@ func (Visit) TableName() string { return "m_visit" }
 
 err := orm.Insert(ctx, db, &v)                       // one row
 err = orm.InsertAll(ctx, db, visits)                 // many, in one transaction
+err = orm.InsertValues[Visit](ctx, db, map[string]any{ // these columns, some computed
+	"hospcode": "10001", "seq": orm.Expr("nextval('visit_seq')"), "note": ""})
 n, err := orm.Update(ctx, db, &v, "status", "note")  // only these columns, by primary key
 n, err = orm.Update(ctx, db, &v, orm.All)            // every column but the key and CreatedAt
 n, err = orm.UpdateWhere[Visit](ctx, db, map[string]any{"status": "closed"},
@@ -53,8 +55,16 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   to mean every row, write it: `"1 = 1"`. The keys of `UpdateWhere`'s map
   are checked against the struct's columns before any SQL is built, and cannot
   be the primary key. Do not copy the names of a request into it: the client
-  would choose which columns to change.
-- A value of `UpdateWhere` that the database computes is `orm.Expr`, GORM's
+  would choose which columns to change. The same goes for `InsertValues`, where the
+  client could pick the primary key too.
+- `InsertValues` writes one row from a map, with the same checks: for a value the
+  database computes, or when the other columns are the database's to fill. A UUID key
+  and the times, user and version are set as in `Insert`; a key that is neither numbered
+  nor a UUID must be in the map, and the key is not read back. A column left out gets
+  its default or NULL. One that is `NOT NULL` without a default is an error, except on a
+  MySQL or MariaDB whose `sql_mode` is not strict, which stores `''` or 0 in silence:
+  `orm.Check` reports that mode.
+- A value of `UpdateWhere` or `InsertValues` that the database computes is `orm.Expr`, GORM's
   `gorm.Expr`: `map[string]any{"stock": orm.Expr("stock - ?", n), "seen_at":
   orm.Expr("NOW()")}`. Its SQL is a constant like every query, and its
   values are parameters. It is written in parentheses, and a comment or a
@@ -103,7 +113,7 @@ err := orm.Insert(ctx, db, &p)                   // created_by and updated_by
 n, err := orm.Update(ctx, db, &p, "name")        // updated_by
 ```
 
-- With `WithUser`, `Insert`, `InsertAll`, `Upsert`, `Update` and `UpdateWhere`
+- With `WithUser`, `Insert`, `InsertAll`, `InsertValues`, `Upsert`, `Update` and `UpdateWhere`
   write the user over whatever the struct holds, so `"created_by": "admin"` in
   a request body changes nothing. An empty user is an error.
 - Without it the fields are ordinary ones, written as they are. Give
@@ -201,9 +211,23 @@ silently inserts a duplicate row.
   primary key counts unless the database numbers it for these rows) is an
   error there, and partial indexes, which they do not have, too. MySQL
   8.0.19 or later is needed (row alias `AS goichi_new`); MariaDB uses `VALUES()`.
-- Rows are split and run in one transaction like `InsertAll`; new keys are
-  not read back. An empty UUID key is an error, not made as in `Insert`: set it with
-  `uuid.NewV7()`.
+- When the conflict key is not the primary key, `Upsert` reads the primary key of
+  the row back into the struct: the new one, or that of the row that was there, also
+  over a key you set. An empty UUID key gets a new one first, as in `Insert`.
+  **Only the key is read.** After a conflict the other fields are what you gave, not
+  the row; read it with `Find` before showing or updating it.
+- **An upsert reaches any row with that key, whoever owns it.** With `unique` on `code`
+  alone, a client of one hospital that sends the code of another one overwrites that
+  row and gets its key. Put the owner in the unique key,
+  `OnConflict("hospcode", "code")`, and set it from the login, not from the request.
+- `DoNothing` finds the key of the row it keeps with a second query, by the conflict
+  key (not on MySQL and MariaDB, which need none). When that finds no row, as with a
+  value the column rounds, it is an error, and so is a conflict column left to the
+  database's default.
+- `UpsertAll` splits rows and runs them in one transaction like `InsertAll`, and reads
+  no key back: an empty UUID key is an error (set it with `uuid.NewV7()`), and after a
+  conflict the key you set is not the row's. Use it when the key does not matter, and
+  in a [`Batch`](sqlite.md) on D1, which cannot read.
 - The text of `Where(...)` goes into the SQL as written, takes no placeholder, and the
   operator `?` of JSONB is written `??`.
 - A unique key declared in the struct but missing in the table is found by

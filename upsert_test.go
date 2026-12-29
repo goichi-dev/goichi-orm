@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"context"
 	"database/sql"
 	"reflect"
 	"strings"
@@ -231,5 +232,91 @@ func TestIndexWhere(t *testing.T) {
 		if got != c.want || (err != nil) != c.fails {
 			t.Errorf("%s %q: %q %v", c.d, c.where, got, err)
 		}
+	}
+}
+
+type upsertKeyed struct {
+	ID   int64
+	Code string `orm:"unique"`
+	Rev  int64  `orm:"version"`
+}
+
+func (upsertKeyed) TableName() string { return "public.keyed" }
+
+type lastID struct {
+	captured
+	id int64
+}
+
+func (l *lastID) ExecContext(_ context.Context, q string, args ...any) (sql.Result, error) {
+	l.query, l.args = q, args
+	return lastResult(l.id), nil
+}
+
+type lastResult int64
+
+func (r lastResult) LastInsertId() (int64, error) { return int64(r), nil }
+func (lastResult) RowsAffected() (int64, error)   { return 0, nil }
+
+func TestUpsertKeySQL(t *testing.T) {
+	ctx := context.Background()
+	insert := map[Dialect]string{
+		Postgres: `INSERT INTO "public"."keyed" ("id", "code", "rev") VALUES (DEFAULT, $1, $2)`,
+		SQLite:   "INSERT INTO `public`.`keyed` (`code`, `rev`) VALUES (?, ?)",
+		MySQL:    "INSERT INTO `public`.`keyed` (`id`, `code`, `rev`) VALUES (DEFAULT, ?, ?)",
+		MariaDB:  "INSERT INTO `public`.`keyed` (`id`, `code`, `rev`) VALUES (DEFAULT, ?, ?)",
+	}
+	for _, c := range []struct {
+		d          Dialect
+		do, by, no string
+	}{
+		{Postgres, ` ON CONFLICT ("code") DO UPDATE SET "code" = EXCLUDED."code", "rev" = "public"."keyed"."rev" + 1 RETURNING "id"`, ` ON CONFLICT ("id") DO NOTHING`, ` ON CONFLICT ("code") DO NOTHING RETURNING "id"`},
+		{SQLite, " ON CONFLICT (`code`) DO UPDATE SET `code` = EXCLUDED.`code`, `rev` = `public`.`keyed`.`rev` + 1 RETURNING `id`", " ON CONFLICT (`id`) DO NOTHING", " ON CONFLICT (`code`) DO NOTHING RETURNING `id`"},
+		{MySQL, " AS goichi_new ON DUPLICATE KEY UPDATE `code` = goichi_new.`code`, `rev` = `public`.`keyed`.`rev` + 1, `id` = LAST_INSERT_ID(`public`.`keyed`.`id`)", "", " ON DUPLICATE KEY UPDATE `id` = LAST_INSERT_ID(`public`.`keyed`.`id`)"},
+		{MariaDB, " ON DUPLICATE KEY UPDATE `code` = VALUES(`code`), `rev` = `public`.`keyed`.`rev` + 1, `id` = LAST_INSERT_ID(`public`.`keyed`.`id`)", "", " ON DUPLICATE KEY UPDATE `id` = LAST_INSERT_ID(`public`.`keyed`.`id`)"},
+	} {
+		q := &captured{}
+		db := New(q, c.d)
+		_ = Upsert(ctx, db, &upsertKeyed{Code: "a"}, OnConflict("code").DoUpdate("code"))
+		if q.query != insert[c.d]+c.do {
+			t.Errorf("%s\n got %s\nwant %s", c.d, q.query, insert[c.d]+c.do)
+		}
+		_ = Upsert(ctx, db, &upsertKeyed{Code: "a"}, OnConflict("code").DoNothing())
+		if q.query != insert[c.d]+c.no {
+			t.Errorf("%s\n got %s\nwant %s", c.d, q.query, insert[c.d]+c.no)
+		}
+		if c.by != "" {
+			if _ = Upsert(ctx, db, &upsertKeyed{ID: 5, Code: "a"}, OnConflict().DoNothing()); !strings.HasSuffix(q.query, c.by) {
+				t.Errorf("%s by the primary key: %s", c.d, q.query)
+			}
+		}
+	}
+	q := &lastID{id: 41}
+	v := upsertKeyed{Code: "a"}
+	if err := Upsert(ctx, New(q, MySQL), &v, OnConflict("code").DoUpdate("code")); err != nil || v.ID != 41 {
+		t.Error(v, err)
+	}
+	q.id, v = 0, upsertKeyed{Code: "a"}
+	if err := Upsert(ctx, New(q, MySQL), &v, OnConflict("code").DoUpdate("code")); err != errNoKey || v.ID != 0 {
+		t.Error(v, err)
+	}
+}
+
+func TestFindConflict(t *testing.T) {
+	m, _ := modelOf(reflect.TypeFor[opd]())
+	row := rowsOf(opd{Hospcode: "1", VN: "a", Email: "A@x", Note: "n"})[0]
+	for i, want := range []string{
+		"",
+		`SELECT "id" FROM "public"."opd" WHERE "hospcode" = $1 AND "vn" = $2`,
+		`SELECT "id" FROM "public"."opd" WHERE lower("email") = lower($1)`,
+		`SELECT "id" FROM "public"."opd" WHERE "note" = $1 AND (note <> '')`,
+	} {
+		if got, values := m.findConflict(Postgres, row, &m.uniques[i]); want != "" && (got != want || len(values) != strings.Count(want, "$")) {
+			t.Errorf("%s %v", got, values)
+		}
+	}
+	m, _ = modelOf(reflect.TypeFor[nullable]())
+	if got, values := m.findConflict(Postgres, rowsOf(nullable{})[0], &m.uniques[1]); got != `SELECT "id" FROM "n" WHERE "email" IS NULL` || len(values) != 0 {
+		t.Error(got, values)
 	}
 }

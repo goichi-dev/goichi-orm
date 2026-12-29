@@ -52,9 +52,14 @@ struct with the table.
 | `db.Where("hosp = ?", h).Find(&list)` | `list, err := db.From[Patient]().Where("hosp = ?", h).All(ctx)` |
 | `.Where(...).First(&p)` | `p, err := db.From[Patient]().Where(...).First(ctx)` |
 | `.Order("id DESC").Limit(20).Offset(40)` | `.OrderBy("id DESC").Limit(20).Offset(40)`, or `.Page(ctx, 3, 20)` |
+| `.Order(clause.OrderBy{Expression: clause.Expr{SQL: "id = ?, name", Vars: []any{x}, WithoutParentheses: true}})` | `.OrderExpr("id = ?", x).OrderBy("name")` |
+| `.Order("COALESCE(updated_at, created_at) DESC, id")` | `.OrderExpr("COALESCE(updated_at, created_at) DESC").OrderBy("id")` |
 | `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsFold("name", text)`, where a `%` in the text matches itself |
 | `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
 | `db.Create(&p)` | `db.Insert(ctx, &p)` |
+| `db.Model(&Patient{}).Create(map[string]any{"name": n, "seen_at": gorm.Expr("NOW()")})` | `db.InsertValues[Patient](ctx, map[string]any{"name": n, "seen_at": orm.Expr("NOW()")})` |
+| `db.Table(name).Create(&line)` | `db.From[Line]().Table(name, "lab_orders", "xray_orders").Insert(ctx, &line)`, or `.InsertValues(ctx, map[string]any{...})` |
+| `db.Clauses(clause.Insert{Modifier: "IGNORE"}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoNothing())`. `IGNORE` also hides a value that does not fit and a missing foreign key; here those are errors |
 | `db.CreateInBatches(rows, 100)` | `db.InsertAll(ctx, rows)` |
 | `db.Save(&p)` | `db.Update(ctx, &p, orm.All)`; it does not insert a row that is missing |
 | `db.Model(&p).Select("name").Updates(p)` | `db.Update(ctx, &p, "name")` |
@@ -63,7 +68,7 @@ struct with the table.
 | `db.Delete(&Patient{}, 7)` | `db.Delete(ctx, &Patient{ID: 7})` |
 | `db.Where(...).Delete(&Patient{})` | `db.From[Patient]().Where(...).Delete(ctx)` |
 | `db.Clauses(clause.OnConflict{...}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoUpdate("name"))` |
-| `db.Where(Device{Code: c}).Assign(d).FirstOrCreate(&d)` | `db.Upsert(ctx, &d, orm.OnConflict("code").DoUpdate("active"))`, or `.DoNothing()` for `Attrs`; read the row after it for its key |
+| `db.Where(Device{Code: c}).Assign(d).FirstOrCreate(&d)` | `db.Upsert(ctx, &d, orm.OnConflict("code").DoUpdate("active"))`, or `.DoNothing()` for `Attrs`; `d` then has the key of the row, and its other fields need a `Find` |
 | `db.Model(&Visit{}).Select("hosp, COUNT(*) AS n").Group("hosp").Having("COUNT(*) > ?", 9).Scan(&rows)` | `rows, err := db.From[Visit]().GroupBy("hosp").Having("COUNT(*) > ?", 9).Into[Row](ctx, "COUNT(*) AS n")` |
 | `db.Model(&Visit{}).Distinct().Pluck("hn", &hns)` | `hns, err := db.From[Visit]().Into[string](ctx, "DISTINCT hn")` |
 | `tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s)` | `s, err := tx.From[Stock]().Eq("code", c).ForUpdate().One(ctx)` |

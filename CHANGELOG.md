@@ -11,9 +11,18 @@ version is bumped for breaking changes.
 
 - PgBouncer 1.21 or later in transaction mode is supported and tested: see [Behind PgBouncer](docs/running.md#behind-pgbouncer) for what the
   driver needs.
+- `InsertValues` writes a row from a map, in which `orm.Expr` computes a value: `db.InsertValues[Visit](ctx, map[string]any{"seen_at":
+  orm.Expr("NOW()")})`.
+- `Insert` and `InsertValues` after `From` and `Table` write to the table that was picked.
+- `OrderExpr` sorts by an expression with values: `q.OrderExpr("id = ?", otherID).OrderBy("name")`.
+- `Upsert` gives an empty UUID key a new one, as `Insert` does, when the conflict key is another one.
 
 ### Changed
 
+- `Upsert` reads the primary key of the row back into the struct when the conflict key is another one. Before, a struct with a UUID
+  key kept the one it was sent with, which no row had after a conflict, and a numbered key stayed 0. `DoNothing` runs a second query
+  for it. `UpsertAll` is as before.
+- Such an `Upsert` in a `Batch` on D1 is an error, as a batch cannot read. Use `UpsertAll`.
 - On Postgres a `SET` in a migration lasts to the end of its file, not for the files after it. Those already depended on
   which files ran together. MySQL, MariaDB and SQLite are as before.
 - On Postgres a migration with `-- orm:no-transaction` needs a second connection, which holds the lock. With a `*sql.Conn` or a pool

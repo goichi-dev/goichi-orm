@@ -32,6 +32,8 @@ var (
 	// orm:"version" when the row was changed or deleted since it was read. Read
 	// it again and decide: a 409 in an API.
 	ErrStale = errors.New("orm: the row was changed or deleted since it was read")
+
+	errNoKey = errors.New("orm: insert returned no key")
 )
 
 type userKey struct{}
@@ -45,7 +47,7 @@ type userKey struct{}
 // (time.Time, *time.Time, sql.NullTime) is set to now first, and CreatedBy and UpdatedBy to the user
 // given with WithUser. A zero version (orm:"version") is set to 1.
 func Insert[T any](ctx context.Context, db *DB, v *T) error {
-	m, err := modelOf(reflect.TypeFor[T]())
+	m, err := modelIn[T](db)
 	if err != nil {
 		return err
 	}
@@ -93,7 +95,7 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 			if err := rows.Err(); err != nil {
 				return db.failed(err)
 			}
-			return errors.New("orm: insert returned no key")
+			return errNoKey
 		}
 		if err := rows.Scan(field.Addr().Interface()); err != nil {
 			return err
@@ -262,14 +264,14 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 	return n, err
 }
 
-// Expression is SQL that computes a value in UpdateWhere; see Expr.
+// Expression is SQL that computes a value in UpdateWhere and InsertValues; see Expr.
 type Expression struct {
 	query string
 	args  []any
 }
 
-// Expr is a value of UpdateWhere's set that the database computes, such as
-// orm.Expr("stock - ?", n) or orm.Expr("NOW()"). query is a constant (see
+// Expr is a value of UpdateWhere's and InsertValues's set that the database computes,
+// such as orm.Expr("stock - ?", n) or orm.Expr("NOW()"). query is a constant (see
 // Unsafe) with ? placeholders for args, which are parameters as everywhere.
 // Anywhere else it is an error.
 func Expr(query constSQL, args ...any) Expression {
@@ -323,10 +325,9 @@ func (e Expression) check(d Dialect) error {
 	return nil
 }
 
-// Value refuses an Expression used outside UpdateWhere, where it would be
-// sent as a value.
+// Value refuses an Expression used elsewhere, where it would be sent as a value.
 func (e Expression) Value() (driver.Value, error) {
-	return nil, errors.New("orm: orm.Expr is only a value of UpdateWhere's set")
+	return nil, errors.New("orm: orm.Expr is only a value of the set of UpdateWhere and InsertValues")
 }
 
 // UpdateWhere sets columns of T's table on the rows matching where and
@@ -351,59 +352,11 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 	if len(set) == 0 {
 		return 0, errors.New("orm: UpdateWhere with nothing to set")
 	}
-	idx := make([]int, 0, len(set)+1)
 	vals := make(map[int]any, len(set)+1)
-	for name, v := range set {
-		ci, err := m.column(name)
-		if err != nil {
-			return 0, err
-		}
-		switch c := m.cols[ci]; {
-		case c.pk:
-			return 0, fmt.Errorf("orm: UpdateWhere cannot change primary key %s", c.name)
-		case ci == m.version:
-			return 0, fmt.Errorf("orm: %s is the version, which goes up by itself", c.name)
-		case c.readOnly:
-			return 0, fmt.Errorf("orm: column %s is read-only", c.name)
-		}
-		if _, dup := vals[ci]; dup {
-			return 0, fmt.Errorf("orm: column %s given twice", m.cols[ci].name)
-		}
-		e, isExpr := v.(Expression)
-		if isExpr {
-			if err := e.check(db.dialect); err != nil {
-				return 0, fmt.Errorf("orm: orm.Expr for column %s: %w", m.cols[ci].name, err)
-			}
-		}
-		idx = append(idx, ci)
-		if m.cols[ci].tag.json && !isExpr {
-			ft := m.typ.FieldByIndex(m.cols[ci].index).Type
-			if v == nil && !slices.Contains(nullableKinds, ft.Kind()) || v != nil && !reflect.TypeOf(v).AssignableTo(ft) {
-				return 0, fmt.Errorf("orm: column %s is JSON of %s; give UpdateWhere that type, not %T", m.cols[ci].name, ft, v)
-			}
-			v = jsonArg{v}
-		}
-		vals[ci] = v
-	}
-	if _, listed := vals[m.updated]; m.updated >= 0 && !listed {
-		idx = append(idx, m.updated)
-		vals[m.updated] = now()
-	}
-	user, hasUser, err := m.userOf(ctx)
+	idx, err := m.mapValues(ctx, db.dialect, "UpdateWhere", set, false, make([]int, 0, len(set)+1), vals)
 	if err != nil {
 		return 0, err
 	}
-	if hasUser && m.updatedBy >= 0 {
-		if _, listed := vals[m.updatedBy]; !listed {
-			idx = append(idx, m.updatedBy)
-		}
-		f := reflect.New(m.typ.FieldByIndex(m.cols[m.updatedBy].index).Type).Elem()
-		if err := setUser(f, user); err != nil {
-			return 0, err
-		}
-		vals[m.updatedBy] = f.Interface()
-	}
-	slices.Sort(idx)
 	d := db.dialect
 	var b strings.Builder
 	all := make([]any, 0, len(idx)+len(args))
@@ -437,6 +390,138 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// mapValues checks the columns and values of set for who, puts them in vals with
+// those that are set by themselves, and returns idx with the columns in the order of
+// the struct. The caller makes idx and vals, so that they need not be on the heap.
+func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[string]any, inserting bool, idx []int, vals map[int]any) ([]int, error) {
+	for name, v := range set {
+		ci, err := m.column(name)
+		if err != nil {
+			return nil, err
+		}
+		switch c := m.cols[ci]; {
+		case c.pk && !inserting:
+			return nil, fmt.Errorf("orm: %s cannot change primary key %s", who, c.name)
+		case ci == m.version && inserting:
+			return nil, fmt.Errorf("orm: %s is the version, which starts at 1 by itself", c.name)
+		case ci == m.version:
+			return nil, fmt.Errorf("orm: %s is the version, which goes up by itself", c.name)
+		case c.readOnly:
+			return nil, fmt.Errorf("orm: column %s is read-only", c.name)
+		}
+		if _, dup := vals[ci]; dup {
+			return nil, fmt.Errorf("orm: column %s given twice", m.cols[ci].name)
+		}
+		e, isExpr := v.(Expression)
+		if isExpr {
+			if err := e.check(d); err != nil {
+				return nil, fmt.Errorf("orm: orm.Expr for column %s: %w", m.cols[ci].name, err)
+			}
+		}
+		idx = append(idx, ci)
+		if m.cols[ci].tag.json && !isExpr {
+			ft := m.typ.FieldByIndex(m.cols[ci].index).Type
+			if v == nil && !slices.Contains(nullableKinds, ft.Kind()) || v != nil && !reflect.TypeOf(v).AssignableTo(ft) {
+				return nil, fmt.Errorf("orm: column %s is JSON of %s; give %s that type, not %T", m.cols[ci].name, ft, who, v)
+			}
+			v = jsonArg{v}
+		}
+		vals[ci] = v
+	}
+	for _, ci := range [...]int{m.created, m.updated} {
+		if _, listed := vals[ci]; ci >= 0 && !listed && (inserting || ci == m.updated) {
+			idx = append(idx, ci)
+			vals[ci] = now()
+		}
+	}
+	user, hasUser, err := m.userOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, ci := range [...]int{m.createdBy, m.updatedBy} {
+		if ci < 0 || !hasUser || !inserting && ci == m.createdBy {
+			continue
+		}
+		if _, listed := vals[ci]; !listed {
+			idx = append(idx, ci)
+		}
+		f := reflect.New(m.typ.FieldByIndex(m.cols[ci].index).Type).Elem()
+		if err := setUser(f, user); err != nil {
+			return nil, err
+		}
+		vals[ci] = f.Interface()
+	}
+	slices.Sort(idx)
+	return idx, nil
+}
+
+// InsertValues writes a new row of T's table with the columns in set, for a row
+// that has a value the database computes, or whose other columns are the
+// database's to fill. A column that is not in set gets its default, or NULL, and
+// one that can have neither is the database's error. orm.Expr computes a value,
+// such as orm.Expr("NOW()"). What may be in set is as for UpdateWhere, and the
+// primary key too, except a zero one: leave out a key that the database numbers.
+// A UUID key that is left out gets a new one, and any other is an error.
+// CreatedAt and UpdatedAt are set to now unless set lists them, CreatedBy and
+// UpdatedBy as in Insert, and a version to 1. The key is not read back; Insert
+// does that. Do not fill set with whatever names a request holds: the client would
+// choose which columns to write, the primary key among them.
+func InsertValues[T any](ctx context.Context, db *DB, set map[string]any) error {
+	m, err := modelIn[T](db)
+	if err != nil {
+		return err
+	}
+	if len(set) == 0 {
+		return errors.New("orm: InsertValues with no values")
+	}
+	vals := make(map[int]any, len(set)+4)
+	idx, err := m.mapValues(ctx, db.dialect, "InsertValues", set, true, make([]int, 0, len(set)+4), vals)
+	if err != nil {
+		return err
+	}
+	if m.version >= 0 {
+		idx = append(idx, m.version)
+		vals[m.version] = 1
+	}
+	for _, ci := range m.pk {
+		c := &m.cols[ci]
+		switch v, listed := vals[ci]; {
+		case listed && (v == nil || reflect.ValueOf(v).IsZero()):
+			return fmt.Errorf("orm: primary key %s of %s is empty", c.name, m.typ)
+		case listed || ci == m.autoPK || c.readOnly || c.tag.def != "":
+		case ci == m.uuidPK:
+			f := reflect.New(m.typ.FieldByIndex(c.index).Type).Elem()
+			setNewUUID(f)
+			idx = append(idx, ci)
+			vals[ci] = f.Interface()
+		default:
+			return fmt.Errorf("orm: InsertValues needs primary key %s of %s", c.name, m.typ)
+		}
+	}
+	slices.Sort(idx)
+	var b, row strings.Builder
+	all := make([]any, 0, len(idx))
+	b.WriteString("INSERT INTO ")
+	b.WriteString(m.quoted.in(db.dialect))
+	for i, ci := range idx {
+		b.WriteString([...]string{", ", " ("}[btoi(i == 0)])
+		b.WriteString(m.cols[ci].quoted.in(db.dialect))
+		if i > 0 {
+			row.WriteString(", ")
+		}
+		if e, ok := vals[ci].(Expression); ok {
+			row.WriteString("(" + e.query + ")")
+			all = append(all, e.args...)
+			continue
+		}
+		row.WriteByte('?')
+		all = append(all, Array(vals[ci]))
+	}
+	b.WriteString(") VALUES (" + row.String() + ")")
+	_, err = db.Exec(ctx, constSQL(b.String()), all...)
+	return err
 }
 
 // Delete removes v's row, found by primary key, and returns the number of
@@ -488,7 +573,7 @@ func DeleteWhere[T any](ctx context.Context, db *DB, where constSQL, args ...any
 }
 
 // WithUser returns a context that says who makes the changes run with it, for
-// structs with fields named CreatedBy and UpdatedBy: Insert, InsertAll and
+// structs with fields named CreatedBy and UpdatedBy: Insert, InsertAll, InsertValues and
 // Upsert write user to both, Update and UpdateWhere to UpdatedBy, whatever the
 // struct or map holds, so a name sent in a request cannot pass for another.
 // The fields may hold text, an integer or a UUID; a user they cannot hold is an
@@ -742,7 +827,7 @@ func (m *model) changed(res sql.Result, err error) (int64, error) {
 }
 
 // filledFields are the versions that Update raised in the structs of a transaction
-// and the keys that Insert read back into them. Undone, they must go back: the
+// and the keys that Insert and Upsert read back into them. Undone, they must go back: the
 // database gives the same version, and SQLite the same key, to the next writer,
 // whose row an Update with this struct would then change.
 type filledFields struct {
@@ -753,7 +838,11 @@ type filledFields struct {
 type filledField struct {
 	field   reflect.Value
 	was, is uint64
+	key     *filledKey
 }
+
+// filledKey is for a key that is not an integer.
+type filledKey struct{ was, is reflect.Value }
 
 func intOf(f reflect.Value) uint64 {
 	if f.CanInt() {
@@ -770,6 +859,21 @@ func (l *filledFields) add(f reflect.Value, was uint64) {
 	}
 }
 
+func (l *filledFields) addKey(f, was reflect.Value) {
+	if l == nil {
+		return
+	}
+	if isInteger(f.Kind()) {
+		l.add(f, intOf(was))
+		return
+	}
+	is := reflect.New(f.Type()).Elem()
+	is.Set(f)
+	l.mu.Lock()
+	l.list = append(l.list, filledField{field: f, key: &filledKey{was: was, is: is}})
+	l.mu.Unlock()
+}
+
 func (l *filledFields) len() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -783,6 +887,10 @@ func (l *filledFields) undo(keep int) {
 	defer l.mu.Unlock()
 	for _, v := range slices.Backward(l.list[keep:]) {
 		switch {
+		case v.key != nil:
+			if reflect.DeepEqual(v.field.Interface(), v.key.is.Interface()) {
+				v.field.Set(v.key.was)
+			}
 		case intOf(v.field) != v.is:
 		case v.field.CanInt():
 			v.field.SetInt(int64(v.was))

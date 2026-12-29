@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -70,26 +71,36 @@ func (c *Conflict) DoNothing() *Conflict {
 // orm:"unique=group", or Indexes()); anything
 // else is an error before SQL is sent, with the keys that exist. On MySQL and
 // MariaDB, where any unique key can trigger the update, a struct with more
-// than one unique key that rows could collide on is an error too. Keys the
-// database gives are not read back.
+// than one unique key that rows could collide on is an error too.
+//
+// When the conflict key is not the primary key, the primary key of the row is
+// read back into v: the new one, or that of the row that was there. Only the
+// key is: after an update or DoNothing the other fields of v are what you
+// gave, not the row. DoNothing asks for it with a second query, by the conflict
+// key, and it is an error when that finds no row. An empty UUID key gets a new
+// one first, as in Insert. In a Batch, which cannot read, it is an error; use
+// UpsertAll. The row that was there can be someone else's: when the values of the
+// conflict key come from a request, have the owner in the key too.
 func Upsert[T any](ctx context.Context, db *DB, v *T, c *Conflict) error {
 	if v == nil {
 		return errors.New("orm: Upsert of a nil pointer")
 	}
-	return upsert[T](ctx, db, []reflect.Value{reflect.ValueOf(v).Elem()}, c)
+	return upsert[T](ctx, db, []reflect.Value{reflect.ValueOf(v).Elem()}, c, true)
 }
 
 // UpsertAll is Upsert for many rows, split and run in one transaction as
-// InsertAll does. Two rows with the same conflict key are an error.
+// InsertAll does. Two rows with the same conflict key are an error. Keys are
+// not read back, so an empty UUID key is an error, and after a conflict a key in
+// rows can be one that no row has.
 func UpsertAll[T any](ctx context.Context, db *DB, rows []T, c *Conflict) error {
 	rvs := make([]reflect.Value, len(rows))
 	for i := range rows {
 		rvs[i] = reflect.ValueOf(&rows[i]).Elem()
 	}
-	return upsert[T](ctx, db, rvs, c)
+	return upsert[T](ctx, db, rvs, c, false)
 }
 
-func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflict) error {
+func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflict, readKey bool) error {
 	m, err := modelOf(reflect.TypeFor[T]())
 	if err != nil {
 		return err
@@ -109,6 +120,9 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 		if err := stampInsert(m, rv, at, user, hasUser); err != nil {
 			return err
 		}
+		if readKey && m.uuidPK >= 0 {
+			continue
+		}
 		if err := m.checkKey(rv, true); err != nil {
 			return fmt.Errorf("row %d: %w", i, err)
 		}
@@ -116,6 +130,11 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 	target, err := m.conflictTarget(db.dialect, c, rows)
 	if err != nil {
 		return err
+	}
+	if readKey = readKey && !target.pk; !readKey && m.uuidPK >= 0 {
+		if err := m.checkKey(rows[0], true); err != nil {
+			return err
+		}
 	}
 	set, err := m.conflictSet(c, target)
 	if err != nil {
@@ -128,7 +147,142 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 	if on.where, err = indexWhere(db.dialect, on.where); err != nil {
 		return fmt.Errorf("orm: %s: %w", target.name, err)
 	}
-	return m.insertChunks(ctx, db, func(i int) reflect.Value { return rows[i] }, len(rows), m.conflictSQL(db.dialect, &on, set))
+	suffix := m.conflictSQL(db.dialect, &on, set)
+	if readKey {
+		return upsertKey[T](ctx, db, m, rows[0], &on, suffix, c.nothing)
+	}
+	return m.insertChunks(ctx, db, func(i int) reflect.Value { return rows[i] }, len(rows), suffix)
+}
+
+// upsertKey sends one row and reads the primary key of the row it became, or
+// met, into rv.
+func upsertKey[T any](ctx context.Context, db *DB, m *model, rv reflect.Value, target *uniqueKey, suffix string, nothing bool) error {
+	if db.batch != nil {
+		return fmt.Errorf("orm: Upsert reads back the key of %s, which a batch cannot do when the conflict key is %s; use UpsertAll, which does not", m.typ, m.describe(*target))
+	}
+	if nothing && db.dialect.kind != kindMySQL {
+		for _, p := range target.parts {
+			if col := &m.cols[p.col]; col.readOnly || m.leftOut(rv, p.col) {
+				return fmt.Errorf("orm: the database gives column %s its value, so the row that DoNothing keeps could not be found by %s; set it, or use UpsertAll, which reads no key back", col.name, m.describe(*target))
+			}
+		}
+	}
+	was := make([]reflect.Value, len(m.pk))
+	for i, ci := range m.pk {
+		was[i] = reflect.New(m.typ.FieldByIndex(m.cols[ci].index).Type).Elem()
+		was[i].Set(rv.FieldByIndex(m.cols[ci].index))
+	}
+	m.newKey(rv)
+	d := db.dialect
+	var b strings.Builder
+	values := make([]any, 0, len(m.writes))
+	m.insertRows(d, &b, func(int) reflect.Value { return rv }, 0, 1, &values)
+	if d.kind == kindMySQL {
+		id := m.cols[m.autoPK].quoted.in(d)
+		if nothing {
+			suffix = " ON DUPLICATE KEY UPDATE "
+		} else {
+			suffix += ", "
+		}
+		b.WriteString(suffix + id + " = LAST_INSERT_ID(" + m.quoted.in(d) + "." + id + ")")
+		res, err := db.run(ctx, b.String(), values)
+		if err != nil {
+			return err
+		}
+		n, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errNoKey
+		}
+		field := rv.FieldByIndex(m.cols[m.autoPK].index)
+		if err := setInt(field, n); err != nil {
+			return err
+		}
+		db.filled.add(field, 0)
+		return nil
+	}
+	b.WriteString(suffix)
+	b.WriteString(" RETURNING ")
+	m.writeKeyNames(d, &b)
+	find, by := "", []any(nil)
+	if nothing {
+		find, by = m.findConflict(d, rv, target)
+	}
+	// A row that was there for the INSERT can be gone for the SELECT, once.
+	for range 2 {
+		rows, err := db.query(ctx, b.String(), values)
+		if err != nil {
+			return err
+		}
+		row, err := one[T](db, rows)
+		if errors.Is(err, sql.ErrNoRows) && nothing {
+			if rows, err = db.query(ctx, find, by); err != nil {
+				return err
+			}
+			row, err = one[T](db, rows)
+		}
+		switch {
+		case err == nil:
+			got := reflect.ValueOf(&row).Elem()
+			for i, ci := range m.pk {
+				field := rv.FieldByIndex(m.cols[ci].index)
+				field.Set(got.FieldByIndex(m.cols[ci].index))
+				db.filled.addKey(field, was[i])
+			}
+			return nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		case !nothing:
+			return errNoKey
+		}
+	}
+	return fmt.Errorf("orm: DoNothing kept a row, and no row has the values of %s that were sent, so its key is not known; the column may round or change them; use UpsertAll, which reads no key back", m.describe(*target))
+}
+
+func (m *model) writeKeyNames(d Dialect, b *strings.Builder) {
+	for i, ci := range m.pk {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(m.cols[ci].quoted.in(d))
+	}
+}
+
+// findConflict is the query for the primary key of the row that rv meets on target.
+func (m *model) findConflict(d Dialect, rv reflect.Value, target *uniqueKey) (string, []any) {
+	var b strings.Builder
+	var values []any
+	b.WriteString("SELECT ")
+	m.writeKeyNames(d, &b)
+	b.WriteString(" FROM ")
+	b.WriteString(m.quoted.in(d))
+	b.WriteString(" WHERE ")
+	for i, p := range target.parts {
+		if i > 0 {
+			b.WriteString(" AND ")
+		}
+		c := &m.cols[p.col]
+		f := rv.FieldByIndex(c.index)
+		if _, null := keyValue(f); null {
+			b.WriteString(c.quoted.in(d) + " IS NULL")
+			continue
+		}
+		values = append(values, c.arg(f))
+		if p.fn == "" {
+			b.WriteString(c.quoted.in(d) + " = ")
+			writePlaceholder(d, &b, len(values))
+			continue
+		}
+		b.WriteString(p.fn + "(" + c.quoted.in(d) + ") = " + p.fn + "(")
+		writePlaceholder(d, &b, len(values))
+		b.WriteByte(')')
+	}
+	if target.where != "" {
+		b.WriteString(" AND (" + target.where + ")")
+	}
+	return b.String(), values
 }
 
 func (m *model) conflictTarget(d Dialect, c *Conflict, rows []reflect.Value) (*uniqueKey, error) {
