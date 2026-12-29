@@ -118,6 +118,10 @@ func readsOnly(d Dialect, q string) error {
 			i = after
 		case c == '$' && pg && starts(i):
 			if after, ok := skipDollarQuote(q, i); ok {
+				if i == end {
+					// Versions of Postgres differ in whether a quote starts here, and what is in it could be another statement.
+					return fmt.Errorf("%w: a dollar quote without a space before it", ErrReadOnly)
+				}
 				i, end = after, after
 				continue
 			}

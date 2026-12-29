@@ -94,6 +94,11 @@ func TestReadOnlyStatements(t *testing.T) {
 }
 
 func TestReadOnlyWordAfterParameter(t *testing.T) {
+	for _, s := range []string{"SELECT 1$a$; DELETE FROM visit; $a$", "SELECT $1$a$; DELETE FROM visit; $a$", "SELECT $$a$$$$; DELETE FROM visit; $$", "SELECT 1$a$'$a$ INTO t -- '"} {
+		if err := readsOnly(Postgres, s); !errors.Is(err, ErrReadOnly) {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
 	if err := readsOnly(Postgres, "SELECT $1INTO backup"); !errors.Is(err, ErrReadOnly) {
 		t.Error(err)
 	}
@@ -144,7 +149,7 @@ func FuzzReadOnly(f *testing.F) {
 		"SELECT 1", "SELECT 'x; DELETE FROM a'", "SELECT 1; DELETE FROM a", "SELECT $$;$$, 1", "SELECT $a$ $$; $a$",
 		"SELECT E'\\'; DELETE FROM a; --'", "SELECT 1 -- ;\nFROM a", "SELECT /* /* */ ; */ 1", "SELECT `a;b` FROM t # ;\n",
 		"WITH d AS (DELETE FROM a RETURNING *) SELECT * FROM d", "SELECT \"x\"\"; DELETE\" FROM a", "SELECT 'a\\'; DELETE FROM b; -- '",
-		"SELECT 1--1;\nDELETE FROM a", "EXPLAIN ANALYZE SELECT 1", "SELECT * FROM a FOR UPDATE",
+		"SELECT 1$a$; DELETE FROM a; $a$", "SELECT $1$a$; $a$", "SELECT $$a$$$$; $$", "SELECT 1--1;\nDELETE FROM a", "EXPLAIN ANALYZE SELECT 1", "SELECT * FROM a FOR UPDATE",
 	} {
 		f.Add(s, true)
 		f.Add(s, false)
