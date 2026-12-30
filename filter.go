@@ -424,6 +424,8 @@ type term struct {
 	column string
 	desc   bool
 	thai   bool
+	// pages is set in the order of a Keyset.
+	pages bool
 	// at sorts by the column read at this place, counted from 1, and not by name.
 	at   int
 	expr *orderExpr

@@ -7,6 +7,19 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `Join`, `LeftJoin`, `RightJoin` and `CrossJoin` after `From`, and `As` to name its table:
+  `db.From[Patient]().As("p").Join[Admission]("a", "a.patient_id = p.id").Select[Row](ctx, "p.hn, a.ward")`. A misspelt column, a
+  join without a condition and a NULL that the result cannot hold are errors before anything is sent. See
+  [Several tables](docs/from.md#several-tables).
+- `WhereIf` leaves a condition out when its first argument is false: `q.WhereIf(name != "", "name = ?", name)`.
+
+### Deprecated
+
+- `Into` and `IntoOne` after `From` are now `Select` and `Get`, as in `db.Select` and `db.Get`: `q.Select[Row](ctx, "hosp, COUNT(*) AS n")`.
+  The old names still work in this version. v0.11.0 removes them.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added

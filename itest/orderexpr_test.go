@@ -85,8 +85,8 @@ func TestOrderExpr(t *testing.T) {
 				got = append(got, part...)
 			}
 			same("Page", got, nil)
-			got, err = c.q.Limit(40).Into[sorted](ctx, "id, name")
-			same("Into", got, err)
+			got, err = c.q.Limit(40).Select[sorted](ctx, "id, name")
+			same("Select", got, err)
 			if first, err := c.q.First(ctx); err != nil || first.ID != want[0].ID {
 				t.Errorf("%s, First: %v %v", name, first, err)
 			}

@@ -113,6 +113,8 @@ type DB struct {
 	batch *batch
 	// named is the model of the table that Table.Table picked, for one call.
 	named *model
+	// on is the condition of its last join.
+	on *joinOn
 	// filled is shared like ended, and nil outside Tx.
 	filled *filledFields
 }

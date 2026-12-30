@@ -405,7 +405,7 @@ func TestD1BatchFrom(t *testing.T) {
 		}, "changed no row"},
 		"On":                    {func(b *orm.DB) error { _, err := q.Eq("code", "q").On(b.MustChange()).Delete(ctx); return err }, "changed no row"},
 		"All":                   {func(b *orm.DB) error { _, err := b.From[batchStock]().All(ctx); return err }, "only writes"},
-		"IntoOne":               {func(b *orm.DB) error { _, err := b.From[batchStock]().IntoOne[int](ctx, "COUNT(*)"); return err }, "only writes"},
+		"Get":                   {func(b *orm.DB) error { _, err := b.From[batchStock]().Get[int](ctx, "COUNT(*)"); return err }, "only writes"},
 		"TxRetry":               {func(b *orm.DB) error { return b.TxRetry(ctx, 2, func(*orm.DB) error { return nil }) }, "no transactions"},
 		"MustChange of SELECT":  {exec("SELECT 1"), "this statement changes no row"},
 		"MustChange of PRAGMA":  {exec("PRAGMA foreign_keys = 0"), "this statement changes no row"},

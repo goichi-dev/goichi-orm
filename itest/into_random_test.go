@@ -57,13 +57,13 @@ func (a anyQuery) askInto(ctx context.Context, r *rand.Rand, want []anyRow) erro
 
 	if len(a.by) > 0 {
 		q := a.q.GroupBy("name")
-		if _, err := q.Into[anyRow](ctx, "COUNT(*) AS id"); err == nil || !strings.Contains(err.Error(), "cannot sort by") {
+		if _, err := q.Select[anyRow](ctx, "COUNT(*) AS id"); err == nil || !strings.Contains(err.Error(), "cannot sort by") {
 			return fmt.Errorf("groups in an order they do not have: %v", err)
 		}
 		return nil
 	}
 
-	got, err := a.q.IntoOne[anyGroup](ctx, "COUNT(*) AS n, COALESCE(SUM(score), 0) AS s")
+	got, err := a.q.Get[anyGroup](ctx, "COUNT(*) AS n, COALESCE(SUM(score), 0) AS s")
 	if err != nil || got.all() != sum.all() {
 		return fmt.Errorf("a total gives %s, want %s: %w", got.all(), sum.all(), err)
 	}
@@ -88,7 +88,7 @@ func (a anyQuery) askInto(ctx context.Context, r *rand.Rand, want []anyRow) erro
 	}
 	q = q.Having("COUNT(*) >= ?", least).OrderBy("n DESC")
 	rows, err := pages(1+r.IntN(9), func(size, skip int) ([]anyGroup, error) {
-		return q.Limit(size).Offset(skip).Into[anyGroup](ctx, "COUNT(*) AS n, SUM(score) AS s")
+		return q.Limit(size).Offset(skip).Select[anyGroup](ctx, "COUNT(*) AS n, SUM(score) AS s")
 	})
 	if err != nil {
 		return err
@@ -102,7 +102,7 @@ func (a anyQuery) askInto(ctx context.Context, r *rand.Rand, want []anyRow) erro
 
 	if len(columns) == 3 {
 		rows, err := pages(1+r.IntN(9), func(size, skip int) ([]anyGroup, error) {
-			return a.q.OrderBy("ok").Limit(size).Offset(skip).Into[anyGroup](ctx, "DISTINCT rank_no, ok, age")
+			return a.q.OrderBy("ok").Limit(size).Offset(skip).Select[anyGroup](ctx, "DISTINCT rank_no, ok, age")
 		})
 		if err != nil {
 			return err
@@ -117,7 +117,7 @@ func (a anyQuery) askInto(ctx context.Context, r *rand.Rand, want []anyRow) erro
 		Twice float64
 	}
 	half, err := pages(1+r.IntN(20), func(size, skip int) ([]twice, error) {
-		return a.q.OrderBy("twice").Limit(size).Offset(skip).Into[twice](ctx, "id, score * ? AS twice", 2)
+		return a.q.OrderBy("twice").Limit(size).Offset(skip).Select[twice](ctx, "id, score * ? AS twice", 2)
 	})
 	if err != nil {
 		return err

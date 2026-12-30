@@ -10,13 +10,16 @@ import (
 
 // FuzzTable chains conditions in any order. Every one of them is in the
 // statement, a query made from the same start does not change it, no value is
-// in the SQL, and nothing is changed without a condition.
+// in the SQL, and nothing is changed without a condition. From 128 on dialect starts
+// with a join, whose value stands before the others and which changes nothing at all.
 func FuzzTable(f *testing.F) {
 	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8}, "x", uint8(0))
 	f.Add([]byte{}, "", uint8(1))
 	f.Add([]byte{9, 9, 0}, "name' OR 1=1 --", uint8(2))
 	f.Add([]byte{8, 7, 10, 11}, "-name,id", uint8(3))
 	f.Add([]byte{2}, "\x00", uint8(3))
+	f.Add([]byte{0, 4, 7, 11, 5}, "a' OR s.ward = 'b", uint8(128))
+	f.Add([]byte{}, "`; --", uint8(130))
 	f.Fuzz(func(t *testing.T, steps []byte, input string, dialect uint8) {
 		if len(steps) > 12 {
 			return
@@ -28,6 +31,11 @@ func FuzzTable(f *testing.F) {
 		conds, values := 0, 0
 		text := input + fuzzMark
 		failed, refused := false, false
+		joined := dialect >= 128
+		if joined {
+			q, values = q.As("r").LeftJoin[joinStay]("s", "s.person_id = r.id AND s.ward = ?", text).CrossJoin[joinStay]("x"), 1
+			q = q.WhereIf(false, "r.name = ?", text)
+		}
 		for _, s := range steps {
 			before := q
 			switch s % 14 {
@@ -81,6 +89,15 @@ func FuzzTable(f *testing.F) {
 		} {
 			*c = captured{}
 			err := run.do()
+			if joined && (run.what == "Delete" || run.what == "Update") {
+				if err == nil || c.query != "" {
+					t.Fatalf("%s ran with a join: %v", run.what, err)
+				}
+				continue
+			}
+			if joined && !refused && !failed && (len(c.args) == 0 || c.args[0] != any(text)) {
+				t.Fatalf("%s does not start with the value of the join: %v", run.what, c.args)
+			}
 			if refused {
 				if err == nil || c.query != "" {
 					t.Fatalf("%s searched for a zero byte on SQLite: %v", run.what, err)

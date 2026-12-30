@@ -17,10 +17,10 @@ func TestIntoSQL(t *testing.T) {
 	db.inTx = false
 	q := db.From[listRow]().Eq("name", "a")
 	into := func(q Table[listRow], columns constSQL, args ...any) func() error {
-		return func() error { _, err := q.Into[map[string]any](ctx, columns, args...); return err }
+		return func() error { _, err := q.Select[map[string]any](ctx, columns, args...); return err }
 	}
 	one := func(q Table[listRow], columns constSQL, args ...any) func() error {
-		return func() error { _, err := q.IntoOne[map[string]any](ctx, columns, args...); return err }
+		return func() error { _, err := q.Get[map[string]any](ctx, columns, args...); return err }
 	}
 	by := GroupBy("phone,ok", "name", "phone", "ok")
 	for _, tt := range []struct {
@@ -77,7 +77,7 @@ func TestIntoRefused(t *testing.T) {
 	eqScore.Eq("score", 1)
 	eqText.Eq("id", "12abc")
 	into := func(q Table[listRow], columns constSQL, args ...any) error {
-		_, err := q.Into[map[string]any](ctx, columns, args...)
+		_, err := q.Select[map[string]any](ctx, columns, args...)
 		return err
 	}
 	for what, tt := range map[string]struct {
@@ -92,7 +92,7 @@ func TestIntoRefused(t *testing.T) {
 		"next to a total in a function": {into(q, "phone, COALESCE(ROUND(SUM(score), 2), 0)"), "column phone has many"},
 		"in a CASE":                     {into(g, "CASE WHEN COUNT(*) > 1 THEN phone END AS p"), "column phone has many"},
 		"in any function":               {into(g, "HEX(phone) AS p, COUNT(*)"), "column phone has many"},
-		"in a total of your own":        {into(g, "MY_TOTAL(phone)"), "whole query for Select"},
+		"in a total of your own":        {into(g, "MY_TOTAL(phone)"), "whole query for db.Select"},
 		"in a subquery":                 {into(g, "(SELECT MAX(b.n) FROM b WHERE b.a = list_rows.phone) AS p"), "column phone has many"},
 		"in one of the same table":      {into(g, "(SELECT 1 FROM app.list_rows AS r WHERE LOWER(r.phone) = LOWER(`list_rows`.`phone`)) AS p"), "column phone has many"},
 		"in a Filter":                   {into(g, "CASE WHEN ? THEN 1 END AS p, COUNT(*)", eqScore), "column score has many"},
@@ -132,25 +132,25 @@ func TestIntoRefused(t *testing.T) {
 		"Having alone":                  {into(q.Having("COUNT(*) > 1"), "COUNT(*)"), "needs GroupBy"},
 		"Having with an empty list":     {into(g.Having("COUNT(*) IN (?)", []int{}), "COUNT(*)"), ErrEmptyList.Error()},
 		"GroupBy a typo":                {into(q.GroupBy("nope"), "COUNT(*)"), "not a column"},
-		"GroupBy an expression":         {into(q.GroupBy("LOWER(name)"), "COUNT(*)"), "for Select"},
+		"GroupBy an expression":         {into(q.GroupBy("LOWER(name)"), "COUNT(*)"), "for db.Select"},
 		"GroupBy nothing":               {into(q.GroupBy(""), "COUNT(*)"), "not a column"},
 		"Group of nothing":              {into(q.Group(Group{}), "COUNT(*)"), "orm.GroupBy"},
 		"Group by another":              {into(q.Group(GroupBy("hash", "name")), "COUNT(*)"), ErrGroup.Error()},
 		"Offset alone":                  {into(q.Offset(1), "name"), "needs a Limit"},
-		"IntoOne with Limit":            {second(q.Limit(1).IntoOne[string](ctx, "name")), "takes no Limit"},
+		"Get with Limit":                {second(q.Limit(1).Get[string](ctx, "name")), "takes no Limit"},
 		"an earlier mistake":            {into(q.Limit(0), "name"), "leave Limit out"},
 		"no From":                       {into(Table[listRow]{}, "name"), "comes from DB.From"},
-		"soft delete":                   {second(db.From[softRow]().Into[int](ctx, "id")), "soft delete"},
-		"All of a group":                {second(g.All(ctx)), "are for Into"},
-		"Count of a group":              {second(g.Count(ctx)), "are for Into"},
-		"Delete of a group":             {second(g.Delete(ctx)), "are for Into"},
+		"soft delete":                   {second(db.From[softRow]().Select[int](ctx, "id")), "soft delete"},
+		"All of a group":                {second(g.All(ctx)), "are for Select"},
+		"Count of a group":              {second(g.Count(ctx)), "are for Select"},
+		"Delete of a group":             {second(g.Delete(ctx)), "are for Select"},
 		"Having a column":               {into(g.Having("score > 5"), "COUNT(*)"), "many values in a group"},
 		"Having one next to a total":    {into(g.Having("COUNT(*) > 1 AND score > 5"), "SUM(score) AS score"), "many values in a group"},
 		"Having Filter.Eq":              {into(g.Having("?", eqScore), "COUNT(*)"), "many values in a group"},
 		"Having in any function":        {into(g.Having("INSTR(phone, 'a') > 0"), "COUNT(*)"), "many values in a group"},
 		"Having not in the struct":      {into(g.Having("hosp_name = 'a'"), "COUNT(*) AS n"), `no field for "hosp_name"`},
 		"a rank by a column":            {into(g, "RANK() OVER (ORDER BY score), COUNT(*)"), "many values"},
-		"All with Having":               {second(q.Having("1 = 1").All(ctx)), "are for Into"},
+		"All with Having":               {second(q.Having("1 = 1").All(ctx)), "are for Select"},
 		"a total with ForUpdate":        {into(q.ForUpdate(), "COUNT(*)"), "no row that ForUpdate"},
 		"a group with ForUpdate":        {into(g.ForUpdate(), "COUNT(*)"), "no row that ForUpdate"},
 		"Count with ForUpdate":          {second(q.ForUpdate().Count(ctx)), "does not lock"},
@@ -161,7 +161,7 @@ func TestIntoRefused(t *testing.T) {
 		"NoWait alone":                  {second(q.NoWait().One(ctx)), "add one of them"},
 		"One of all, locked":            {second(db.From[listRow]().ForUpdate().One(ctx)), ErrNoCondition.Error()},
 		"One outside a transaction":     {second(q.ForUpdate().One(ctx)), errLockNoTx.Error()},
-		"Into outside a transaction":    {into(q.ForShare(), "name"), errLockNoTx.Error()},
+		"Select outside a transaction":  {into(q.ForShare(), "name"), errLockNoTx.Error()},
 		"SQLite":                        {second(New(c, SQLite).From[listRow]().Eq("id", 1).ForUpdate().One(ctx)), errNoLock.Error()},
 		"D1":                            {second(New(c, D1).From[listRow]().ForShare().All(ctx)), errNoLock.Error()},
 	} {
@@ -175,7 +175,7 @@ func TestIntoRefused(t *testing.T) {
 	if err := into(g.Having("N > 1 AND COUNT(*) > 1"), "COUNT(*) AS n"); err == nil || err.Error() != "captured" {
 		t.Errorf("Having a name given with AS: %v", err)
 	}
-	if err := second(q.OrderBy("nope").Into[string](ctx, "name")); err == nil || !strings.Contains(err.Error(), "nope") {
+	if err := second(q.OrderBy("nope").Select[string](ctx, "name")); err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Error(err)
 	}
 	if err := second(q.OrderBy("n").All(ctx)); err == nil || !strings.Contains(err.Error(), "not a column") {
@@ -220,7 +220,7 @@ func TestIntoColumns(t *testing.T) {
 		{Postgres, "ROUND(100.0 * COUNT(*) / NULLIF(SUM(id), 0), 2) AS pct", true, "", "pct"},
 		{MariaDB, "GROUP_CONCAT(DISTINCT name ORDER BY name SEPARATOR ', ') AS names", true, "", "names"},
 	} {
-		r, err := m.readColumns(tt.d, tt.text, nil, false)
+		r, _, err := m.readColumns(tt.d, tt.text, nil, false)
 		if err != nil {
 			t.Errorf("%s: %v", tt.text, err)
 			continue
@@ -267,7 +267,7 @@ func TestIntoWords(t *testing.T) {
 		{Postgres, "id AT TIME ZONE uuid, id::time, uuid '7b', CAST(id AS uuid), INTERVAL '1 day'", "id uuid id id"},
 		{MySQL, "id + INTERVAL uuid DAY - INTERVAL 1 DAY, TIME '10:00', EXTRACT(HOUR FROM id), @row", "id uuid id"},
 	} {
-		r, err := m.readColumns(tt.d, tt.text, nil, false)
+		r, _, err := m.readColumns(tt.d, tt.text, nil, false)
 		if err != nil {
 			t.Errorf("%s: %v", tt.text, err)
 			continue
@@ -303,7 +303,7 @@ func TestLockSQL(t *testing.T) {
 			"Limit": func() error { return second(q.Limit(3).All(ctx)) },
 			"First": func() error { return second(q.First(ctx)) },
 			"One":   func() error { return second(q.One(ctx)) },
-			"Into":  func() error { return second(q.Into[string](ctx, "name")) },
+			"Into":  func() error { return second(q.Select[string](ctx, "name")) },
 			"Each": func() error {
 				for _, err := range q.Each(ctx) {
 					return err
@@ -336,14 +336,14 @@ func FuzzIntoColumns(f *testing.F) {
 		if err != nil {
 			return
 		}
-		r, err := m.readColumns(d, text, make([]any, len(p.params)), false)
+		r, _, err := m.readColumns(d, text, make([]any, len(p.params)), false)
 		if err != nil {
 			return
 		}
 		if len(r.names) == 0 || slices.Contains(r.renamed, "") {
 			t.Fatal("a column without a name it was given")
 		}
-		more, err := m.readColumns(d, text+", COUNT(*) AS zq", make([]any, len(p.params)), false)
+		more, _, err := m.readColumns(d, text+", COUNT(*) AS zq", make([]any, len(p.params)), false)
 		if err != nil || !more.totals || more.names[len(more.names)-1] != "zq" || len(more.names) != len(r.names)+1 {
 			t.Fatalf("a total after the list is not seen: %v", err)
 		}

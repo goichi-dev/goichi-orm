@@ -72,6 +72,9 @@ func (e *orderExpr) check(d Dialect, m *model) error {
 	case e.nulls != "" && d.kind == kindMySQL:
 		return fmt.Errorf("%s has no%s; sort by OrderExpr(\"... IS NULL\") first", d, e.nulls)
 	}
+	if _, err := m.checkText(d, text); err != nil {
+		return err
+	}
 	l := &listReader{d: d, m: m, r: &readList{}}
 	all := l.tokens(text)
 	for _, tok := range all {
@@ -86,7 +89,7 @@ func (e *orderExpr) check(d Dialect, m *model) error {
 		return errors.New("there is no column in it, so every row would be alike")
 	}
 	if l.scan(all, true); l.r.totals {
-		return errors.New("a total makes one row of all; use GroupBy and Into")
+		return errors.New("a total makes one row of all; use GroupBy and Select")
 	}
 	return nil
 }

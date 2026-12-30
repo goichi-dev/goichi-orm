@@ -42,7 +42,7 @@ func (l rowLock) sql(d Dialect) (string, error) {
 	return s, nil
 }
 
-// ForUpdate locks the rows that All, Each, First, One or Into reads until the
+// ForUpdate locks the rows that All, Each, First, One or Select reads until the
 // transaction ends: another one that wants to change or lock them waits. Read a
 // row so before a change that depends on what is in it. Outside a transaction it
 // is an error, as the lock would end at once, and so it is on SQLite and D1.

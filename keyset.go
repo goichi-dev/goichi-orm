@@ -89,6 +89,7 @@ func pageOrder(t reflect.Type, sort Order, key []constSQL) (Order, []pageField, 
 			o.terms = append(o.terms, term{column: n, desc: desc})
 		}
 	}
+	o.terms[0].pages = true
 	plan := planFor(t)
 	if plan.err != nil {
 		return Order{}, nil, plan.err

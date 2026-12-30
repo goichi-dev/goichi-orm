@@ -157,12 +157,15 @@ func tableQuery[T any](db *DB, what string, where []Filter) (string, []any, *mod
 		b.WriteString("SELECT " + what + " FROM " + m.quoted.in(db.dialect))
 	}
 	var args []any
+	if db.on != nil {
+		args = db.on.write(db.dialect, &b, m.tables[1:])
+	}
 	word := " WHERE ?"
 	for _, f := range where {
 		if f.Empty() {
 			continue
 		}
-		if err := m.checkFilter(f); err != nil {
+		if err := m.checkFilter(db.dialect, f); err != nil {
 			return "", nil, nil, err
 		}
 		b.WriteString(word)
@@ -183,7 +186,7 @@ func checkAfter(sort Order, where []Filter) error {
 			if c.after == nil || c.after.err != nil {
 				continue
 			}
-			if n := len(c.after.terms); len(sort.terms) < n || !slices.Equal(sort.terms[:n], c.after.terms) {
+			if n := len(c.after.terms); len(sort.terms) < n || !slices.EqualFunc(sort.terms[:n], c.after.terms, sameTerm) {
 				return errAfterOrder
 			}
 		}
@@ -191,15 +194,24 @@ func checkAfter(sort Order, where []Filter) error {
 	return nil
 }
 
+func sameTerm(a, b term) bool {
+	a.pages = b.pages
+	return a == b
+}
+
 // checkFilter compares the values of Eq and the like with the fields of the
 // struct. MySQL would read '12abc' as 12 for an integer column.
-func (m *model) checkFilter(f Filter) error {
+func (m *model) checkFilter(d Dialect, f Filter) error {
+	if err := m.checkJoined(d, f); err != nil {
+		return err
+	}
 	for _, c := range f.conds {
-		ci, ok := m.byName[strings.ToLower(c.column[strings.LastIndexByte(c.column, '.')+1:])]
+		dot := strings.LastIndexByte(c.column, '.')
+		ci, ok := m.lookup(c.column[:max(dot, 0)], c.column[dot+1:])
 		if !c.typed || !ok {
 			continue
 		}
-		t := m.typ.FieldByIndex(m.cols[ci].index).Type
+		t := m.field(ci)
 		for _, v := range c.args {
 			if c.text == likeOp {
 				if valueType(t).Kind() != reflect.String {
@@ -222,10 +234,10 @@ func (m *model) checkFilter(f Filter) error {
 }
 
 // checkFilters is checkFilter for the Filters among args.
-func (m *model) checkFilters(args []any) error {
+func (m *model) checkFilters(d Dialect, args []any) error {
 	for v := range argValues(args) {
 		if f, ok := asFragment(v); ok && f.kind == filterFragment {
-			if err := m.checkFilter(f.filter); err != nil {
+			if err := m.checkFilter(d, f.filter); err != nil {
 				return err
 			}
 		}

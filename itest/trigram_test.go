@@ -72,7 +72,7 @@ func trigramIndex(t *testing.T, db *orm.DB) {
 		t.Errorf("Draft without pg_trgm: %s %v", draft, err)
 	}
 	search := func(q orm.Table[icdRow]) string {
-		codes, err := q.OrderBy("code").Into[string](ctx, "code")
+		codes, err := q.OrderBy("code").Select[string](ctx, "code")
 		if err != nil {
 			t.Error(err)
 		}
@@ -216,7 +216,7 @@ func containsFold(t *testing.T, db *orm.DB) {
 					want = append(want, n)
 				}
 			}
-			got, err := q.table.OrderBy("id").Into[string](ctx, "name")
+			got, err := q.table.OrderBy("id").Select[string](ctx, "name")
 			if err != nil || !slices.Equal(got, want) {
 				t.Errorf("%s %q: got %q %v, want %q", name, text, got, err, want)
 			}

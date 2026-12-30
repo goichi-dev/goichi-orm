@@ -54,7 +54,7 @@ func TestIntoForms(t *testing.T) {
 		q := New(&captured{}, tt.d).From[formRow]().GroupBy("hosp, num, day, meta")
 		check := func(q Table[formRow], columns string, fine bool) {
 			t.Helper()
-			_, err := q.Into[map[string]any](ctx, Unsafe(columns))
+			_, err := q.Select[map[string]any](ctx, Unsafe(columns))
 			if err == nil || fine != (err.Error() == "captured") || !fine && !strings.Contains(err.Error(), " many values in a ") {
 				t.Errorf("%s, %s: %v", tt.d, columns, err)
 			}

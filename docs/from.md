@@ -2,7 +2,7 @@
 
 [goichi-orm](../README.md)
 
-One table at a time needs no SQL:
+Reading and changing rows needs no whole statement, and neither does a [join](#several-tables):
 
 ```go
 type Patient struct {
@@ -62,7 +62,19 @@ _, err = q.Delete(ctx)
   go get -tool github.com/goichi-dev/goichi-orm/cmd/ormvet   # once
   go tool ormvet ./...
   ```
-- All conditions must be met. Without any, `All` reads the whole table, while `One`,
+- `WhereIf` is a `Where` that is left out when its first argument is false, for a search form
+  where any field may be empty:
+
+  ```go
+  q := db.From[Patient]().
+  	Eq("hosp", hosp).
+  	WhereIf(name != "", "name = ?", name).
+  	WhereIf(ward != "", "ward = ?", ward)
+  ```
+
+  Its values are worked out in both cases: `*req.Ward` stops the program when the pointer is nil,
+  so give `req.Ward` itself.
+- All conditions must be met. Without any, also when every `WhereIf` was left out, `All` reads the whole table, while `One`,
   `Update` and `Delete` are `ErrNoCondition`; `Where("1 = 1")` says every row.
 - `Limit` or `Offset` before `Count`, `Exists`, `One`, `Page`, `Update` or `Delete` is an
   error, since they work on every row that meets the conditions.
@@ -157,17 +169,17 @@ units, err := names[Unit](ctx, db, codes)
 
 ## Totals and other columns
 
-`Into` reads what you write between `SELECT` and `FROM` into another struct, or into one
-value a row. `IntoOne` does so for one row, such as a total:
+`Select` reads what you write between `SELECT` and `FROM` into another struct, or into one
+value a row. `Get` does so for one row, such as a total:
 
 ```go
 type Contact struct{ Name, Phone string }
-contacts, err := q.Into[Contact](ctx, "name, COALESCE(phone, ?) AS phone", "-")
-hosps, err := q.Into[string](ctx, "DISTINCT hosp")
+contacts, err := q.Select[Contact](ctx, "name, COALESCE(phone, ?) AS phone", "-")
+hosps, err := q.Select[string](ctx, "DISTINCT hosp")
 
 type Sums struct{ Visits, Price int64 }
 sums, err := db.From[Visit]().Eq("hosp", hosp).
-	IntoOne[Sums](ctx, "COUNT(*) AS visits, COALESCE(SUM(price), 0) AS price")
+	Get[Sums](ctx, "COUNT(*) AS visits, COALESCE(SUM(price), 0) AS price")
 
 type HospTotal struct {
 	Hosp   string
@@ -176,7 +188,7 @@ type HospTotal struct {
 totals, err := db.From[Visit]().Gte("day", from).
 	GroupBy("hosp").Having("COUNT(*) >= ?", 10).
 	OrderBy("visits DESC").Limit(20).
-	Into[HospTotal](ctx, "COUNT(*) AS visits") // hosp is read as well
+	Select[HospTotal](ctx, "COUNT(*) AS visits") // hosp is read as well
 ```
 
 - The columns are a constant, as a condition is, with values in place of `?`. Every one needs a
@@ -192,7 +204,7 @@ totals, err := db.From[Visit]().Gte("day", from).
   `(SELECT n FROM beds WHERE beds.hosp = visits.hosp)`. Without it only the database knows whose
   column it is, and MariaDB and SQLite do not say.
 - A total that you added to the database yourself is known on Postgres only. Elsewhere its query
-  is one for `Select`.
+  is one for `db.Select`.
 - `OrderBy` takes a column, or a name given with `AS`. In groups and with `DISTINCT` it takes only
   what is read. `Limit` adds the rest of the group, or of the columns of `DISTINCT`, to the
   order, so no page repeats a row.
@@ -201,8 +213,69 @@ totals, err := db.From[Visit]().Gte("day", from).
 - On MariaDB a time out of an expression with a value in it comes as text, which a `time.Time`
   does not take: write `CAST(COALESCE(seen, ?) AS DATETIME(6))`.
 
-A `JOIN`, a `UNION` or a longer report is written in SQL and read with
-[`Select`](queries.md#reading-rows); there is no builder for those.
+A `UNION` or a longer report is written in SQL and read with
+[`db.Select`](queries.md#reading-rows), which takes the whole query; there is no builder for those.
+
+## Several tables
+
+```go
+type Row struct {
+	HN   string
+	Name string
+	Ward string
+}
+
+rows, err := db.From[Patient]().As("p").
+	Join[Admission]("a", "a.patient_id = p.id AND a.hosp = ?", hosp).
+	WhereIf(ward != "", "a.ward = ?", ward).
+	OrderBy("p.name").
+	Limit(20).
+	Select[Row](ctx, "p.hn, p.name, a.ward")
+```
+
+`As` names the table of `From`, and the first argument of a join the table that it adds. Neither
+is needed: without `As`, and with `""` in a join, a table goes by its own name, that of its struct.
+Only a table that is there twice needs another one.
+
+```go
+rows, err := db.From[Patient]().
+	Join[Admission]("", "admissions.patient_id = patients.id").
+	Select[Row](ctx, "patients.hn, patients.name, admissions.ward")
+```
+
+| | Rows |
+|---|---|
+| `Join[J](name, on, values...)` | every pair that meets `on` |
+| `LeftJoin[J](name, on, values...)` | those, and the rows before it without a partner, with NULL for `J` |
+| `RightJoin[J](name, on, values...)` | those, and the rows of `J` without a partner, with NULL for the others |
+| `CrossJoin[J](name)` | every row with every row of `J`, for a table of all combinations |
+
+- `Select` reads columns of every table. `All`, `Each`, `First`, `One` and `Page` read those of `T`,
+  and after a `RightJoin`, where a row of `T` can be missing, they are an error.
+- **A patient with two admissions is there twice**, in `All`, `Count` and `Page` too. To ask only
+  whether there is one, use no join:
+  `Where("EXISTS (SELECT 1 FROM admissions a WHERE a.patient_id = patients.id)")`.
+- A column that is misspelt after the name of its table, `p.nmae`, is an error before anything is
+  sent, in conditions, orders and columns. So is a column that two tables have, without the name
+  of its table, in `Eq` and the like, `OrderBy` and `GroupBy`; elsewhere the database says so.
+  Every column you name so needs a field in its struct.
+- An `on` that does not compare the new table with one before it is an error, as every row would
+  meet every other. Where that is meant there is `CrossJoin`.
+- A column that a `LeftJoin` or `RightJoin` can leave NULL is read into a pointer or a `sql.Null`,
+  or as `COALESCE(a.ward, '-') AS ward`. Anything else is an error at once, not on the day of the
+  first row without a partner.
+- After a `LeftJoin` a condition on `J` belongs in `on`. In `Where` it leaves out the rows without
+  a partner, as a `Join` does.
+- `Limit`, `First` and `Page` add the keys of all the tables to the order, or two pages could show
+  the same pair. Where a row has one partner that costs nothing. Where it has many, MariaDB sorts
+  every pair before it gives the first: 57 ms for 60,000 of them, against 0.1 ms on Postgres. For a page
+  of patients use `EXISTS` and no join, and keep the number of pairs small with `Where`.
+- `GroupBy("p.id")` with the whole key of a table allows its other columns next to a total.
+- `As` goes first and the joins before `OrderBy` and `GroupBy`. `Where` can stand anywhere, and a
+  join can be added in an `if`.
+- `Update`, `Delete`, `Insert`, `ForUpdate` and a [`Keyset`](search.md#page-by-page) do not go with a join and are errors. To
+  change rows by what is in another table write a condition with `IN` or `EXISTS`.
+- SQLite has `RIGHT JOIN` since 3.39. There is no `FULL JOIN`, which MySQL and MariaDB do not have.
 
 ## Locking rows
 
@@ -228,7 +301,7 @@ err := db.TxRetry(ctx, 3, func(tx *orm.DB) error {
 | `.NoWait()` | a locked row is `ErrRetry` at once |
 | `.SkipLocked()` | locked rows are left out, for workers that share a queue |
 
-- They go before `All`, `Each`, `First`, `One` or `Into`. Outside a transaction they are an
+- They go before `All`, `Each`, `First`, `One` or `Select`. Outside a transaction they are an
   error, as the lock would end at once, and so they are with a total, a group or `DISTINCT`.
 - On Postgres, a row that was changed while `First` or `Limit` waited for it is looked at again,
   and left out when it no longer meets the conditions: fewer rows come back, or

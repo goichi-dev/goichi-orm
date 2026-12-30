@@ -35,11 +35,11 @@ func TestOrderExpr(t *testing.T) {
 			return all(q.OrderExpr("(SELECT MAX(n) FROM x WHERE x.id = list_rows.id)"))
 		}, `((SELECT MAX(n) FROM x WHERE x.id = list_rows.id))`, nil},
 		{Postgres, func(q Table[listRow]) error {
-			_, err := q.OrderExpr("name = ?", "b").Limit(5).Into[string](ctx, "name")
+			_, err := q.OrderExpr("name = ?", "b").Limit(5).Select[string](ctx, "name")
 			return err
 		}, `(name = $1), "id" LIMIT $2`, []any{"b", 5}},
 		{Postgres, func(q Table[listRow]) error {
-			_, err := q.OrderExpr("list_rows.name = ?", "b").Into[string](ctx, "UPPER(name) AS name")
+			_, err := q.OrderExpr("list_rows.name = ?", "b").Select[string](ctx, "UPPER(name) AS name")
 			return err
 		}, `(list_rows.name = $1)`, []any{"b"}},
 	} {
@@ -76,15 +76,15 @@ func TestOrderExpr(t *testing.T) {
 		{MariaDB, func(q Table[listRow]) error { return all(q.OrderExpr("MAX(age)")) }, "a total"},
 		{MySQL, func(q Table[listRow]) error { return all(q.OrderExpr("age DESC NULLS LAST")) }, "no NULLS LAST"},
 		{Postgres, func(q Table[listRow]) error {
-			_, err := q.GroupBy("name").OrderExpr("name = ?", "b").Into[string](ctx, "")
+			_, err := q.GroupBy("name").OrderExpr("name = ?", "b").Select[string](ctx, "")
 			return err
 		}, "does not go with GroupBy"},
 		{Postgres, func(q Table[listRow]) error {
-			_, err := q.OrderExpr("name = ?", "b").Into[string](ctx, "DISTINCT name")
+			_, err := q.OrderExpr("name = ?", "b").Select[string](ctx, "DISTINCT name")
 			return err
 		}, "does not go with GroupBy"},
 		{MySQL, func(q Table[listRow]) error {
-			_, err := q.OrderExpr("LOWER(name) = ?", "b").Into[string](ctx, "UPPER(name) AS name")
+			_, err := q.OrderExpr("LOWER(name) = ?", "b").Select[string](ctx, "UPPER(name) AS name")
 			return err
 		}, "a name given with AS"},
 	} {

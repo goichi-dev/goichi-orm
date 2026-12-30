@@ -9,7 +9,7 @@
 
 ## Totals and duplicates
 
-For the rows of one table [`GroupBy` and `Into`](from.md#totals-and-other-columns) do without most of the
+For the rows of one table [`GroupBy` and `Select`](from.md#totals-and-other-columns) do without most of the
 SQL. For more, write the SQL, and read it into a struct of the columns it returns. A `Filter` goes after `HAVING` as it does
 after `WHERE`:
 
