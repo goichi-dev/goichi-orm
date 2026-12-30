@@ -244,6 +244,7 @@ func joinRows[P, J any](rows []P, others []J, kind int, meet func(P, *J) bool, p
 // orders at random, and compares the rows with those of loops written in Go.
 func TestJoinRandom(t *testing.T) {
 	forEachJoin(t, func(t *testing.T, db *orm.DB) {
+		t.Parallel()
 		ctx := context.Background()
 		seed := uint64(time.Now().UnixNano())
 		rounds := 200

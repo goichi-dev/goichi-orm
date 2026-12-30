@@ -3,6 +3,7 @@ package orm
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -16,18 +17,28 @@ type dbComment struct {
 // database has none. A comment somebody wrote there stays: it may say more than the tag.
 // It is a NOTE, never a TODO, as an app must not fail to start over a comment.
 func (dr *draft) comments(ctx context.Context, db *DB, m *model) error {
-	want := map[string]int{}
-	for ci, c := range m.cols {
-		if c.tag.comment != "" {
-			want[dr.foldName(c.name)] = ci
-		}
-	}
-	if len(want) == 0 || dr.d.kind == kindSQLite {
+	if dr.d.kind == kindSQLite || !slices.ContainsFunc(m.cols, func(c column) bool { return c.tag.comment != "" }) {
 		return nil
 	}
 	have, err := m.dbComments(ctx, db)
 	if err != nil {
 		return err
+	}
+	add := dr.writeComments(m, have)
+	if len(add) == 0 {
+		return nil
+	}
+	return dr.modifyComments(ctx, db, m, add)
+}
+
+// writeComments adds the statements of Postgres and the notes, and returns the columns
+// that take an ALTER TABLE of MySQL.
+func (dr *draft) writeComments(m *model, have []dbComment) []int {
+	want := map[string]int{}
+	for ci, c := range m.cols {
+		if c.tag.comment != "" {
+			want[dr.foldName(c.name)] = ci
+		}
 	}
 	var add []int
 	var differ []string
@@ -51,16 +62,13 @@ func (dr *draft) comments(ctx context.Context, db *DB, m *model) error {
 	if len(differ) > 0 {
 		dr.note(m, "the database has another comment than the tag for %s; it stays until a migration of yours changes it", strings.Join(differ, ", "))
 	}
-	if len(add) == 0 {
-		return nil
+	if dr.d.kind != kindPostgres {
+		return add
 	}
-	if dr.d.kind == kindPostgres {
-		for _, ci := range add {
-			dr.comment(m, ci)
-		}
-		return nil
+	for _, ci := range add {
+		dr.comment(m, ci)
 	}
-	return dr.modifyComments(ctx, db, m, add)
+	return nil
 }
 
 func (dr *draft) note(m *model, format string, args ...any) {

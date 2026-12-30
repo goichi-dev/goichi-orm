@@ -30,3 +30,14 @@ func TestDraftKeepsTextInItsComment(t *testing.T) {
 		t.Errorf("%q", s)
 	}
 }
+
+func TestBadCommentIsANote(t *testing.T) {
+	dr := &draft{d: Postgres}
+	for _, c := range []string{"a\\b", "a\nb", "a\xffb"} {
+		m := &model{table: "x", cols: []column{{name: "a", tag: fieldTag{comment: c}}}}
+		dr.stmts, dr.notes = nil, nil
+		if dr.writeComments(m, []dbComment{{Name: "a", Can: true}}); len(dr.stmts) != 0 || len(dr.notes) != 1 || len(dr.todos) != 0 {
+			t.Errorf("%q: %q %q %q", c, dr.stmts, dr.notes, dr.todos)
+		}
+	}
+}
