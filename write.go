@@ -110,8 +110,13 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 		if err := rows.Scan(field.Addr().Interface()); err != nil {
 			return err
 		}
+		// A deferred constraint is checked after the row was sent.
+		if err := rows.Close(); err != nil {
+			field.SetZero()
+			return db.failed(err)
+		}
 		db.filled.add(field, 0)
-		return rows.Close()
+		return nil
 	}
 	res, err := db.run(ctx, b.String(), values)
 	if err != nil {
@@ -187,13 +192,16 @@ func (m *model) insertReturning(ctx context.Context, db *DB, b *strings.Builder,
 			return errRounded("of field " + m.typ.FieldByIndex(index).Name)
 		}
 	}
+	if err := rows.Close(); err != nil {
+		return db.failed(err)
+	}
 	for _, ci := range cols {
 		field := rv.FieldByIndex(m.cols[ci].index)
 		was := reflect.New(field.Type()).Elem()
 		field.Set(row.FieldByIndex(m.cols[ci].index))
 		db.filled.addKey(field, was)
 	}
-	return rows.Close()
+	return nil
 }
 
 // InsertAll writes rows in as few statements as the database allows, inside
@@ -999,8 +1007,8 @@ func bump(f reflect.Value) {
 	f.SetUint(f.Uint() + 1)
 }
 
-// now is cut to what the databases keep, so a stamped struct equals its row.
-// stamp is the time for CreatedAt and UpdatedAt, on the clock that reads them back.
+// stamp is the time for CreatedAt and UpdatedAt, on the clock that reads them back and
+// cut to what the databases keep, so a stamped struct equals its row.
 func (db *DB) stamp() time.Time {
 	t := time.Now().Truncate(time.Microsecond)
 	if db.cfg != nil && db.cfg.wall != nil {
