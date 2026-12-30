@@ -125,7 +125,7 @@ func TestNullableTable(t *testing.T) {
 		if _, err := db.Exec(ctx, "INSERT INTO orm_nullable (id) VALUES (1)"); err != nil {
 			t.Fatal(err)
 		}
-		if err := orm.Insert(ctx, db, &readAll{ID: 2}); err != nil {
+		if err := orm.Insert(ctx, db, &readAll{ID: 2, At: time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC)}); err != nil {
 			t.Fatal(err)
 		}
 		if v, err := orm.Find[readAll](ctx, db, 1); err != nil || v != (readAll{ID: 1}) {
