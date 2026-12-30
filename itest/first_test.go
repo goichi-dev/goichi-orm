@@ -378,5 +378,18 @@ func TestGroupByName(t *testing.T) {
 		if !slices.Equal(paged, rows) {
 			t.Errorf("pages %v, want %v", paged, rows)
 		}
+		seen := map[string]bool{}
+		for at := range 3 {
+			part, err := db.From[firstStay]().GroupBy("letter").Limit(1).Offset(at).Select[row](ctx, "SUBSTR(name, 1, ?) AS letter, 0 AS days, COUNT(*) AS n", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range part {
+				seen[r.Letter] = true
+			}
+		}
+		if len(seen) != 3 {
+			t.Errorf("pages without OrderBy: %v", seen)
+		}
 	})
 }

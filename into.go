@@ -518,7 +518,7 @@ func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
 	if grouped {
 		last = t.group
 	}
-	if len(order.terms) == 0 && len(last) == 0 {
+	if !grouped && len(order.terms) == 0 && len(last) == 0 {
 		return m.keyOrder()
 	}
 	terms := slices.Clone(order.terms)

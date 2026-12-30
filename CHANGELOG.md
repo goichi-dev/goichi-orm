@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
 ### Added
 
 - `Join`, `LeftJoin`, `RightJoin` and `CrossJoin` after `From`, and `As` to name its table:
@@ -24,6 +26,11 @@ version is bumped for breaking changes.
 
 - An expression in `OrderBy` or `GroupBy` after `From` is refused with what to write for it, `OrderExpr` or a name given with `AS`, and not as a
   misspelt column.
+
+### Fixed
+
+- When the context of `Tx`, `Migrate` or `AutoMigrate` ended between two statements, the error was only `sql.ErrTxDone`, "transaction has already
+  been committed or rolled back". It is `context.DeadlineExceeded` or `context.Canceled` as well now.
 
 ### Deprecated
 
