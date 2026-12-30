@@ -24,6 +24,11 @@ version is bumped for breaking changes.
 - `Insert` reads back what the database filled in for `omitzero` columns with a `default=`, and for an unset time with one, on all
   databases but MySQL. The struct kept the zero value before. It takes the right to `SELECT` these columns, as reading the key does.
 
+### Fixed
+
+- `Insert` of a row that breaks a `DEFERRABLE INITIALLY DEFERRED` constraint of Postgres returned an error that was not `ErrForeignKey` or
+  `ErrDuplicate`, and left the number of a row that was not stored in the struct.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added
