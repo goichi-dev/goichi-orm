@@ -213,6 +213,12 @@ func (m *model) checkFilter(d Dialect, f Filter) error {
 		return err
 	}
 	for _, c := range f.conds {
+		if c.anyOf != nil {
+			if err := m.checkFilter(d, *c.anyOf); err != nil {
+				return err
+			}
+			continue
+		}
 		dot := strings.LastIndexByte(c.column, '.')
 		ci, ok := m.lookup(c.column[:max(dot, 0)], c.column[dot+1:])
 		if !c.typed || !ok {
@@ -230,8 +236,10 @@ func (m *model) checkFilter(d Dialect, f Filter) error {
 			if !isList {
 				items = []any{v}
 			}
-			if err := m.cols[ci].checkZeros(c, items); err != nil {
-				return err
+			if m.cols[ci].tag.nullZero {
+				if err := m.cols[ci].checkZeros(c, items); err != nil {
+					return err
+				}
 			}
 			for _, item := range items {
 				if !valueFits(t, item) {

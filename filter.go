@@ -58,6 +58,11 @@ var (
 
 	likeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 
+	noText = &Filter{}
+
+	errNoColumns  = errors.New("orm: a Search needs the columns to look in")
+	errUnsearched = fmt.Errorf("%w; a Search for no text finds every row, which is not for a change", ErrNoCondition)
+
 	errFragment = errors.New("orm: a Filter, Sort or GroupBy stands for a ? or @name, not for $1 or an Array")
 )
 
@@ -93,8 +98,11 @@ type cond struct {
 	args   []any
 	column string
 	typed  bool
-	after  *afterRow
 	fold   bool
+	after  *afterRow
+	// anyOf holds conditions of which a row must meet one. It is noText for a Search
+	// that was left out, which writes nothing.
+	anyOf *Filter
 }
 
 // Where returns a Filter of one condition, written as for Add.
@@ -174,6 +182,31 @@ func (f *Filter) ContainsFold(column constSQL, text string) {
 // StartsWithFold is StartsWith that takes a and A for the same, as ContainsFold does.
 func (f *Filter) StartsWithFold(column constSQL, text string) {
 	f.compareFold(column, EscapeLike(text)+"%")
+}
+
+// Search keeps the rows that have text in one of columns, for a search box over a list:
+//
+//	f.Search(input, "name", "hn", "phone")
+//
+// It looks as ContainsFold does, so fever finds Fever and a % or _ matches only itself, after
+// taking the spaces around text away. Without a text there is no condition, and the
+// list shows every row, but Update and Delete are ErrNoCondition then: they would change
+// what nobody searched for. To find words in any order and column, search for each:
+//
+//	for word := range strings.FieldsSeq(input) {
+//		f.Search(word, "first_name", "last_name")
+//	}
+func (f *Filter) Search(text string, columns ...constSQL) {
+	text = strings.TrimSpace(text)
+	if text == "" && len(columns) > 0 {
+		f.conds = append(slices.Clip(f.conds), cond{anyOf: noText})
+		return
+	}
+	found := &Filter{conds: make([]cond, 0, len(columns))}
+	for _, column := range columns {
+		found.conds = append(found.conds, cond{column: string(column), typed: true, fold: true, text: likeOp, args: []any{"%" + EscapeLike(text) + "%"}})
+	}
+	f.conds = append(slices.Clip(f.conds), cond{anyOf: found})
 }
 
 func (f *Filter) compareFold(column constSQL, pattern string) {
@@ -301,17 +334,42 @@ func isNull(v any) bool {
 func EscapeLike(text string) string { return likeEscaper.Replace(text) }
 
 // Empty reports whether nothing was added.
-func (f Filter) Empty() bool { return len(f.conds) == 0 }
+func (f Filter) Empty() bool {
+	for i := range f.conds {
+		if f.conds[i].anyOf != noText {
+			return false
+		}
+	}
+	return true
+}
 
 func (f Filter) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 	if f.Empty() {
 		b.WriteString("(1 = 1)")
 		return nil
 	}
+	return f.writeAll(d, b, out, " AND ")
+}
+
+func (f Filter) writeAll(d Dialect, b *strings.Builder, out *[]any, between string) error {
 	b.WriteByte('(')
-	for i, c := range f.conds {
-		if i > 0 {
-			b.WriteString(" AND ")
+	first := true
+	for _, c := range f.conds {
+		if c.anyOf == noText {
+			continue
+		}
+		if !first {
+			b.WriteString(between)
+		}
+		first = false
+		if c.anyOf != nil {
+			if c.anyOf.Empty() {
+				return errNoColumns
+			}
+			if err := c.anyOf.writeAll(d, b, out, " OR "); err != nil {
+				return err
+			}
+			continue
 		}
 		if c.after != nil {
 			if err := c.after.writeSQL(d, b, out); err != nil {
@@ -779,21 +837,37 @@ func asFragment(v any) (fragment, bool) {
 
 func checkFilters(query string, args []any, exec bool) error {
 	for v := range argValues(args) {
-		if emptyFilter(v) && (exec || changesRows(query)) {
-			return ErrNoCondition
+		if err := conditionOf(v); err != nil && (exec || changesRows(query)) {
+			return err
 		}
 	}
 	return nil
 }
 
-func emptyFilter(v any) bool {
+func conditionOf(v any) error {
 	switch f := v.(type) {
 	case Filter:
-		return f.Empty()
+		return f.narrows()
 	case *Filter:
-		return f == nil || f.Empty()
+		if f == nil {
+			return ErrNoCondition
+		}
+		return f.narrows()
 	}
-	return false
+	return nil
+}
+
+// narrows is an error for a Filter that must not choose the rows to change.
+func (f Filter) narrows() error {
+	for i := range f.conds {
+		if f.conds[i].anyOf == noText {
+			return errUnsearched
+		}
+	}
+	if len(f.conds) == 0 {
+		return ErrNoCondition
+	}
+	return nil
 }
 
 func changesRows(query string) bool {

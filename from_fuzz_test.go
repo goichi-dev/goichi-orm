@@ -38,7 +38,7 @@ func FuzzTable(f *testing.F) {
 		}
 		for _, s := range steps {
 			before := q
-			switch s % 14 {
+			switch s % 15 {
 			case 0:
 				q, values = q.Eq("name", text), values+1
 			case 1:
@@ -69,6 +69,9 @@ func FuzzTable(f *testing.F) {
 				refused = refused || d == SQLite && (noSearch(text) || tooManyFolded(text))
 			case 13:
 				q, values = q.StartsWithFold("name", text), values+1+foldedBy(d, text)
+				refused = refused || d == SQLite && (noSearch(text) || tooManyFolded(text))
+			case 14:
+				q, values = q.Search(text, "name", "phone"), values+2*(1+foldedBy(d, strings.TrimSpace(text)))
 				refused = refused || d == SQLite && (noSearch(text) || tooManyFolded(text))
 			case 11:
 				_ = before.Eq("name", "elsewhere").Where("id > 0")

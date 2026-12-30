@@ -178,6 +178,15 @@ func (t Table[T]) StartsWith(column constSQL, text string) Table[T] {
 	return t
 }
 
+// Search keeps the rows that have text in one of columns, for a search box, and all of them
+// when text is empty; see Filter.Search:
+//
+//	db.From[Patient]().Eq("hosp", hosp).Search(input, "name", "hn").Page(ctx, page, 20)
+func (t Table[T]) Search(text string, columns ...constSQL) Table[T] {
+	t.where.Search(text, columns...)
+	return t
+}
+
 // OrderBy sorts by columns of T: "name", "id DESC", or several with a comma. A
 // second call sorts the rows that are alike in the first. For Select a name that it
 // gives with AS will do too. For an order that a
@@ -507,10 +516,7 @@ func (t Table[T]) changes(what string) error {
 	if err := t.joined(what); err != nil {
 		return fmt.Errorf("%w; write a condition with IN or EXISTS", err)
 	}
-	if t.where.Empty() {
-		return ErrNoCondition
-	}
-	return nil
+	return t.where.narrows()
 }
 
 func (t Table[T]) query() (constSQL, []any, error) {

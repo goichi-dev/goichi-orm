@@ -50,6 +50,7 @@ _, err = q.Delete(ctx)
 | `In` `NotIn` | `IN (...)` `NOT IN (...)`, from a slice; an empty one is `ErrEmptyList` |
 | `Null` `NotNull` | `IS NULL` `IS NOT NULL` |
 | `Contains` `StartsWith` | `LIKE '%x%'` `LIKE 'x%'`; a `%` or `_` in the text matches itself |
+| `Search` | `(name ILIKE '%x%' OR hn ILIKE '%x%')`: the text in one of several columns; see [A search box](search.md#a-search-box) |
 | `ContainsFold` `StartsWithFold` | the same, and `fever` finds `Fever` on every database; see [Search inside a text](search.md#search-inside-a-text) |
 
 - **Write `q = q.Where(...)`.** Every step returns a new query and leaves the old
@@ -74,7 +75,7 @@ _, err = q.Delete(ctx)
 
   Its values are worked out in both cases: `*req.Ward` stops the program when the pointer is nil,
   so give `req.Ward` itself.
-- All conditions must be met. Without any, also when every `WhereIf` was left out, `All` reads the whole table, while `One`,
+- All conditions must be met. Without any, also when every `WhereIf` and `Search` was left out, `All` reads the whole table, while `One`,
   `Update` and `Delete` are `ErrNoCondition`; `Where("1 = 1")` says every row.
 - `Limit` or `Offset` before `Count`, `Exists`, `One`, `Page`, `Update` or `Delete` is an
   error, since they work on every row that meets the conditions.
