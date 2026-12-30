@@ -56,6 +56,8 @@ struct with the table.
 | `.Order("COALESCE(updated_at, created_at) DESC, id")` | `.OrderExpr("COALESCE(updated_at, created_at) DESC").OrderBy("id")` |
 | `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsFold("name", text)`, where a `%` in the text matches itself |
 | `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
+| `if name != "" { q = q.Where("name = ?", name) }` | `q.WhereIf(name != "", "name = ?", name)` |
+| `db.Table("patients p").Joins("JOIN admissions a ON a.patient_id = p.id AND a.hosp = ?", h).Select("p.hn, a.ward").Scan(&rows)` | `rows, err := db.From[Patient]().As("p").Join[Admission]("a", "a.patient_id = p.id AND a.hosp = ?", h).Into[Row](ctx, "p.hn, a.ward")`; `LeftJoin`, `RightJoin` and `CrossJoin` likewise, see [Several tables](from.md#several-tables) |
 | `db.Create(&p)` | `db.Insert(ctx, &p)` |
 | `db.Model(&Patient{}).Create(map[string]any{"name": n, "seen_at": gorm.Expr("NOW()")})` | `db.InsertValues[Patient](ctx, map[string]any{"name": n, "seen_at": orm.Expr("NOW()")})` |
 | `db.Table(name).Create(&line)` | `db.From[Line]().Table(name, "lab_orders", "xray_orders").Insert(ctx, &line)`, or `.InsertValues(ctx, map[string]any{...})` |

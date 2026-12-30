@@ -171,6 +171,10 @@ type model struct {
 	widest    int
 	softCol   string
 	err       error
+	// tables are those of a query with As or Join, whose cols are named alias.column.
+	tables []joinedTable
+	// twice are the names of columns that more than one of tables has.
+	twice map[string]bool
 }
 
 type column struct {
@@ -182,6 +186,11 @@ type column struct {
 	omitZero bool
 	tag      fieldTag
 	quoted   ident
+	// of is the struct of a column of a query with As or Join, at the place of its
+	// table there, and left says that a row can be without that table.
+	of   reflect.Type
+	at   int
+	left bool
 }
 
 type ident struct{ ansi, mysql string }

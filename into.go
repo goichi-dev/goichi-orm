@@ -56,10 +56,10 @@ var (
 //	hosps, err := q.Into[string](ctx, "DISTINCT hosp")
 //
 // After GroupBy it reads a row for each group, and columns holds the totals only.
-// OrderBy also takes a name given with AS. A JOIN or a UNION is written whole, for
-// Select.
+// OrderBy also takes a name given with AS. After Join the columns can be those of
+// every table of the query. A UNION is written whole, for Select.
 func (t Table[T]) Into[R any](ctx context.Context, columns constSQL, args ...any) ([]R, error) {
-	query, args, err := t.into(columns, args, false)
+	query, args, err := t.into(reflect.TypeFor[R](), columns, args, false)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func (t Table[T]) Into[R any](ctx context.Context, columns constSQL, args ...any
 // Most totals of no rows are NULL, which an int64 cannot hold: write COALESCE, or
 // read them into a pointer.
 func (t Table[T]) IntoOne[R any](ctx context.Context, columns constSQL, args ...any) (R, error) {
-	query, args, err := t.into(columns, args, true)
+	query, args, err := t.into(reflect.TypeFor[R](), columns, args, true)
 	if err != nil {
 		return *new(R), err
 	}
@@ -120,13 +120,16 @@ func (t Table[T]) Group(by Group) Table[T] {
 }
 
 func (t Table[T]) grouped(what string, terms []term) Table[T] {
-	m, err := modelOf(reflect.TypeFor[T]())
+	m, err := t.model()
 	if err != nil {
 		return t.failed(err)
 	}
 	group := slices.Clone(t.group)
 	for _, g := range terms {
 		ci, ok := m.byName[strings.ToLower(g.column)]
+		if err := m.knows(g.column); err != nil {
+			return t.failed(fmt.Errorf("%w (in %s)", err, what))
+		}
 		if !ok {
 			return t.failed(fmt.Errorf("orm: %s: %q is not a column of %s; to group by an expression write the query for Select", what, g.column, m.typ))
 		}
@@ -146,7 +149,7 @@ func (t Table[T]) Having(condition constSQL, args ...any) Table[T] {
 	return t
 }
 
-func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []any, error) {
+func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single bool) (constSQL, []any, error) {
 	if t.db == nil {
 		return "", nil, errNoFrom
 	}
@@ -161,7 +164,7 @@ func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []a
 		return "", nil, err
 	}
 	d := t.db.dialect
-	r, err := m.readColumns(d, string(columns), args, len(t.group) > 0)
+	r, nulls, err := m.readColumns(d, string(columns), args, len(t.group) > 0)
 	if err != nil {
 		return "", nil, fmt.Errorf("%w (in the columns %q)", err, string(columns))
 	}
@@ -180,7 +183,10 @@ func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []a
 	if err := t.oneInGroup(m, r, t.having); err != nil {
 		return "", nil, err
 	}
-	lock, err := t.lock.sql(d)
+	if err := m.checkJoined(d, t.having); err != nil {
+		return "", nil, err
+	}
+	lock, err := t.lockSQL()
 	if err != nil {
 		return "", nil, err
 	}
@@ -197,7 +203,13 @@ func (t Table[T]) into(columns constSQL, args []any, single bool) (constSQL, []a
 		group = append(group, m.cols[ci].quoted.in(d))
 		if !slices.Contains(r.plain, ci) {
 			list = append(list, m.cols[ci].quoted.in(d))
+			if m.cols[ci].left {
+				nulls = append(nulls, bareName(m.cols[ci].name))
+			}
 		}
+	}
+	if err := checkNulls(to, nulls); err != nil {
+		return "", nil, err
 	}
 	if r.text != "" {
 		list = append(list, r.text)
@@ -248,7 +260,7 @@ func (t Table[T]) oneValue(m *model, r *readList) error {
 		return nil
 	}
 	for _, ci := range r.cols {
-		if !slices.Contains(t.group, ci) {
+		if !t.oneOfGroup(m, ci) {
 			return fmt.Errorf("orm: column %s has many values in a total; add it to GroupBy, or write MAX(%[1]s) or the like, or the whole query for Select", m.cols[ci].name)
 		}
 	}
@@ -264,6 +276,19 @@ func (t Table[T]) oneValue(m *model, r *readList) error {
 // byKey reports whether each group is one row, as the primary key is in GroupBy.
 func (t Table[T]) byKey(m *model) bool {
 	return len(m.pk) > 0 && !slices.ContainsFunc(m.pk, func(ci int) bool { return !slices.Contains(t.group, ci) })
+}
+
+// oneOfGroup reports whether the column has one value in each group: it is in
+// GroupBy, or the whole key of its table is.
+func (t Table[T]) oneOfGroup(m *model, ci int) bool {
+	if slices.Contains(t.group, ci) {
+		return true
+	}
+	if m.tables == nil {
+		return false
+	}
+	own := func(k int) bool { return m.cols[k].at == m.cols[ci].at }
+	return !slices.ContainsFunc(m.pk, func(k int) bool { return own(k) && !slices.Contains(t.group, k) })
 }
 
 // oneInGroup is oneValue for the conditions of Having. SQLite would compare the
@@ -295,7 +320,7 @@ func (t Table[T]) oneInGroup(m *model, r *readList, having Filter) error {
 		l := &listReader{d: d, m: m, r: &readList{}}
 		l.scan(l.tokens(string(c.text)), true)
 		for _, ci := range l.r.cols {
-			if !slices.Contains(t.group, ci) {
+			if !t.oneOfGroup(m, ci) {
 				return fmt.Errorf("orm: Having(%q): column %s has many values in a group; write MAX(%[2]s) or the like, or use Where for a condition on the rows", string(c.text), m.cols[ci].name)
 			}
 		}
@@ -321,6 +346,14 @@ func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
 	}
 	for _, ci := range t.group {
 		known = append(known, m.cols[ci].name)
+	}
+	if m.tables != nil {
+		for _, ci := range t.group {
+			known = append(known, bareName(m.cols[ci].name))
+		}
+		for _, ci := range r.plain {
+			known = append(known, m.cols[ci].name)
+		}
 	}
 	for _, o := range order.terms {
 		if o.expr == nil {
@@ -374,7 +407,7 @@ func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
 		last = t.group
 	}
 	if len(order.terms) == 0 && len(last) == 0 {
-		return keyOrder[T]()
+		return m.keyOrder()
 	}
 	terms := slices.Clone(order.terms)
 	desc := len(terms) > 0 && terms[len(terms)-1].desc
@@ -410,57 +443,65 @@ type readList struct {
 	all      bool
 }
 
-func (m *model) readColumns(d Dialect, text string, args []any, grouped bool) (*readList, error) {
-	r := &readList{text: strings.TrimSpace(text)}
+// readColumns reads text, and gives the names of the columns in it that a LeftJoin or
+// RightJoin can leave NULL.
+func (m *model) readColumns(d Dialect, text string, args []any, grouped bool) (r *readList, nulls []string, err error) {
+	r = &readList{text: strings.TrimSpace(text)}
 	if r.text == "" {
 		if !grouped {
-			return nil, errors.New("orm: Into needs the columns to read")
+			return nil, nil, errors.New("orm: Into needs the columns to read")
 		}
 		if len(args) > 0 {
-			return nil, fmt.Errorf("orm: %d values given for no columns", len(args))
+			return nil, nil, fmt.Errorf("orm: %d values given for no columns", len(args))
 		}
-		return r, nil
+		return r, nil, nil
 	}
 	if strings.Contains(text, "--") || strings.Contains(text, "/*") || d.kind == kindMySQL && strings.Contains(text, "#") {
-		return nil, errors.New("orm: a comment could hide what comes after it")
+		return nil, nil, errors.New("orm: a comment could hide what comes after it")
 	}
 	if named, err := namedMode(args); named || err != nil {
-		return nil, errors.New("orm: Into takes ? placeholders, not @name")
+		return nil, nil, errors.New("orm: Into takes ? placeholders, not @name")
 	}
 	p, err := parseCached(d, text, false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	switch {
 	case p.style == styleDollar:
-		return nil, errors.New("orm: use ? placeholders")
+		return nil, nil, errors.New("orm: use ? placeholders")
 	case p.loose:
-		return nil, errors.New("orm: the parentheses do not match")
+		return nil, nil, errors.New("orm: the parentheses do not match")
 	case len(args) != len(p.params):
-		return nil, fmt.Errorf("orm: %d values given for %d placeholders", len(args), len(p.params))
+		return nil, nil, fmt.Errorf("orm: %d values given for %d placeholders", len(args), len(p.params))
 	}
-	if err := m.checkFilters(args); err != nil {
-		return nil, err
+	if err := m.checkFilters(d, args); err != nil {
+		return nil, nil, err
+	}
+	if _, err := m.checkText(d, text); err != nil {
+		return nil, nil, err
 	}
 	read := text
 	if !singleValues(args) {
 		if read, _, err = p.build(d, func(i int, _ string) (any, error) { return args[i], nil }); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	if err := (&listReader{d: d, m: m, r: r}).list(read); err != nil {
-		return nil, err
+	l := &listReader{d: d, m: m, r: r}
+	if err := l.list(read); err != nil {
+		return nil, nil, err
 	}
 	if r.distinct && grouped {
-		return nil, errors.New("orm: DISTINCT with GroupBy; the groups are distinct as they are")
+		return nil, nil, errors.New("orm: DISTINCT with GroupBy; the groups are distinct as they are")
 	}
-	return r, nil
+	return r, l.nulls, nil
 }
 
 type listReader struct {
 	d Dialect
 	m *model
 	r *readList
+	// nulls are the names of columns read as they are that can be NULL by a join.
+	nulls []string
 }
 
 // listToken is a word, or a value ('v'), a parenthesis with the text in it ('(')
@@ -599,6 +640,7 @@ func (l *listReader) list(text string) error {
 func (l *listReader) item(item []listToken) {
 	n, name := len(item), ""
 	last := item[n-1]
+	source := -1
 	switch {
 	case last.kind == '*' && (n == 1 || item[n-2].kind == '.'):
 		l.r.all = true
@@ -606,15 +648,35 @@ func (l *listReader) item(item []listToken) {
 		name = l.named(last)
 		l.r.renamed = append(l.r.renamed, name)
 		item = item[:n-2]
+		source = l.source(item)
 	case last.kind == 'w' && !slices.ContainsFunc(item, func(t listToken) bool { return t.kind != 'w' && t.kind != '.' }) &&
 		(n == 1 || item[n-2].kind == '.'):
 		name = l.named(last)
-		if ci, ok := l.m.byName[strings.ToLower(last.text)]; ok {
-			l.r.plain = append(l.r.plain, ci)
+		if source = l.source(item); source >= 0 {
+			l.r.plain = append(l.r.plain, source)
 		}
+	}
+	if source >= 0 && l.m.cols[source].left {
+		l.nulls = append(l.nulls, name)
 	}
 	l.r.names = append(l.r.names, name)
 	l.scan(item, true)
+}
+
+// source is the column that item reads as it is, or -1.
+func (l *listReader) source(item []listToken) int {
+	n := len(item)
+	if n == 0 || item[n-1].kind != 'w' || n > 1 && item[n-2].kind != '.' {
+		return -1
+	}
+	table := ""
+	if n > 2 {
+		table = item[n-3].text
+	}
+	if ci, ok := l.m.lookup(table, item[n-1].text); ok {
+		return ci
+	}
+	return -1
 }
 
 // named is a name as the database gives it back: Postgres folds one without quotes.
@@ -681,7 +743,11 @@ func (l *listReader) scan(all []listToken, alone bool) {
 		if column {
 			value = true
 			if alone {
-				l.column(tok.text)
+				table := ""
+				if prev.kind == '.' {
+					table = at(i - 2).text
+				}
+				l.column(table, tok.text)
 			}
 		}
 	}
@@ -693,8 +759,8 @@ func (l *listReader) beforeText(tok listToken) bool {
 	return l.d.kind == kindPostgres || tok.is(beforeValue...) || tok.is(beforeText...) || strings.HasPrefix(tok.text, "_")
 }
 
-func (l *listReader) column(name string) {
-	if ci, ok := l.m.byName[strings.ToLower(name)]; ok {
+func (l *listReader) column(table, name string) {
+	if ci, ok := l.m.lookup(table, name); ok {
 		l.r.cols = append(l.r.cols, ci)
 	} else if l.d.kind != kindPostgres {
 		l.r.others = append(l.r.others, name)
@@ -707,7 +773,9 @@ func (l *listReader) parenthesis(text string, name listToken, after []listToken,
 	switch {
 	case len(inner) > 0 && inner[0].is("SELECT", "WITH"):
 		if alone {
-			l.outer(inner)
+			for _, table := range l.m.names() {
+				l.outer(inner, table)
+			}
 		}
 		return
 	case name.is("AGAINST"), name.is("FILTER", "GROUP") && !overWindow:
@@ -734,8 +802,7 @@ func (l *listReader) parenthesis(text string, name listToken, after []listToken,
 // outer looks in a subquery for the columns of the row outside it that are written
 // with the name of the table. In one that reads the table by that name they are its
 // own.
-func (l *listReader) outer(all []listToken) {
-	table := l.m.table[strings.LastIndexByte(l.m.table, '.')+1:]
+func (l *listReader) outer(all []listToken, table string) {
 	var names []string
 	for i := 0; i < len(all); i++ {
 		if all[i].kind != 'w' || !strings.EqualFold(all[i].text, table) {
@@ -754,11 +821,11 @@ func (l *listReader) outer(all []listToken) {
 		}
 	}
 	for _, name := range names {
-		l.column(name)
+		l.column(table, name)
 	}
 	for _, tok := range all {
 		if tok.kind == '(' {
-			l.outer(l.tokens(tok.text))
+			l.outer(l.tokens(tok.text), table)
 		}
 	}
 }

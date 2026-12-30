@@ -220,7 +220,7 @@ func TestIntoColumns(t *testing.T) {
 		{Postgres, "ROUND(100.0 * COUNT(*) / NULLIF(SUM(id), 0), 2) AS pct", true, "", "pct"},
 		{MariaDB, "GROUP_CONCAT(DISTINCT name ORDER BY name SEPARATOR ', ') AS names", true, "", "names"},
 	} {
-		r, err := m.readColumns(tt.d, tt.text, nil, false)
+		r, _, err := m.readColumns(tt.d, tt.text, nil, false)
 		if err != nil {
 			t.Errorf("%s: %v", tt.text, err)
 			continue
@@ -267,7 +267,7 @@ func TestIntoWords(t *testing.T) {
 		{Postgres, "id AT TIME ZONE uuid, id::time, uuid '7b', CAST(id AS uuid), INTERVAL '1 day'", "id uuid id id"},
 		{MySQL, "id + INTERVAL uuid DAY - INTERVAL 1 DAY, TIME '10:00', EXTRACT(HOUR FROM id), @row", "id uuid id"},
 	} {
-		r, err := m.readColumns(tt.d, tt.text, nil, false)
+		r, _, err := m.readColumns(tt.d, tt.text, nil, false)
 		if err != nil {
 			t.Errorf("%s: %v", tt.text, err)
 			continue
@@ -336,14 +336,14 @@ func FuzzIntoColumns(f *testing.F) {
 		if err != nil {
 			return
 		}
-		r, err := m.readColumns(d, text, make([]any, len(p.params)), false)
+		r, _, err := m.readColumns(d, text, make([]any, len(p.params)), false)
 		if err != nil {
 			return
 		}
 		if len(r.names) == 0 || slices.Contains(r.renamed, "") {
 			t.Fatal("a column without a name it was given")
 		}
-		more, err := m.readColumns(d, text+", COUNT(*) AS zq", make([]any, len(p.params)), false)
+		more, _, err := m.readColumns(d, text+", COUNT(*) AS zq", make([]any, len(p.params)), false)
 		if err != nil || !more.totals || more.names[len(more.names)-1] != "zq" || len(more.names) != len(r.names)+1 {
 			t.Fatalf("a total after the list is not seen: %v", err)
 		}

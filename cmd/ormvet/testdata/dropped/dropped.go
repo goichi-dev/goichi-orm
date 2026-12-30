@@ -19,7 +19,9 @@ func search(q query) query { return q.Eq("name", "a") }
 
 func Use(ctx context.Context, db *orm.DB, name string) error {
 	q := db.From[Row]().Eq("id", 1)
-	q.Eq("id", 3) // want
+	q.Eq("id", 3)                           // want
+	q.WhereIf(name != "", "name = ?", name) // want
+	q.As("r").Join[Row]("o", "o.id > r.id") // want
 	if name != "" {
 		q.Contains("name", name).OrderBy("name") // want
 	}

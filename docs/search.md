@@ -27,6 +27,8 @@ if errors.Is(err, orm.ErrSort) {
 }
 ```
 
+- From one table or a join the same is shorter with [`WhereIf`](from.md):
+  `db.From[Patient]().WhereIf(name != "", "name = ?", name)`.
 - `EscapeLike` makes the `%` and `_` a client types match only themselves.
   Without it a search for `%` finds every row.
 - `Sort` reads `name`, `name asc`, `created_at desc` or `-created_at`

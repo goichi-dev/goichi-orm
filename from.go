@@ -48,6 +48,8 @@ type Table[T any] struct {
 	err    error
 	// named is T's model with the name of another table, or nil.
 	named *model
+	// on is the condition of its last join, or nil.
+	on *joinOn
 	// other is the error of an OrderBy with something that is not a column of T,
 	// unless Into reads one of that name.
 	other error
@@ -74,6 +76,9 @@ func (t Table[T]) On(db *DB) Table[T] { t.db = db; return t }
 //
 // Without it the table is that of T's TableName. Check looks at that one only.
 func (t Table[T]) Table(name string, tables ...constSQL) Table[T] {
+	if err := t.joined("Table"); err != nil {
+		return t.failed(fmt.Errorf("%w; it goes before them", err))
+	}
 	m, err := modelOf(reflect.TypeFor[T]())
 	switch {
 	case err != nil:
@@ -91,7 +96,7 @@ func (t Table[T]) from() *DB {
 		return t.db
 	}
 	db := *t.db
-	db.named = t.named
+	db.named, db.on = t.named, t.on
 	return &db
 }
 
@@ -177,7 +182,7 @@ func (t Table[T]) StartsWith(column constSQL, text string) Table[T] {
 // gives with AS will do too. For an order that a
 // client picks use Sort, and for an expression OrderExpr.
 func (t Table[T]) OrderBy(columns constSQL) Table[T] {
-	m, err := modelOf(reflect.TypeFor[T]())
+	m, err := t.model()
 	if err != nil {
 		return t.failed(err)
 	}
@@ -185,7 +190,9 @@ func (t Table[T]) OrderBy(columns constSQL) Table[T] {
 	for part := range strings.SplitSeq(string(columns), ",") {
 		name, desc := sortTerm(strings.TrimSpace(part), nil)
 		if ci, ok := m.byName[strings.ToLower(name)]; ok {
-			name = m.cols[ci].name
+			name = m.asWritten(ci, name)
+		} else if err := m.knows(name); err != nil && t.err == nil && t.other == nil {
+			t.other = fmt.Errorf("%w (in OrderBy(%q))", err, string(columns))
 		} else if t.err == nil && t.other == nil {
 			t.other = fmt.Errorf("orm: OrderBy(%q): %q is not a column of %s; write it as \"name\" or \"name DESC\"", string(columns), strings.TrimSpace(part), m.typ)
 		}
@@ -204,6 +211,9 @@ func (t Table[T]) Sort(order Order) Table[T] {
 	}
 	if len(order.terms) == 0 {
 		return t.failed(errors.New("orm: an Order comes from orm.Sort"))
+	}
+	if order.terms[0].pages && t.on != nil {
+		return t.failed(errJoinPages)
 	}
 	return t.sorted(order.terms)
 }
@@ -306,13 +316,16 @@ func (t Table[T]) One(ctx context.Context) (T, error) {
 	if err := t.whole("One"); err != nil {
 		return *new(T), err
 	}
-	if t.lock == (rowLock{}) {
-		return One[T](ctx, t.from(), t.where)
+	if err := t.readable(); err != nil {
+		return *new(T), err
 	}
 	if t.where.Empty() {
 		return *new(T), ErrNoCondition
 	}
-	lock, err := t.lock.sql(t.db.dialect)
+	if t.lock == (rowLock{}) {
+		return One[T](ctx, t.from(), t.where)
+	}
+	lock, err := t.lockSQL()
 	if err != nil {
 		return *new(T), err
 	}
@@ -329,8 +342,15 @@ func (t Table[T]) Page(ctx context.Context, page, size int) (rows []T, total int
 	if err := t.unlocked("Page"); err != nil {
 		return nil, 0, err
 	}
+	if err := t.readable(); err != nil {
+		return nil, 0, err
+	}
 	if len(t.order.terms) == 0 {
-		if t.order, err = keyOrder[T](); err != nil {
+		m, err := t.model()
+		if err != nil {
+			return nil, 0, err
+		}
+		if t.order, err = m.keyOrder(); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -396,6 +416,9 @@ func (t Table[T]) bare(what string) error {
 	if err := t.unlocked(what); err != nil {
 		return err
 	}
+	if err := t.joined(what); err != nil {
+		return err
+	}
 	if !t.where.Empty() || len(t.order.terms) > 0 {
 		return fmt.Errorf("orm: %s writes a new row and takes no condition or order", what)
 	}
@@ -428,15 +451,25 @@ func (t Table[T]) unlocked(what string) error {
 // deleted rows here and delete the others for good.
 func softDelete[T any]() error {
 	m, err := modelOf(reflect.TypeFor[T]())
-	if err == nil && m.softCol != "" {
-		err = fmt.Errorf("orm: %s has a DeletedAt for GORM's soft delete, which there is none of here; make the field a *time.Time, read with Null(%q) and set it with Update", m.typ, m.softCol)
+	if err != nil {
+		return err
 	}
-	return err
+	return m.softDelete()
+}
+
+func (m *model) softDelete() error {
+	if m.softCol != "" {
+		return fmt.Errorf("orm: %s has a DeletedAt for GORM's soft delete, which there is none of here; make the field a *time.Time, read with Null(%q) and set it with Update", m.typ, m.softCol)
+	}
+	return nil
 }
 
 func (t Table[T]) changes(what string) error {
 	if err := t.unlocked(what); err != nil {
 		return err
+	}
+	if err := t.joined(what); err != nil {
+		return fmt.Errorf("%w; write a condition with IN or EXISTS", err)
 	}
 	if t.where.Empty() {
 		return ErrNoCondition
@@ -448,10 +481,13 @@ func (t Table[T]) query() (constSQL, []any, error) {
 	if err := t.mistake(); err != nil {
 		return "", nil, err
 	}
+	if err := t.readable(); err != nil {
+		return "", nil, err
+	}
 	if t.offset > 0 && t.limit == 0 {
 		return "", nil, errOffset
 	}
-	lock, err := t.lock.sql(t.db.dialect)
+	lock, err := t.lockSQL()
 	if err != nil {
 		return "", nil, err
 	}
@@ -461,7 +497,7 @@ func (t Table[T]) query() (constSQL, []any, error) {
 	}
 	if t.limit > 0 {
 		if len(t.order.terms) == 0 {
-			if t.order, err = keyOrder[T](); err != nil {
+			if t.order, err = m.keyOrder(); err != nil {
 				return "", nil, err
 			}
 		}
@@ -485,12 +521,8 @@ func (t Table[T]) query() (constSQL, []any, error) {
 	return constSQL(query + lock), args, nil
 }
 
-// keyOrder is the order of T's primary key.
-func keyOrder[T any]() (Order, error) {
-	m, err := modelOf(reflect.TypeFor[T]())
-	if err != nil {
-		return Order{}, err
-	}
+// keyOrder is the order of the primary key.
+func (m *model) keyOrder() (Order, error) {
 	if len(m.pk) == 0 {
 		return Order{}, fmt.Errorf("orm: %s has no primary key to sort by; add OrderBy", m.typ)
 	}

@@ -72,6 +72,9 @@ func (e *orderExpr) check(d Dialect, m *model) error {
 	case e.nulls != "" && d.kind == kindMySQL:
 		return fmt.Errorf("%s has no%s; sort by OrderExpr(\"... IS NULL\") first", d, e.nulls)
 	}
+	if _, err := m.checkText(d, text); err != nil {
+		return err
+	}
 	l := &listReader{d: d, m: m, r: &readList{}}
 	all := l.tokens(text)
 	for _, tok := range all {
