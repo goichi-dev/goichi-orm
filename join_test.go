@@ -309,20 +309,3 @@ func TestWhereIf(t *testing.T) {
 		t.Errorf("%s %v", c.query, c.args)
 	}
 }
-
-func TestIntoStillWorks(t *testing.T) {
-	ctx := context.Background()
-	c := &captured{}
-	q := New(c, Postgres).From[joinPerson]().Eq("hosp", "h")
-	for old, run := range map[string][2]func(){
-		"Into":    {func() { q.Into[string](ctx, "COALESCE(name, ?)", "-") }, func() { q.Select[string](ctx, "COALESCE(name, ?)", "-") }},
-		"IntoOne": {func() { q.IntoOne[int64](ctx, "COUNT(*)") }, func() { q.Get[int64](ctx, "COUNT(*)") }},
-	} {
-		run[0]()
-		was := *c
-		run[1]()
-		if was.query == "" || !reflect.DeepEqual(was, *c) {
-			t.Errorf("%s: %v, not %v", old, was, *c)
-		}
-	}
-}

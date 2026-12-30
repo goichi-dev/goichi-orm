@@ -51,7 +51,8 @@ func List[T any](ctx context.Context, db *DB, sort Order, limit int, where ...Fi
 // at the end of the order, so rows that sort alike do not change places between
 // pages. A far page costs as much as reading all before it, and a row written
 // meanwhile moves the others: a list that is only scrolled is better read with
-// Keyset. The total comes from a query of its own.
+// Keyset. The total comes from a query of its own, which
+// a last page that is not full does without.
 func ListPage[T any](ctx context.Context, db *DB, sort Order, page, size int, where ...Filter) (rows []T, total int64, err error) {
 	if err := checkPage(page, size); err != nil {
 		return nil, 0, err
@@ -67,6 +68,9 @@ func ListPage[T any](ctx context.Context, db *DB, sort Order, page, size int, wh
 	rows, err = Select[T](ctx, db, constSQL(query+" ORDER BY ? LIMIT ? OFFSET ?"), append(args, sort, size, (page-1)*size)...)
 	if err != nil {
 		return nil, 0, err
+	}
+	if total, ok := totalOf(page, size, len(rows)); ok {
+		return rows, total, nil
 	}
 	if total, err = Count[T](ctx, db, where...); err != nil {
 		return nil, 0, err

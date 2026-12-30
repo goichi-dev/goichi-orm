@@ -222,6 +222,26 @@ totals, err := db.From[Visit]().Gte("day", from).
 A `UNION` or a longer report is written in SQL and read with
 [`db.Select`](queries.md#reading-rows), which takes the whole query; there is no builder for those.
 
+### Pages of other columns
+
+`SelectPage` is `Select` with a page number, counted from 1, and a size, and gives the number of all rows too:
+
+```go
+type Row struct{ Name, Ward string }
+
+rows, total, err := db.From[Patient]().As("p").
+	Join[Ward]("w", "w.id = p.ward_id").
+	Search(input, "p.name", "w.name").
+	OrderBy("p.name").
+	SelectPage[Row](ctx, page, 20, "p.name, w.name AS ward")
+```
+
+- After `GroupBy` the total is the number of groups, with `DISTINCT` that of the rows that differ, and after `FirstPer` that of the rows it keeps.
+- Rows alike in `OrderBy` are put in the order of the primary key, or of the group, so none is on two pages.
+- The total is a second query, which is left out when the page says it: it is the last one and not full. A row written between
+  the two can make them differ by one.
+- Limit the size a client may ask for.
+
 ### A column outside GROUP BY
 
 Whether the database refuses it depends on the database and on `ONLY_FULL_GROUP_BY` in its

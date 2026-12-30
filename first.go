@@ -312,11 +312,18 @@ func (t Table[T]) firstPage(ctx context.Context, page, size int) (rows []T, tota
 	if err := checkPage(page, size); err != nil {
 		return nil, 0, err
 	}
-	if total, err = t.firstCount(ctx, "Page"); err != nil {
+	if err := t.all("Page"); err != nil {
 		return nil, 0, err
 	}
-	t.limit, t.offset = size, (page-1)*size
-	if rows, err = t.All(ctx); err != nil {
+	part := t
+	part.limit, part.offset = size, (page-1)*size
+	if rows, err = part.All(ctx); err != nil {
+		return nil, 0, err
+	}
+	if total, ok := totalOf(page, size, len(rows)); ok {
+		return rows, total, nil
+	}
+	if total, err = t.firstCount(ctx, "Page"); err != nil {
 		return nil, 0, err
 	}
 	return rows, total, nil
