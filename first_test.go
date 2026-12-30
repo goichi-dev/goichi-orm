@@ -120,7 +120,7 @@ func TestFirstPerRefused(t *testing.T) {
 		_, err := q.Select[map[string]any](ctx, columns)
 		return err
 	}
-	k := Keyset[joinStay](Sort("", "days"), "")
+	k := CursorPage[joinStay](Sort("", "days"), "")
 	for what, tt := range map[string]struct {
 		err  error
 		want string
@@ -142,7 +142,7 @@ func TestFirstPerRefused(t *testing.T) {
 		"before GroupBy":          {all(last.GroupBy("ward")), "does not go with FirstPer"},
 		"Having":                  {all(last.Having("COUNT(*) > 1")), "Having"},
 		"ForUpdate":               {all(last.ForUpdate()), "ForUpdate"},
-		"Keyset":                  {all(stays.FirstPer("person_id").Sort(k.Order())), "Keyset"},
+		"CursorPage":              {all(stays.FirstPer("person_id").Sort(k.Order())), "CursorPage"},
 		"Offset":                  {all(last.Offset(3)), "Offset needs a Limit"},
 		"Offset and Select":       {func() error { _, err := last.Offset(3).Select[string](ctx, "ward"); return err }(), "Offset needs a Limit"},
 		"Limit and Count":         {func() error { _, err := last.Limit(3).Count(ctx); return err }(), "takes no Limit"},
@@ -180,7 +180,7 @@ func TestFirstPerRefused(t *testing.T) {
 	if c.query != "" {
 		t.Error("sent:", c.query)
 	}
-	if err := all(stays.FirstPer("person_id").OrderBy("days").Filter(Filter{conds: []cond{{after: &afterRow{}}}})); err == nil || !strings.Contains(err.Error(), "Keyset") {
+	if err := all(stays.FirstPer("person_id").OrderBy("days").Filter(Filter{conds: []cond{{after: &afterRow{}}}})); err == nil || !strings.Contains(err.Error(), "CursorPage") {
 		t.Error("After:", err)
 	}
 }

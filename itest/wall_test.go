@@ -15,7 +15,7 @@ type wallRow struct {
 	At        time.Time    `orm:"type=timestamp(6)"`
 	Maybe     *time.Time   `orm:"type=timestamp(6)"`
 	Null      sql.NullTime `orm:"type=timestamp(6)"`
-	Read      time.Time    `orm:"type=timestamp(6),nullread"`
+	Read      time.Time    `orm:"type=timestamp(6),nullable"`
 	Moment    time.Time    `orm:"type=timestamptz(6)"`
 	Day       orm.Date
 	Stamp     time.Time `orm:"type=timestamp(6),default=LOCALTIMESTAMP"`
@@ -90,7 +90,7 @@ func TestReadTimestampsIn(t *testing.T) {
 		}
 		var ids []int64
 		for cursor := ""; ; {
-			p := orm.Keyset[wallRow](orm.Sort("-at", "at"), cursor)
+			p := orm.CursorPage[wallRow](orm.Sort("-at", "at"), cursor)
 			rows, err := db.From[wallRow]().Sort(p.Order()).Filter(p.After()).Limit(2).All(ctx)
 			if err != nil {
 				t.Fatal(err)

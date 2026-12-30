@@ -11,15 +11,15 @@ import (
 
 func TestFilterCopiesAreIndependent(t *testing.T) {
 	var base Filter
-	base.Add("a = ?", 1)
-	base.Add("b = ?", 2)
-	base.Add("c = ?", 3)
+	base.Where("a = ?", 1)
+	base.Where("b = ?", 2)
+	base.Where("c = ?", 3)
 	if base.Empty() || !(Filter{}).Empty() {
 		t.Error("Empty")
 	}
 	mine, theirs := base, base
-	mine.Add("hosp = ?", "10001")
-	theirs.Add("hosp = ?", "10002")
+	mine.Where("hosp = ?", "10001")
+	theirs.Where("hosp = ?", "10002")
 	_, args, err := bind(Postgres, "SELECT 1 WHERE ?", []any{mine})
 	if err != nil || args[3] != "10001" {
 		t.Errorf("a copy of a Filter changed another: %v %v", args, err)

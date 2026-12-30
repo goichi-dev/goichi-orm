@@ -268,7 +268,7 @@ func groupsAtRandom(t *testing.T, db *orm.DB) {
 		}
 		by := orm.GroupBy(strings.Join(picked, " , "), "hosp", "ward", "kind")
 		var where orm.Filter
-		where.Add("price >= ?", least)
+		where.Where("price >= ?", least)
 		got, err := orm.Select[randTotal](ctx, db, "SELECT @by, COUNT(*) AS visits, SUM(price) AS income FROM orm_visit_any WHERE @where GROUP BY @by ORDER BY @sort",
 			map[string]any{"by": by, "where": where, "sort": by.Sort("-income,visits", "visits", "income")})
 		if err != nil {

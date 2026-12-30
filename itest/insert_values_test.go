@@ -53,7 +53,7 @@ func TestInsertValues(t *testing.T) {
 		}
 
 		pick := func(name string) orm.Table[setRow] {
-			return db.From[setRow]().Table(name, "orm_key_auto", "orm_key_given")
+			return db.From[setRow]().UseTable(name, "orm_key_auto", "orm_key_given")
 		}
 		row := setRow{Name: "x", State: "old", Meta: map[string]int{}}
 		if err := pick("orm_key_given").Insert(ctx, &row); err != nil || row.ID != 1 {

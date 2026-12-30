@@ -55,8 +55,8 @@ func TestList(t *testing.T) {
 			"NotEq":      {func(f *orm.Filter) { f.NotEq("hosp", "10002") }, 20},
 			"In":         {func(f *orm.Filter) { f.In("hosp", []string{"10002", "x"}) }, 5},
 			"NotIn":      {func(f *orm.Filter) { f.NotIn("hosp", []string{"10001"}) }, 5},
-			"Null":       {func(f *orm.Filter) { f.Null("phone") }, 20},
-			"NotNull":    {func(f *orm.Filter) { f.NotNull("phone") }, 5},
+			"IsNull":     {func(f *orm.Filter) { f.IsNull("phone") }, 20},
+			"IsNotNull":  {func(f *orm.Filter) { f.IsNotNull("phone") }, 5},
 			"phone":      {func(f *orm.Filter) { f.Eq("phone", &phone) }, 5},
 			"Date range": {func(f *orm.Filter) { f.Gte("born", orm.NewDate(1990, 1, 5)); f.Lt("born", orm.NewDate(1990, 1, 8)) }, 3},
 			"Gt Lte":     {func(f *orm.Filter) { f.Gt("born", orm.NewDate(1990, 1, 5)); f.Lte("born", orm.NewDate(1990, 1, 8)) }, 3},
@@ -92,7 +92,7 @@ func TestList(t *testing.T) {
 			paged = append(paged, got...)
 		}
 		for cursor := ""; ; {
-			p := orm.Keyset[listPatient](orm.Sort("name", "name"), cursor)
+			p := orm.CursorPage[listPatient](orm.Sort("name", "name"), cursor)
 			got, err := orm.List[listPatient](ctx, db, p.Order(), 7, p.After())
 			if err != nil {
 				t.Fatal(err)
@@ -127,7 +127,7 @@ func TestList(t *testing.T) {
 			t.Errorf("One of none: %v", err)
 		}
 		var f orm.Filter
-		f.NotNull("phone")
+		f.IsNotNull("phone")
 		if n, err := orm.UpdateWhere[listPatient](ctx, db, map[string]any{"hosp": "10003"}, "?", f); err != nil || n != 5 {
 			t.Errorf("UpdateWhere: %d %v", n, err)
 		}

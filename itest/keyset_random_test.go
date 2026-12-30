@@ -113,14 +113,14 @@ func walkPages(t *testing.T, db *orm.DB) {
 			f.Eq("ok", true)
 			said += " of ok"
 		}
-		all, err := orm.List[pagedRow](ctx, db, orm.Keyset[pagedRow](sort, "").Order(), orm.NoLimit, f)
+		all, err := orm.List[pagedRow](ctx, db, orm.CursorPage[pagedRow](sort, "").Order(), orm.NoLimit, f)
 		if err != nil {
 			t.Fatal(said, err)
 		}
 		size, cursor := 1+rand.IntN(9), ""
 		var got []pagedRow
 		for {
-			p := orm.Keyset[pagedRow](sort, cursor)
+			p := orm.CursorPage[pagedRow](sort, cursor)
 			part, err := orm.List[pagedRow](ctx, db, p.Order(), size, f, p.After())
 			if err != nil {
 				t.Fatalf("%s, after %d rows: %v", said, len(got), err)

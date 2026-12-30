@@ -55,8 +55,8 @@ func TestGroupAndDistinct(t *testing.T) {
 		}
 
 		var where, having orm.Filter
-		where.Add("day <= ?", 3)
-		having.Add("COUNT(*) >= ?", 2)
+		where.Where("day <= ?", 3)
+		having.Where("COUNT(*) >= ?", 2)
 		for sort, want := range map[string][]hospTotal{
 			"-visits": {{"10001", 3, 2, 60}, {"10002", 2, 1, 300}},
 			"-income": {{"10002", 2, 1, 300}, {"10001", 3, 2, 60}},
@@ -136,7 +136,7 @@ func TestGroupConcat(t *testing.T) {
 			t.Fatal(err)
 		}
 		var where orm.Filter
-		where.Add("hosp <> ?", "10003")
+		where.Where("hosp <> ?", "10003")
 		var got []hospNames
 		var err error
 		if isPostgres(d) {
@@ -288,8 +288,8 @@ func TestFunctions(t *testing.T) {
 			}
 		}
 		var where orm.Filter
-		where.Add("LEFT(hn, 2) = ?", "69")
-		where.Add("SUBSTRING(hosp, 1, 3) IN (?)", []string{"100", "200"})
+		where.Where("LEFT(hn, 2) = ?", "69")
+		where.Where("SUBSTRING(hosp, 1, 3) IN (?)", []string{"100", "200"})
 		if n, err := orm.Get[int64](ctx, db, "SELECT COUNT(*) FROM orm_groups WHERE ? GROUP BY LEFT(hn, 2)", where); err != nil || n != 1 {
 			t.Errorf("in a Filter: got %d %v", n, err)
 		}

@@ -83,9 +83,9 @@ func (f *fragment) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 // each field may be left out. Pass it as the value of a placeholder:
 //
 //	var f orm.Filter
-//	f.Add("hosp = ?", hosp)
+//	f.Where("hosp = ?", hosp)
 //	if name != "" {
-//		f.Add("name LIKE ?", orm.EscapeLike(name)+"%")
+//		f.Where("name LIKE ?", orm.EscapeLike(name)+"%")
 //	}
 //	orm.Select[Patient](ctx, db, "SELECT * FROM patients WHERE ?", f)
 //
@@ -105,38 +105,38 @@ type cond struct {
 	anyOf *Filter
 }
 
-// Where returns a Filter of one condition, written as for Add.
+// Where returns a Filter of one condition, written as for Filter.Where.
 func Where(condition constSQL, args ...any) Filter {
 	var f Filter
-	f.Add(condition, args...)
+	f.Where(condition, args...)
 	return f
 }
 
-// Add appends a condition; a row must meet all of them. It uses ?
+// Where appends a condition; a row must meet all of them. It uses ?
 // placeholders as queries do, lists included, and may hold an OR: each
 // condition gets its own parentheses. The text must be a constant, so text
 // from a request does not compile; values go in args. A nil compared with = and
 // the like is an error, as nothing equals NULL. A Filter can be copied
 // and each copy added to without changing the others.
-func (f *Filter) Add(condition constSQL, args ...any) {
+func (f *Filter) Where(condition constSQL, args ...any) {
 	f.conds = append(slices.Clip(f.conds), cond{text: condition, args: slices.Clone(args)})
 }
 
-// AddIf is Add that is left out when ok is false, for a search form where any
+// WhereIf is Where that is left out when ok is false, for a search form where any
 // field may be empty:
 //
-//	where.AddIf(name != "", "name = ?", name)
+//	f.WhereIf(name != "", "name = ?", name)
 //
 // The values are worked out in both cases, as those of Table.WhereIf.
-func (f *Filter) AddIf(ok bool, condition constSQL, args ...any) {
+func (f *Filter) WhereIf(ok bool, condition constSQL, args ...any) {
 	if ok {
-		f.Add(condition, args...)
+		f.Where(condition, args...)
 	}
 }
 
 // Eq keeps the rows whose column is v. Like the methods below it quotes the
 // column, which is a constant, and sends v as a value. A nil v is an error, as
-// nothing equals NULL: use Null. In List and the functions like it, v must also
+// nothing equals NULL: use IsNull. In List and the functions like it, v must also
 // be of the kind the field of that column holds.
 func (f *Filter) Eq(column constSQL, v any) { f.compare(column, " = ?", v) }
 
@@ -164,15 +164,15 @@ func (f *Filter) In(column constSQL, values any) { f.compare(column, " IN (?)", 
 // there is left out, as in SQL.
 func (f *Filter) NotIn(column constSQL, values any) { f.compare(column, " NOT IN (?)", values) }
 
-// Null keeps the rows whose column is NULL.
-func (f *Filter) Null(column constSQL) { f.compare(column, " IS NULL") }
+// IsNull keeps the rows whose column is NULL.
+func (f *Filter) IsNull(column constSQL) { f.compare(column, " IS NULL") }
 
-// NotNull keeps the rows whose column is not NULL.
-func (f *Filter) NotNull(column constSQL) { f.compare(column, " IS NOT NULL") }
+// IsNotNull keeps the rows whose column is not NULL.
+func (f *Filter) IsNotNull(column constSQL) { f.compare(column, " IS NOT NULL") }
 
 // Contains keeps the rows whose column has text in it; % and _ match only
 // themselves (see EscapeLike). Whether a and A are the same is up to the
-// column's collation; on Postgres they are not, see ContainsFold. An empty text is an
+// column's collation; on Postgres they are not, see ContainsIgnoreCase. An empty text is an
 // error, as every row has it: leave the condition out. No index helps this search
 // but a trigram one on Postgres.
 func (f *Filter) Contains(column constSQL, text string) {
@@ -184,15 +184,15 @@ func (f *Filter) StartsWith(column constSQL, text string) {
 	f.compare(column, likeOp, EscapeLike(text)+"%")
 }
 
-// ContainsFold is Contains that takes a and A, or é and É, for the same. A Postgres
+// ContainsIgnoreCase is Contains that takes a and A, or é and É, for the same. A Postgres
 // database with the locale C does so for a to z only. A trigram index (index=name:trgm) serves it on Postgres. On MySQL and
 // MariaDB no index does.
-func (f *Filter) ContainsFold(column constSQL, text string) {
+func (f *Filter) ContainsIgnoreCase(column constSQL, text string) {
 	f.compareFold(column, "%"+EscapeLike(text)+"%")
 }
 
-// StartsWithFold is StartsWith that takes a and A for the same, as ContainsFold does.
-func (f *Filter) StartsWithFold(column constSQL, text string) {
+// StartsWithIgnoreCase is StartsWith that takes a and A for the same, as ContainsIgnoreCase does.
+func (f *Filter) StartsWithIgnoreCase(column constSQL, text string) {
 	f.compareFold(column, EscapeLike(text)+"%")
 }
 
@@ -200,7 +200,7 @@ func (f *Filter) StartsWithFold(column constSQL, text string) {
 //
 //	f.Search(input, "name", "hn", "phone")
 //
-// It looks as ContainsFold does, so fever finds Fever and a % or _ matches only itself, after
+// It looks as ContainsIgnoreCase does, so fever finds Fever and a % or _ matches only itself, after
 // taking the spaces around text away. Without a text there is no condition, and the
 // list shows every row, but Update and Delete are ErrNoCondition then: they would change
 // what nobody searched for. To find words in any order and column, search for each:
@@ -230,7 +230,7 @@ func (f *Filter) compare(column, op constSQL, args ...any) {
 	f.conds = append(slices.Clip(f.conds), cond{column: string(column), typed: true, text: op, args: args})
 }
 
-// written is the condition of Eq and the like as Add would take it.
+// written is the condition of Eq and the like as Where would take it.
 func (c cond) written(d Dialect) (cond, error) {
 	if strings.TrimSpace(c.column) == "" {
 		return c, errors.New("orm: a condition needs its column")
@@ -337,7 +337,7 @@ func isNull(v any) bool {
 // search for "%" finds every row, and "_" any character. Add the wildcards you
 // mean around it:
 //
-//	f.Add("name LIKE ?", "%"+orm.EscapeLike(name)+"%")
+//	f.Where("name LIKE ?", "%"+orm.EscapeLike(name)+"%")
 //
 // It escapes with a backslash, the default on Postgres, MySQL and MariaDB; MySQL in
 // NO_BACKSLASH_ESCAPES mode and SQLite need LIKE ? ESCAPE '\', without which
@@ -494,7 +494,7 @@ type term struct {
 	column string
 	desc   bool
 	thai   bool
-	// pages is set in the order of a Keyset.
+	// pages is set in the order of a CursorPage.
 	pages bool
 	// at sorts by the column read at this place, counted from 1, and not by name.
 	at   int

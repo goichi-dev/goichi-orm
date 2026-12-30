@@ -36,7 +36,7 @@ func TestListSQL(t *testing.T) {
 	var f, none Filter
 	f.Eq("name", "a")
 	f.In("id", []int64{1, 2})
-	f.Null("phone")
+	f.IsNull("phone")
 	byName := Sort("-name", "name")
 	for _, tt := range []struct {
 		what string
@@ -140,7 +140,7 @@ func TestListMistakes(t *testing.T) {
 		}, "ORDER BY"},
 		"empty In":     {with(func(f *Filter) { f.In("id", []int{}) }), ErrEmptyList.Error()},
 		"no column":    {with(func(f *Filter) { f.Eq(" ", 1) }), "needs its column"},
-		"empty column": {with(func(f *Filter) { f.Null("") }), "needs its column"},
+		"empty column": {with(func(f *Filter) { f.IsNull("") }), "needs its column"},
 		"UpdateWhere kind": {func() error {
 			_, err := UpdateWhere[listRow](ctx, db, map[string]any{"ok": true}, "?", eqFilter("id", "7x"))
 			return err

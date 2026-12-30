@@ -99,7 +99,7 @@ func TestD1Batch(t *testing.T) {
 		t.Fatal(err)
 	}
 	take := func(b *orm.DB, code string, n int64) error {
-		_, err := orm.UpdateWhere[batchStock](ctx, b.MustChange(), map[string]any{"left": orm.Expr("`left` - ?", n)}, "code = ? AND `left` >= ?", code, n)
+		_, err := orm.UpdateWhere[batchStock](ctx, b.RequireChange(), map[string]any{"left": orm.Expr("`left` - ?", n)}, "code = ? AND `left` >= ?", code, n)
 		return err
 	}
 	state := func() string {
@@ -210,19 +210,19 @@ func TestD1Batch(t *testing.T) {
 	if _, err := kept.Exec(ctx, "DELETE FROM d1_lines"); err == nil {
 		t.Error("the DB of a batch works after it")
 	}
-	if err := one(db.MustChange()); err == nil || !strings.Contains(err.Error(), "MustChange is for") {
-		t.Errorf("MustChange without a batch: %v", err)
+	if err := one(db.RequireChange()); err == nil || !strings.Contains(err.Error(), "RequireChange is for") {
+		t.Errorf("RequireChange without a batch: %v", err)
 	}
-	lite := orm.New(db.Querier(), orm.SQLite).MustChange()
+	lite := orm.New(db.Querier(), orm.SQLite).RequireChange()
 	for name, err := range map[string]error{
 		"Tx": lite.Tx(ctx, one), "TxRetry": lite.TxRetry(ctx, 2, one),
-		"With": one(lite.With(db.Querier())), "Batch": db.MustChange().Batch(ctx, one),
+		"With": one(lite.With(db.Querier())), "Batch": db.RequireChange().Batch(ctx, one),
 	} {
-		if err == nil || !strings.Contains(err.Error(), "MustChange is for") {
-			t.Errorf("%s of MustChange without a batch: %v", name, err)
+		if err == nil || !strings.Contains(err.Error(), "RequireChange is for") {
+			t.Errorf("%s of RequireChange without a batch: %v", name, err)
 		}
 	}
-	refused("With of MustChange", "MustChange is for", func(b *orm.DB) error { return one(b.MustChange().With(db.Querier())) })
+	refused("With of RequireChange", "RequireChange is for", func(b *orm.DB) error { return one(b.RequireChange().With(db.Querier())) })
 	if *sent != 0 {
 		t.Errorf("%d batches were sent that should not have been", *sent)
 	}
@@ -333,7 +333,7 @@ func TestD1BatchRandom(t *testing.T) {
 					_, err = orm.DeleteWhere[batchStock](ctx, b, "code = ?", row.Code)
 					delete(next, row.Code)
 				case 5:
-					_, err = orm.UpdateWhere[batchStock](ctx, b.MustChange(), map[string]any{"left": orm.Expr("`left` + ?", row.Left)}, "code >= ?", row.Code)
+					_, err = orm.UpdateWhere[batchStock](ctx, b.RequireChange(), map[string]any{"left": orm.Expr("`left` + ?", row.Left)}, "code >= ?", row.Code)
 					any := false
 					for k := range next {
 						if k >= row.Code {
@@ -386,10 +386,10 @@ func TestD1BatchFrom(t *testing.T) {
 	q := db.From[batchStock]()
 	exec := func(query string) func(*orm.DB) error {
 		return func(b *orm.DB) error {
-			if _, err := q.Eq("code", "a").On(b).Update(ctx, set); err != nil {
+			if _, err := q.Eq("code", "a").WithDB(b).Update(ctx, set); err != nil {
 				return err
 			}
-			_, err := b.MustChange().Exec(ctx, orm.Unsafe(query))
+			_, err := b.RequireChange().Exec(ctx, orm.Unsafe(query))
 			return err
 		}
 	}
@@ -399,19 +399,19 @@ func TestD1BatchFrom(t *testing.T) {
 	}{
 		"Update":           {func(b *orm.DB) error { _, err := b.From[batchStock]().Eq("code", "a").Update(ctx, set); return err }, ""},
 		"Update of no row": {func(b *orm.DB) error { _, err := b.From[batchStock]().Eq("code", "q").Update(ctx, set); return err }, ""},
-		"MustChange": {func(b *orm.DB) error {
-			_, err := b.MustChange().From[batchStock]().Eq("code", "q").Delete(ctx)
+		"RequireChange": {func(b *orm.DB) error {
+			_, err := b.RequireChange().From[batchStock]().Eq("code", "q").Delete(ctx)
 			return err
 		}, "changed no row"},
-		"On":                    {func(b *orm.DB) error { _, err := q.Eq("code", "q").On(b.MustChange()).Delete(ctx); return err }, "changed no row"},
-		"All":                   {func(b *orm.DB) error { _, err := b.From[batchStock]().All(ctx); return err }, "only writes"},
-		"Get":                   {func(b *orm.DB) error { _, err := b.From[batchStock]().Get[int](ctx, "COUNT(*)"); return err }, "only writes"},
-		"TxRetry":               {func(b *orm.DB) error { return b.TxRetry(ctx, 2, func(*orm.DB) error { return nil }) }, "no transactions"},
-		"MustChange of SELECT":  {exec("SELECT 1"), "this statement changes no row"},
-		"MustChange of PRAGMA":  {exec("PRAGMA foreign_keys = 0"), "this statement changes no row"},
-		"MustChange of a table": {exec("CREATE TABLE other (a)"), "this statement changes no row"},
-		"MustChange of WITH":    {exec("WITH x AS (SELECT 1) SELECT * FROM x"), "this statement changes no row"},
-		"MustChange of a write": {exec("WITH x AS (SELECT 'b' AS c) UPDATE d1_stock SET `left` = 2 WHERE code IN (SELECT c FROM x)"), ""},
+		"WithDB":                   {func(b *orm.DB) error { _, err := q.Eq("code", "q").WithDB(b.RequireChange()).Delete(ctx); return err }, "changed no row"},
+		"All":                      {func(b *orm.DB) error { _, err := b.From[batchStock]().All(ctx); return err }, "only writes"},
+		"Get":                      {func(b *orm.DB) error { _, err := b.From[batchStock]().Get[int](ctx, "COUNT(*)"); return err }, "only writes"},
+		"TxRetry":                  {func(b *orm.DB) error { return b.TxRetry(ctx, 2, func(*orm.DB) error { return nil }) }, "no transactions"},
+		"RequireChange of SELECT":  {exec("SELECT 1"), "this statement changes no row"},
+		"RequireChange of PRAGMA":  {exec("PRAGMA foreign_keys = 0"), "this statement changes no row"},
+		"RequireChange of a table": {exec("CREATE TABLE other (a)"), "this statement changes no row"},
+		"RequireChange of WITH":    {exec("WITH x AS (SELECT 1) SELECT * FROM x"), "this statement changes no row"},
+		"RequireChange of a write": {exec("WITH x AS (SELECT 'b' AS c) UPDATE d1_stock SET `left` = 2 WHERE code IN (SELECT c FROM x)"), ""},
 	} {
 		err := db.Batch(ctx, c.fn)
 		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {

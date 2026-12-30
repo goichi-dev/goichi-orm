@@ -175,7 +175,7 @@ func (t Table[T]) grouping() bool {
 //
 //	q.GroupBy("hosp").Having("COUNT(*) >= ?", 10)
 func (t Table[T]) Having(condition constSQL, args ...any) Table[T] {
-	t.having.Add(condition, args...)
+	t.having.Where(condition, args...)
 	return t
 }
 

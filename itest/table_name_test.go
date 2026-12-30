@@ -50,7 +50,7 @@ func pickTables(t *testing.T, db *orm.DB) {
 		t.Fatal(err)
 	}
 	pick := func(db *orm.DB, name string) orm.Table[labLine] {
-		return db.From[labLine]().Table(name, "orm_pick_lab", "orm_pick_xray")
+		return db.From[labLine]().UseTable(name, "orm_pick_lab", "orm_pick_xray")
 	}
 	codes := func(q orm.Table[labLine]) []string {
 		list, err := q.OrderBy("code DESC").Limit(9).Select[string](ctx, "code")

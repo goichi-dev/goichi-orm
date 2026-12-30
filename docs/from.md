@@ -27,7 +27,7 @@ _, err = db.Delete(ctx, &p)
 p, err = db.Find[Patient](ctx, 7)          // orm.ErrNoRows when there is none
 
 // read by condition
-q := db.From[Patient]().Where("hosp = ?", "10001").NotNull("phone")
+q := db.From[Patient]().Where("hosp = ?", "10001").IsNotNull("phone")
 if name := r.URL.Query().Get("name"); name != "" {
 	q = q.Contains("name", name)
 }
@@ -48,10 +48,10 @@ _, err = q.Delete(ctx)
 | `Where` | any condition, an `OR` included: `Where("hosp = ? OR ward = ?", a, b)` |
 | `Eq` `NotEq` `Gt` `Gte` `Lt` `Lte` | `=` `<>` `>` `>=` `<` `<=` |
 | `In` `NotIn` | `IN (...)` `NOT IN (...)`, from a slice; an empty one is `ErrEmptyList` |
-| `Null` `NotNull` | `IS NULL` `IS NOT NULL` |
+| `IsNull` `IsNotNull` | `IS NULL` `IS NOT NULL` |
 | `Contains` `StartsWith` | `LIKE '%x%'` `LIKE 'x%'`; a `%` or `_` in the text matches itself |
 | `Search` | `(name ILIKE '%x%' OR hn ILIKE '%x%')`: the text in one of several columns; see [A search box](search.md#a-search-box) |
-| `ContainsFold` `StartsWithFold` | the same, and `fever` finds `Fever` on every database; see [Search inside a text](search.md#search-inside-a-text) |
+| `ContainsIgnoreCase` `StartsWithIgnoreCase` | the same, and `fever` finds `Fever` on every database; see [Search inside a text](search.md#search-inside-a-text) |
 
 - **Write `q = q.Where(...)`.** Every step returns a new query and leaves the old
   one as it was, so one `q` serves the list, its count and the next search without their
@@ -99,7 +99,7 @@ _, err = q.Delete(ctx)
   [Search and sort from a request](search.md#search-and-sort-from-a-request).
 - `Contains` and `StartsWith` with an empty text are an error: every row has it.
 - A nil value in `Eq` and the like, or in `Where("phone = ?", nil)`, is an error, since
-  nothing equals NULL: use `Null`. `Where("? IS NULL OR name = ?", v, v)` is fine.
+  nothing equals NULL: use `IsNull`. `Where("? IS NULL OR name = ?", v, v)` is fine.
 - In `Eq`, `In` and the like a value of another kind than the field is an error too, such as
   `"12abc"` for an `int64`, which MySQL reads as 12. The text of `Where` is not looked at for
   this: `Where("token = ?", v)` with a `v` of type `any` from JSON sends the number `0` as it
@@ -107,9 +107,9 @@ _, err = q.Delete(ctx)
   struct with real types, or use `Eq`.
 - `NotEq` and `NotIn` leave out the rows with NULL in that column, as SQL does.
 - `Page` counts from page 1 and runs two queries. For a list that is only scrolled
-  [`Keyset`](search.md#page-by-page) is faster: `q.Sort(p.Order()).Filter(p.After()).Limit(20)`,
+  [`CursorPage`](search.md#page-by-page) is faster: `q.Sort(p.Order()).Filter(p.After()).Limit(20)`,
   without an `OrderBy` before it.
-- In a transaction start from `tx`: `tx.From[Patient]()`, or `q.On(tx)` for a query there
+- In a transaction start from `tx`: `tx.From[Patient]()`, or `q.WithDB(tx)` for a query there
   is already. A `q` started from `db` runs outside the transaction and is not rolled back.
 
 Each of these is also a function that takes the DB, which is how the other pages
@@ -120,11 +120,11 @@ your own, and into a query with `q.Filter(f)`.
 ## One struct, several tables
 
 Tables with the same columns, such as the orders for the laboratory and for X-ray, need one
-struct. `Table` picks one by a name in a variable, from a list of constants:
+struct. `UseTable` picks one by a name in a variable, from a list of constants:
 
 ```go
 func cancel(ctx context.Context, tx *orm.DB, table string, id int64) error {
-	q := tx.From[OrderLine]().Table(table, "lab_orders", "xray_orders").Eq("id", id)
+	q := tx.From[OrderLine]().UseTable(table, "lab_orders", "xray_orders").Eq("id", id)
 	line, err := q.ForUpdate().One(ctx)
 	if err != nil {
 		return err
@@ -142,8 +142,8 @@ func cancel(ctx context.Context, tx *orm.DB, table string, id int64) error {
   need to know the names of tables.
 - The struct holds the columns that all of the tables have. `Check` looks at the table of
   `TableName` only.
-- `Insert` and `InsertValues` after `Table` write a new row to that table:
-  `tx.From[OrderLine]().Table(table, "lab_orders", "xray_orders").Insert(ctx, &line)`. A condition, an
+- `Insert` and `InsertValues` after `UseTable` write a new row to that table:
+  `tx.From[OrderLine]().UseTable(table, "lab_orders", "xray_orders").Insert(ctx, &line)`. A condition, an
   order, a limit or a lock before them is an error.
 - `db.Insert`, `db.Upsert` and the `Update` and `Delete` of one struct write to `TableName`.
 
@@ -297,7 +297,7 @@ rows, err := db.From[Patient]().As("p").
 	Select[Row](ctx, "p.hn, p.name, COALESCE(a.ward, '-') AS ward")
 ```
 
-- `GroupBy`, `ForUpdate`, a `Keyset`, `Update`, `Delete` and `Insert` do not go with it and are errors.
+- `GroupBy`, `ForUpdate`, a `CursorPage`, `Update`, `Delete` and `Insert` do not go with it and are errors.
 - The database reads all rows that meet the conditions, so give it some, and an index on the column of `FirstPer` when they
   name one patient. 200,000 admissions of 20,000 patients took MySQL and MariaDB 0.5 to 1 second, and one patient with an index 1 ms.
 
@@ -346,7 +346,7 @@ rows, err := db.From[Patient]().
   Every column you name so needs a field in its struct.
 - An `on` that does not compare the new table with one before it is an error, as every row would
   meet every other. Where that is meant there is `CrossJoin`.
-- A column that a `LeftJoin` or `RightJoin` can leave NULL is read into a pointer, a `sql.Null`, a field tagged [`nullzero` or `nullread`](models.md#null-as-the-zero-value),
+- A column that a `LeftJoin` or `RightJoin` can leave NULL is read into a pointer, a `sql.Null`, a field tagged [`nullable` or `nullzero`](models.md#columns-that-can-be-null),
   or as `COALESCE(a.ward, '-') AS ward`. Anything else is an error at once, not on the day of the
   first row without a partner.
 - After a `LeftJoin` a condition on `J` belongs in `on`. In `Where` it leaves out the rows without
@@ -358,7 +358,7 @@ rows, err := db.From[Patient]().
 - `GroupBy("p.id")` with the whole key of a table allows its other columns next to a total.
 - `As` goes first and the joins before `OrderBy`, `GroupBy` and `FirstPer`. `Where` can stand anywhere, and a
   join can be added in an `if`.
-- `Update`, `Delete`, `Insert`, `ForUpdate` and a [`Keyset`](search.md#page-by-page) do not go with a join and are errors. To
+- `Update`, `Delete`, `Insert`, `ForUpdate` and a [`CursorPage`](search.md#page-by-page) do not go with a join and are errors. To
   change rows by what is in another table write a condition with `IN` or `EXISTS`.
 - SQLite has `RIGHT JOIN` since 3.39. There is no `FULL JOIN`, which MySQL and MariaDB do not have.
 

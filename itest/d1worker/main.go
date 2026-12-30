@@ -166,7 +166,7 @@ func (r *report) checkRules(ctx context.Context, db *sql.DB) {
 }
 
 func take(ctx context.Context, b *orm.DB, code string, n int64) error {
-	_, err := orm.UpdateWhere[stock](ctx, b.MustChange(), map[string]any{"left": orm.Expr("`left` - ?", n)}, "code = ? AND `left` >= ?", code, n)
+	_, err := orm.UpdateWhere[stock](ctx, b.RequireChange(), map[string]any{"left": orm.Expr("`left` - ?", n)}, "code = ? AND `left` >= ?", code, n)
 	return err
 }
 

@@ -42,7 +42,7 @@ func (p *pick) rank() string {
 // value like the others, as in GROUP BY. OrderBy sorts the result too, so Limit(20)
 // gives the 20 latest of these admissions, and Count counts the patients.
 //
-// It goes after the joins, and not together with GroupBy, a lock or a Keyset.
+// It goes after the joins, and not together with GroupBy, a lock or a CursorPage.
 func (t Table[T]) FirstPer(columns constSQL) Table[T] {
 	fail := func(err error) Table[T] { return t.failed(fmt.Errorf("orm: FirstPer(%q): %w", string(columns), err)) }
 	if t.db == nil {
@@ -99,7 +99,7 @@ func (t Table[T]) picks() (*pick, *model, error) {
 	case len(t.order.terms) == 0:
 		return fail(`needs an OrderBy that says which row is the first, such as OrderBy("created_at DESC")`)
 	case t.order.terms[0].pages || slices.ContainsFunc(t.where.conds, func(c cond) bool { return c.after != nil }):
-		return fail("does not go with a Keyset, which would leave out rows before one is chosen; use Page")
+		return fail("does not go with a CursorPage, which would leave out rows before one is chosen; use Page")
 	}
 	d := t.db.dialect
 	p := &pick{}

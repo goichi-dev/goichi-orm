@@ -27,7 +27,7 @@ func TestFromSQL(t *testing.T) {
 			return err
 		}, listCols + ` WHERE (("name" = $1) AND ("id" IN ($2, $3)) AND (ok OR score > $4)) ORDER BY "name" DESC, "id" LIMIT $5 OFFSET $6`, []any{"a", int64(1), int64(2), 3, 5, 10}},
 		{"every condition", func() error {
-			_, err := db.From[listRow]().NotEq("name", "b").Gt("id", 1).Gte("id", 2).Lt("id", 9).Lte("id", 8).NotIn("id", []int{5}).Null("phone").NotNull("age").Contains("name", "5%").StartsWith("name", "x").Filter(Where("ok"), Filter{}).All(ctx)
+			_, err := db.From[listRow]().NotEq("name", "b").Gt("id", 1).Gte("id", 2).Lt("id", 9).Lte("id", 8).NotIn("id", []int{5}).IsNull("phone").IsNotNull("age").Contains("name", "5%").StartsWith("name", "x").Filter(Where("ok"), Filter{}).All(ctx)
 			return err
 		}, listCols + ` WHERE (("name" <> $1) AND ("id" > $2) AND ("id" >= $3) AND ("id" < $4) AND ("id" <= $5) AND ("id" NOT IN ($6)) AND ("phone" IS NULL) AND ("age" IS NOT NULL) AND ("name" LIKE $7) AND ("name" LIKE $8) AND (ok))`, []any{"b", 1, 2, 9, 8, 5, `%5\%%`, "x%"}},
 		{"parentheses in text", func() error { _, err := base.Where("(name = ')' OR ok)").All(ctx); return err }, listCols + ` WHERE (("name" = $1) AND ((name = ')' OR ok)))`, []any{"a"}},
@@ -149,11 +149,11 @@ func TestFromAfterNeedsItsOrder(t *testing.T) {
 	ctx := context.Background()
 	c := &captured{}
 	q := New(c, Postgres).From[listRow]()
-	cursor, err := Keyset[listRow](Sort("name", "name"), "").Next([]listRow{{ID: 1, Name: "a"}}, 1)
+	cursor, err := CursorPage[listRow](Sort("name", "name"), "").Next([]listRow{{ID: 1, Name: "a"}}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := Keyset[listRow](Sort("name", "name"), cursor)
+	p := CursorPage[listRow](Sort("name", "name"), cursor)
 	for what, q := range map[string]Table[listRow]{"no order": q, "OrderBy before": q.OrderBy("score").Sort(p.Order())} {
 		if _, err := q.Filter(p.After()).Limit(5).All(ctx); !errors.Is(err, errAfterOrder) {
 			t.Errorf("%s: %v", what, err)
@@ -169,7 +169,7 @@ func TestFromAfterNeedsItsOrder(t *testing.T) {
 func TestFromLeavesTheFirst(t *testing.T) {
 	ctx := context.Background()
 	c := &captured{}
-	base := New(c, Postgres).From[listRow]().Eq("name", "a").Eq("ok", true).Null("phone").OrderBy("name")
+	base := New(c, Postgres).From[listRow]().Eq("name", "a").Eq("ok", true).IsNull("phone").OrderBy("name")
 	a := base.Eq("id", 1).OrderBy("id")
 	b := base.Eq("id", 2).OrderBy("score").Limit(1)
 	for q, want := range map[*Table[listRow]][]any{&base: {"a", true}, &a: {"a", true, 1}, &b: {"a", true, 2, 1}} {

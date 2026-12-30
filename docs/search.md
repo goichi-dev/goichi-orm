@@ -16,9 +16,9 @@ picks, without joining strings:
 
 ```go
 var f orm.Filter
-f.Add("hosp = ?", hosp)
+f.Where("hosp = ?", hosp)
 if name != "" {
-	f.Add("name LIKE ?", orm.EscapeLike(name)+"%")
+	f.Where("name LIKE ?", orm.EscapeLike(name)+"%")
 }
 patients, err := orm.Select[Patient](ctx, db,
 	"SELECT id, name, hosp, phone FROM patients WHERE ? ORDER BY ? LIMIT ?",
@@ -28,7 +28,7 @@ if errors.Is(err, orm.ErrSort) {
 }
 ```
 
-- `f.AddIf(name != "", "name = ?", name)` is an `Add` without the `if` around it. Its values are worked out in both cases.
+- `f.WhereIf(name != "", "name = ?", name)` is a `Where` without the `if` around it. Its values are worked out in both cases.
 - From one table or a join the same is shorter with [`WhereIf`](from.md):
   `db.From[Patient]().WhereIf(name != "", "name = ?", name)`.
 - `EscapeLike` makes the `%` and `_` a client types match only themselves.
@@ -78,11 +78,11 @@ provinces, err := orm.Select[Province](ctx, db, "SELECT * FROM provinces ORDER B
 ### Page by page
 
 `OFFSET 20000` reads and throws away 20,000 rows, and a row written meanwhile
-moves the others, so one shows twice or never. `Keyset` continues after the last
+moves the others, so one shows twice or never. `CursorPage` continues after the last
 row of the page before:
 
 ```go
-p := orm.Keyset[Patient](orm.Sort(q.Get("sort"), "name", "created_at"), q.Get("after"))
+p := orm.CursorPage[Patient](orm.Sort(q.Get("sort"), "name", "created_at"), q.Get("after"))
 rows, err := orm.Select[Patient](ctx, db,
 	"SELECT * FROM patients WHERE hosp = ? AND ? ORDER BY ? LIMIT ?",
 	hosp, p.After(), p.Order(), 20)
@@ -94,7 +94,7 @@ next, err := p.Next(rows, 20) // for ?after=, "" after the last page
 
 - Rows that sort alike are told apart by the primary key of the struct, added at
   the end of the order. For a join, or a struct without a table, name columns
-  that are unique together: `orm.Keyset[Row](sort, after, "p.id")`. Columns
+  that are unique together: `orm.CursorPage[Row](sort, after, "p.id")`. Columns
   that are not unique would lose rows.
 - `Thai`, `desc`, several columns and NULL work, on every database but SQLite,
   which has no `Thai`.
@@ -126,7 +126,7 @@ page, total, err := db.From[Patient]().
 	Page(ctx, pageNo, 20)
 ```
 
-- It finds `Fever` for `fever` on every database, as [`ContainsFold`](#search-inside-a-text) does, and a `%` or `_` in the text matches
+- It finds `Fever` for `fever` on every database, as [`ContainsIgnoreCase`](#search-inside-a-text) does, and a `%` or `_` in the text matches
   itself. The spaces around the text are taken away.
 - **An empty text is no condition**, so an empty box shows the whole list. `Update` and `Delete` after such a search are
   `ErrNoCondition`, also with other conditions: they would change rows nobody searched for.
@@ -145,17 +145,17 @@ page, total, err := db.From[Patient]().
 ## Search inside a text
 
 ```go
-q := db.From[ICD10]().ContainsFold("desc_eng", input) // finds Fever, fever and FEVER
+q := db.From[ICD10]().ContainsIgnoreCase("desc_eng", input) // finds Fever, fever and FEVER
 ```
 
-| | `Contains`, `StartsWith` | `ContainsFold`, `StartsWithFold` |
+| | `Contains`, `StartsWith` | `ContainsIgnoreCase`, `StartsWithIgnoreCase` |
 |---|---|---|
 | Postgres | `fever` does not find `Fever` | finds it (`ILIKE`) |
 | MySQL, MariaDB | as the column's collation says; the one `Draft` gives a table does not find it | finds it |
 | SQLite, D1 | finds it for the letters a to z only | finds it, `É` for `é` too |
 
 A search in the middle of a text reads every row. On Postgres a trigram index of the extension
-`pg_trgm` serves it, with `Contains` or `ContainsFold`:
+`pg_trgm` serves it, with `Contains` or `ContainsIgnoreCase`:
 
 ```go
 type ICD10 struct {
@@ -177,9 +177,9 @@ type ICD10 struct {
   (`LC_CTYPE 'en_US.utf8'`).
 - A word of fewer than three letters does not use it, and every write takes longer. It suits large
   tables that change seldom, such as lists of diseases and drugs.
-- On SQLite and D1 `ContainsFold` takes at most 48 different letters other than a to z, and is
+- On SQLite and D1 `ContainsIgnoreCase` takes at most 48 different letters other than a to z, and is
   `ErrValue` for more, as each is work for every row.
-- `LOWER(name) LIKE ?` does not use it; `ContainsFold` and `ILIKE` do.
+- `LOWER(name) LIKE ?` does not use it; `ContainsIgnoreCase` and `ILIKE` do.
 - There is no function for words that are only alike (`similarity`, `<->`): they are an error where
   the extension is missing.
 
@@ -205,9 +205,9 @@ words out of it and give each its own condition, which finds rows with all of th
 words := strings.FieldsFunc(typed, func(r rune) bool {
 	return !unicode.In(r, unicode.L, unicode.M, unicode.N)
 })
-var where orm.Filter
+var f orm.Filter
 for _, w := range words {
-	where.Add("MATCH(body) AGAINST (?)", w)
+	f.Where("MATCH(body) AGAINST (?)", w)
 }
 ```
 

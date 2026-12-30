@@ -22,9 +22,9 @@ const NoLimit = -1
 //	f.Eq("hosp", hosp)
 //	patients, err := orm.List[Patient](ctx, db, orm.Sort(input, "name", "id"), 20, f)
 //
-// For the next page pass the Order and After of a Keyset:
+// For the next page pass the Order and After of a CursorPage:
 //
-//	p := orm.Keyset[Patient](orm.Sort(input, "name"), cursor)
+//	p := orm.CursorPage[Patient](orm.Sort(input, "name"), cursor)
 //	patients, err := orm.List[Patient](ctx, db, p.Order(), 20, f, p.After())
 func List[T any](ctx context.Context, db *DB, sort Order, limit int, where ...Filter) ([]T, error) {
 	if limit < 1 && limit != NoLimit {
@@ -51,7 +51,7 @@ func List[T any](ctx context.Context, db *DB, sort Order, limit int, where ...Fi
 // at the end of the order, so rows that sort alike do not change places between
 // pages. A far page costs as much as reading all before it, and a row written
 // meanwhile moves the others: a list that is only scrolled is better read with
-// Keyset. The total comes from a query of its own, which
+// CursorPage. The total comes from a query of its own, which
 // a last page that is not full does without.
 func ListPage[T any](ctx context.Context, db *DB, sort Order, page, size int, where ...Filter) (rows []T, total int64, err error) {
 	if err := checkPage(page, size); err != nil {
@@ -186,7 +186,7 @@ func tableQuery[T any](db *DB, what string, where []Filter) (string, []any, *mod
 	return b.String(), args, m, nil
 }
 
-// checkAfter refuses the After of a Keyset next to another order than its own,
+// checkAfter refuses the After of a CursorPage next to another order than its own,
 // where the pages would leave rows out.
 func checkAfter(sort Order, where []Filter) error {
 	if sort.err != nil {
@@ -308,7 +308,7 @@ func valueFits(field reflect.Type, v any) bool {
 }
 
 var (
-	errNull = errors.New("orm: a comparison with NULL finds no rows; use Null or NotNull")
+	errNull = errors.New("orm: a comparison with NULL finds no rows; use IsNull or IsNotNull")
 
-	errAfterOrder = errors.New("orm: the After of a Keyset goes with the Order of the same Keyset; in another order the pages leave rows out")
+	errAfterOrder = errors.New("orm: the After of a CursorPage goes with the Order of the same CursorPage; in another order the pages leave rows out")
 )

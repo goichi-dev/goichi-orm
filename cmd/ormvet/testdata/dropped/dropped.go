@@ -30,7 +30,7 @@ func Use(ctx context.Context, db *orm.DB, name string) error {
 	search(q)                   // want
 	db.From[Row]()              // want
 	defer q.Where("id = ?", 1)  // want
-	func() { q.Null("name") }() // want
+	func() { q.IsNull("name") }() // want
 	o := orm.Sort(name, "name")
 	o.Thai("name") // want
 	db.With(nil)   // want

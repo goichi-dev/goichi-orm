@@ -52,7 +52,7 @@ func FuzzTable(f *testing.F) {
 			case 4:
 				q, values = q.Where("name = ? OR phone = ?", text, text), values+2
 			case 5:
-				q = q.Null("phone")
+				q = q.IsNull("phone")
 			case 6:
 				q, values = q.Filter(Where("phone <> ?", text)), values+1
 			case 7:
@@ -65,10 +65,10 @@ func FuzzTable(f *testing.F) {
 				q, conds = q.SortBy(input, "name", "id"), conds-1
 				failed = failed || errors.Is(Sort(input, "name", "id").err, ErrSort)
 			case 12:
-				q, values = q.ContainsFold("name", text), values+1+foldedBy(d, text)
+				q, values = q.ContainsIgnoreCase("name", text), values+1+foldedBy(d, text)
 				refused = refused || d == SQLite && (noSearch(text) || tooManyFolded(text))
 			case 13:
-				q, values = q.StartsWithFold("name", text), values+1+foldedBy(d, text)
+				q, values = q.StartsWithIgnoreCase("name", text), values+1+foldedBy(d, text)
 				refused = refused || d == SQLite && (noSearch(text) || tooManyFolded(text))
 			case 14:
 				q, values = q.Search(text, "name", "phone"), values+2*(1+foldedBy(d, strings.TrimSpace(text)))

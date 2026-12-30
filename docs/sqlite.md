@@ -107,7 +107,7 @@ which has no round trip to save, and what this list says.
 - A search takes 50,000 bytes on SQLite and 50 on D1, some 16 Thai letters with the `%` around
   them. A longer one is `ErrValue`.
 - `Contains`, `StartsWith` and `LIKE` do not tell `a` from `A`, but only for these 26
-  letters: `é` does not find `É`, but with `ContainsFold` it does. `Eq` and `=` do tell them apart.
+  letters: `é` does not find `É`, but with `ContainsIgnoreCase` it does. `Eq` and `=` do tell them apart.
 - **Do not compare a time with `DATETIME(...)`.** That text has no decimals, so
   `at <= DATETIME(?)` misses the row of that very second. Pass a `time.Time`.
 - A date that is none moves on without an error: `DATE('2026-02-31')` and a month after
@@ -169,7 +169,7 @@ err = db.Batch(ctx, func(b *orm.DB) error {
 	if err := b.InsertAll(ctx, lines); err != nil {
 		return err
 	}
-	_, err := b.MustChange().From[Stock]().Eq("code", code).Gte("left", n).
+	_, err := b.RequireChange().From[Stock]().Eq("code", code).Gte("left", n).
 		Update(ctx, map[string]any{"left": orm.Expr("`left` - ?", n)})
 	return err
 })
@@ -188,5 +188,5 @@ all of them. So:
 - `Update` and `Delete` of one row must find it, or `Batch` returns `ErrStale` (with a
   `version`) or `ErrUnchanged`, and nothing is written.
 - `Update` and `Delete` of a `From`, and `Exec`, return 0, as the number is not known yet. Through
-  `b.MustChange()` a statement that changes no row undoes the batch.
+  `b.RequireChange()` a statement that changes no row undoes the batch.
 - `OnQuery` gets the batch as one entry, with the statements joined by `;`.

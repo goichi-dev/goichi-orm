@@ -52,7 +52,7 @@ func TestChangeThroughAnotherTable(t *testing.T) {
 		ctx := context.Background()
 		db := orm.New(sqlDB, d)
 		var where, none orm.Filter
-		where.Add("o.hosp = ?", "10001")
+		where.Where("o.hosp = ?", "10001")
 		prices := func(what string, want ...int64) {
 			t.Helper()
 			got, err := orm.Select[int64](ctx, db, "SELECT price FROM orm_c_orders ORDER BY price")
@@ -127,7 +127,7 @@ func TestRollup(t *testing.T) {
 			group = "GROUP BY ROLLUP (hosp, ward)"
 		}
 		var where orm.Filter
-		where.Add("price > ?", 0)
+		where.Where("price > ?", 0)
 		rows, err := orm.Select[subtotal](ctx, db, orm.Unsafe("SELECT hosp, ward, total FROM (SELECT hosp, ward, SUM(price) AS total FROM orm_c_orders WHERE ? "+group+
 			") x ORDER BY CASE WHEN hosp IS NULL THEN 1 ELSE 0 END, hosp, CASE WHEN ward IS NULL THEN 1 ELSE 0 END, ward"), where)
 		if err != nil {

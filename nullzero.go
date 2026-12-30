@@ -12,11 +12,12 @@ import (
 
 var (
 	errNullZeroKey = errors.New("nullzero writes NULL for a zero value, which a pk, version or notnull column cannot hold")
-	errNullReadKey = errors.New("nullread is for a column that can be NULL, which a pk, version or notnull column cannot be")
-	errNullBoth    = errors.New("nullzero writes NULL for a zero value and nullread writes the value itself; take one of them")
+	errNullableKey = errors.New("nullable is for a column that can be NULL, which a pk, version or notnull column cannot be")
+	errNullBoth    = errors.New("nullzero writes NULL for a zero value and nullable writes the value itself; take one of them")
+	errNullRead    = errors.New("tag option nullread is called nullable since v0.13.0; it does the same")
 )
 
-// nullDest reads a column into a field tagged nullzero or nullread, where NULL is the zero value.
+// nullDest reads a column into a field tagged nullable or nullzero, where NULL is the zero value.
 type nullDest struct {
 	to   reflect.Value
 	null bool
@@ -38,7 +39,7 @@ func (d *nullDest) Scan(src any) error {
 // nullTag is the option a field with nullZero was tagged with.
 func (t *fieldTag) nullTag() string {
 	if t.keepZero {
-		return "nullread"
+		return "nullable"
 	}
 	return "nullzero"
 }
@@ -48,12 +49,12 @@ func (t *fieldTag) writesNull() bool { return t.nullZero && !t.keepZero }
 
 func (t *fieldTag) nullKeyErr() error {
 	if t.keepZero {
-		return errNullReadKey
+		return errNullableKey
 	}
 	return errNullZeroKey
 }
 
-// checkNullZero refuses nullzero and nullread where NULL has a meaning already or can never be.
+// checkNullZero refuses nullzero and nullable where NULL has a meaning already or can never be.
 func (t *fieldTag) checkNullZero(typ reflect.Type) error {
 	switch {
 	case !t.nullZero:
@@ -63,7 +64,7 @@ func (t *fieldTag) checkNullZero(typ reflect.Type) error {
 	case t.json || isJSON(typ):
 		return fmt.Errorf("%s is not for JSON; make the field a pointer", t.nullTag())
 	case slices.Contains(nullableKinds, typ.Kind()) || valueType(typ) != typ:
-		return fmt.Errorf("%s is for a field that cannot be NULL by itself, and %s can", t.nullTag(), typ)
+		return fmt.Errorf("%s is for a field that cannot be NULL by itself, and %s can; take the option out", t.nullTag(), typ)
 	}
 	return nil
 }
@@ -94,16 +95,16 @@ func (c *column) isNullZero(v any) bool {
 }
 
 // checkZeros refuses Eq and the like with the zero value of a field tagged nullzero, which
-// is NULL in the database, and nothing equals NULL, or nullread, where NULL reads the same.
+// is NULL in the database, and nothing equals NULL, or nullable, where NULL reads the same.
 func (c *column) checkZeros(cd cond, items []any) error {
 	if cd.text != " = ?" && cd.text != " <> ?" && cd.text != " IN (?)" && cd.text != " NOT IN (?)" {
 		return nil
 	}
 	if slices.ContainsFunc(items, c.isNullZero) {
 		if c.tag.keepZero {
-			return fmt.Errorf("orm: column %[1]s is tagged nullread, so a row with NULL reads as the zero value too and Eq, NotEq, In and NotIn would miss it; write Where(\"%[1]s = ? OR %[1]s IS NULL\", v), or Where(\"%[1]s = ?\", v) for the rows without NULL", cd.column)
+			return fmt.Errorf("orm: column %[1]s is tagged nullable, so a row with NULL reads as the zero value too and Eq, NotEq, In and NotIn would miss it; write Where(\"%[1]s = ? OR %[1]s IS NULL\", v), or Where(\"%[1]s = ?\", v) for the rows without NULL", cd.column)
 		}
-		return fmt.Errorf("orm: column %s is tagged nullzero, so its zero value is NULL, which nothing equals; use Null or NotNull", cd.column)
+		return fmt.Errorf("orm: column %s is tagged nullzero, so its zero value is NULL, which nothing equals; use IsNull or IsNotNull", cd.column)
 	}
 	return nil
 }

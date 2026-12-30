@@ -21,8 +21,8 @@ as long as the program uses GORM too, a field can have both:
 | `autoIncrement` | nothing: a key of one integer is numbered by the database |
 | `type:varchar(20)`, `size:20` | `orm:"type=varchar(20)"`, `orm:"size=20"` |
 | `precision:10;scale:2` | `orm:"type=numeric(10,2)"` |
-| `not null` | nothing: only a pointer, a `sql.Null` or a field tagged `nullzero` or `nullread` can be NULL |
-| no tag, on a column that can be NULL | `orm:"nullread"`, which does what GORM does without a word: NULL is read as `""` or 0, and `""` or 0 is written as it is. With `orm:"nullzero"` [the zero value is written as NULL](models.md#null-as-the-zero-value) |
+| `not null` | nothing: only a pointer, a `sql.Null` or a field tagged `nullable` or `nullzero` can be NULL |
+| no tag, on a column that can be NULL | [`orm:"nullable"`](models.md#columns-that-can-be-null), which does what GORM does without a word: NULL is read as `""` or 0, and `""` or 0 is written as it is. With `orm:"nullzero"` [the zero value is written as NULL](models.md#null-as-the-zero-value) |
 | `default:0` | `orm:"default=0"`. GORM leaves every zero value to the default; here only a `time.Time` never set, and what is tagged `omitzero` |
 | `unique`, `uniqueIndex`, `uniqueIndex:name` | `orm:"unique"`, `orm:"unique=name"` |
 | `index`, `index:name,priority:2,sort:desc,type:gin` | `orm:"index"`, `orm:"index=name:2:desc:gin"` |
@@ -57,13 +57,13 @@ struct with the table.
 | `.Order(clause.OrderBy{Expression: clause.Expr{SQL: "id = ?, name", Vars: []any{x}, WithoutParentheses: true}})` | `.OrderExpr("id = ?", x).OrderBy("name")` |
 | `.Order("COALESCE(updated_at, created_at) DESC, id")` | `.OrderExpr("COALESCE(updated_at, created_at) DESC").OrderBy("id")` |
 | `.Where("name ILIKE ? OR code ILIKE ?", "%"+text+"%", "%"+text+"%")` | `.Search(text, "name", "code")`, which is left out for an empty text |
-| `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsFold("name", text)`, where a `%` in the text matches itself |
+| `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsIgnoreCase("name", text)`, where a `%` in the text matches itself |
 | `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
 | `if name != "" { q = q.Where("name = ?", name) }` | `q.WhereIf(name != "", "name = ?", name)` |
 | `db.Table("patients p").Joins("JOIN admissions a ON a.patient_id = p.id AND a.hosp = ?", h).Select("p.hn, a.ward").Scan(&rows)` | `rows, err := db.From[Patient]().As("p").Join[Admission]("a", "a.patient_id = p.id AND a.hosp = ?", h).Select[Row](ctx, "p.hn, a.ward")`; `LeftJoin`, `RightJoin` and `CrossJoin` likewise, see [Several tables](from.md#several-tables) |
 | `db.Create(&p)` | `db.Insert(ctx, &p)` |
 | `db.Model(&Patient{}).Create(map[string]any{"name": n, "seen_at": gorm.Expr("NOW()")})` | `db.InsertValues[Patient](ctx, map[string]any{"name": n, "seen_at": orm.Expr("NOW()")})` |
-| `db.Table(name).Create(&line)` | `db.From[Line]().Table(name, "lab_orders", "xray_orders").Insert(ctx, &line)`, or `.InsertValues(ctx, map[string]any{...})` |
+| `db.Table(name).Create(&line)` | `db.From[Line]().UseTable(name, "lab_orders", "xray_orders").Insert(ctx, &line)`, or `.InsertValues(ctx, map[string]any{...})` |
 | `db.Clauses(clause.Insert{Modifier: "IGNORE"}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoNothing())`. `IGNORE` also hides a value that does not fit and a missing foreign key; here those are errors |
 | `db.CreateInBatches(rows, 100)` | `db.InsertAll(ctx, rows)` |
 | `db.Save(&p)` | `db.Update(ctx, &p, orm.All)`; it does not insert a row that is missing |
@@ -78,7 +78,7 @@ struct with the table.
 | `db.Raw("SELECT ... ROW_NUMBER() OVER (PARTITION BY hn ORDER BY day DESC) ...").Scan(&visits)` | `visits, err := db.From[Visit]().FirstPer("hn").OrderBy("day DESC").All(ctx)` |
 | `db.Model(&Visit{}).Distinct().Pluck("hn", &hns)` | `hns, err := db.From[Visit]().Select[string](ctx, "DISTINCT hn")` |
 | `tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s)` | `s, err := tx.From[Stock]().Eq("code", c).ForUpdate().One(ctx)` |
-| `db.Table(name).Where(...).Count(&n)` | `n, err := db.From[Line]().Table(name, "lab_orders", "xray_orders").Where(...).Count(ctx)`; see [One struct, several tables](from.md#one-struct-several-tables) |
+| `db.Table(name).Where(...).Count(&n)` | `n, err := db.From[Line]().UseTable(name, "lab_orders", "xray_orders").Where(...).Count(ctx)`; see [One struct, several tables](from.md#one-struct-several-tables) |
 | `db.Raw(sql, args...).Scan(&rows)` | `rows, err := db.Select[Row](ctx, sql, args...)` |
 | `db.Exec(sql, args...)` | `db.Exec(ctx, sql, args...)` |
 | `db.Preload("Orders")` | [`orm.Related`](queries.md#rows-that-belong-to-a-list) |
@@ -126,7 +126,7 @@ if ward != "" {
   `Insert` the rows one by one in a `Tx`, or use a [UUID key](models.md#uuid).
 - `Delete` removes the row; there is no soft delete. A struct with a `gorm.DeletedAt` is an
   error in `From`, `db.Find` and `db.Delete`: make the field a `*time.Time`, read with
-  `Null("deleted_at")` and set it with `Update`. Look first whether the program ever sets it;
+  `IsNull("deleted_at")` and set it with `Update`. Look first whether the program ever sets it;
   where it only calls `Unscoped().Delete`, the field can go. A deleted row still holds its
   unique keys, so a unique index needs `WHERE deleted_at IS NULL`, which MySQL and MariaDB do
   not have.

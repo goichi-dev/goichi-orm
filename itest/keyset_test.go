@@ -65,7 +65,7 @@ func TestKeyset(t *testing.T) {
 				if thai {
 					o = o.Thai("name", "nick")
 				}
-				all, err := orm.Select[pagePatient](ctx, db, "SELECT * FROM orm_pages ORDER BY ?", orm.Keyset[pagePatient](o, "").Order())
+				all, err := orm.Select[pagePatient](ctx, db, "SELECT * FROM orm_pages ORDER BY ?", orm.CursorPage[pagePatient](o, "").Order())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -74,7 +74,7 @@ func TestKeyset(t *testing.T) {
 					want = append(want, id(p))
 				}
 				for cursor, n := "", 0; ; n++ {
-					p := orm.Keyset[pagePatient](o, cursor)
+					p := orm.CursorPage[pagePatient](o, cursor)
 					page, err := orm.Select[pagePatient](ctx, db, "SELECT * FROM orm_pages WHERE ? ORDER BY ? LIMIT ?", p.After(), p.Order(), 7)
 					if err != nil {
 						t.Fatalf("%s: %v", sort, err)
@@ -94,7 +94,7 @@ func TestKeyset(t *testing.T) {
 				}
 			}
 		}
-		if _, err := orm.Select[pagePatient](ctx, db, "SELECT * FROM orm_pages WHERE ?", orm.Keyset[pagePatient](orm.Sort("", "name"), "junk").After()); !errors.Is(err, orm.ErrCursor) {
+		if _, err := orm.Select[pagePatient](ctx, db, "SELECT * FROM orm_pages WHERE ?", orm.CursorPage[pagePatient](orm.Sort("", "name"), "junk").After()); !errors.Is(err, orm.ErrCursor) {
 			t.Errorf("got %v", err)
 		}
 	})

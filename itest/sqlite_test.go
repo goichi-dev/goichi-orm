@@ -216,14 +216,14 @@ func TestSQLiteFilterSortKeyset(t *testing.T) {
 	}
 	for _, sortBy := range []string{"created_at", "-created_at", "seen", "-seen"} {
 		o := orm.Sort(sortBy, "created_at", "seen")
-		all, err := orm.Select[int64](ctx, db, "SELECT id FROM lite_users ORDER BY ?", orm.Keyset[liteUser](o, "").Order())
+		all, err := orm.Select[int64](ctx, db, "SELECT id FROM lite_users ORDER BY ?", orm.CursorPage[liteUser](o, "").Order())
 		if err != nil {
 			t.Fatal(err)
 		}
 		var ids []int64
 		cursor := ""
 		for range 20 {
-			p := orm.Keyset[liteUser](o, cursor)
+			p := orm.CursorPage[liteUser](o, cursor)
 			page, err := orm.Select[liteUser](ctx, db, "SELECT * FROM lite_users WHERE ? ORDER BY ? LIMIT ?", p.After(), p.Order(), 4)
 			if err != nil {
 				t.Fatalf("%s: %v", sortBy, err)

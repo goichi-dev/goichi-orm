@@ -120,7 +120,7 @@ func TestInsertIntoPickedTable(t *testing.T) {
 		"Insert":       func(q Table[listRow]) error { return q.Insert(ctx, &listRow{Name: "a"}) },
 		"InsertValues": func(q Table[listRow]) error { return q.InsertValues(ctx, map[string]any{"name": "a"}) },
 	} {
-		q := db.From[listRow]().Table("b", "a", "b")
+		q := db.From[listRow]().UseTable("b", "a", "b")
 		if _ = run(q); !strings.HasPrefix(c.query, "INSERT INTO `b` (") {
 			t.Errorf("%s: %s", what, c.query)
 		}
@@ -128,7 +128,7 @@ func TestInsertIntoPickedTable(t *testing.T) {
 			t.Errorf("%s without Table: %s", what, c.query)
 		}
 		for name, q := range map[string]Table[listRow]{
-			"another name": db.From[listRow]().Table("c", "a", "b"),
+			"another name": db.From[listRow]().UseTable("c", "a", "b"),
 			"a condition":  q.Eq("name", "a"),
 			"an order":     q.OrderBy("name"),
 			"a limit":      q.Limit(1),

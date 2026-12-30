@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	errJoinPages = errors.New("orm: a Keyset does not go with Join, where rows can share a key; use Page")
+	errJoinPages = errors.New("orm: a CursorPage does not go with Join, where rows can share a key; use Page")
 	errJoinRight = errors.New("orm: after RightJoin a row of the first table can be missing, so read with Select, or start From the other table with LeftJoin")
 )
 
@@ -101,7 +101,7 @@ func (t Table[T]) As(alias constSQL) Table[T] {
 // that of a table which has no field in its struct is an error, and so is an on that
 // does not compare J's table with one before it, as every row would meet every other.
 //
-// Join goes before OrderBy and GroupBy. Update, Delete, ForUpdate and a Keyset do not
+// Join goes before OrderBy and GroupBy. Update, Delete, ForUpdate and a CursorPage do not
 // go with it.
 func (t Table[T]) Join[J any](alias, on constSQL, args ...any) Table[T] {
 	return t.join("Join", joinInner, reflect.TypeFor[J](), string(alias), on, args)
@@ -142,7 +142,7 @@ func (t Table[T]) CrossJoin[J any](alias constSQL) Table[T] {
 // are ErrNoCondition, and the others read the whole table.
 func (t Table[T]) WhereIf(ok bool, condition constSQL, args ...any) Table[T] {
 	if ok {
-		t.where.Add(condition, args...)
+		t.where.Where(condition, args...)
 	}
 	return t
 }
@@ -489,7 +489,7 @@ func checkNulls(to reflect.Type, names []string) error {
 			field = plan.typ.FieldByIndex(ref.index).Type
 		}
 		if !canHoldNull(field) {
-			return fmt.Errorf("orm: column %s of a table that LeftJoin or RightJoin can leave out is NULL in a row without a partner, which %s cannot hold; make it a pointer, tag its field orm:\"nullzero\" or orm:\"nullread\", or write COALESCE(%[1]s, ...) AS %[1]s", name, field)
+			return fmt.Errorf("orm: column %s of a table that LeftJoin or RightJoin can leave out is NULL in a row without a partner, which %s cannot hold; make it a pointer, tag its field orm:\"nullable\" or orm:\"nullzero\", or write COALESCE(%[1]s, ...) AS %[1]s", name, field)
 		}
 	}
 	return nil

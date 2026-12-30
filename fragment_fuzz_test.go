@@ -29,7 +29,7 @@ func FuzzFragments(f *testing.F) {
 		filter.Eq("a", fuzzMark)
 		filter.In("b", []string{fuzzMark, fuzzMark})
 		filter.Contains("c", fuzzMark)
-		filter.Add("d = ? OR e = ?", fuzzMark, fuzzMark)
+		filter.Where("d = ? OR e = ?", fuzzMark, fuzzMark)
 		by := GroupBy("g,h", "g", "h", "i")
 		sorted := New(&captured{}, d).From[listRow]().OrderExpr("id = ? DESC", fuzzMark).OrderExpr("name IN (?)", []string{fuzzMark, fuzzMark}).order
 		args := make([]any, len(kinds))

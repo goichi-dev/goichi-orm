@@ -179,7 +179,7 @@ func TestFirstPerRandom(t *testing.T) {
 			if got := list(q.Select[firstStay](ctx, "*")); !slices.Equal(got, want) {
 				fail("Select", got, want)
 			}
-			if got := list(q.On(db).Limit(1000).All(ctx)); !slices.Equal(got, want) {
+			if got := list(q.WithDB(db).Limit(1000).All(ctx)); !slices.Equal(got, want) {
 				fail("Limit", got, want)
 			}
 			if c, err := q.Count(ctx); err != nil || c != int64(len(want)) {

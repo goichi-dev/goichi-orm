@@ -56,16 +56,16 @@ func TestFilterAndSort(t *testing.T) {
 			{"nothing, descending", orm.Filter{}, "-created_at", []int64{4, 3, 2, 1}},
 			{"two columns", orm.Filter{}, "name,-id", []int64{3, 1, 2, 4}},
 			{"asc and desc", orm.Filter{}, "name asc,id DESC", []int64{3, 1, 2, 4}},
-			{"one", filter(func(f *orm.Filter) { f.Add("hosp = ?", "10001") }), "-id", []int64{4, 2, 1}},
+			{"one", filter(func(f *orm.Filter) { f.Where("hosp = ?", "10001") }), "-id", []int64{4, 2, 1}},
 			{"or stays inside", filter(func(f *orm.Filter) {
-				f.Add("name = ? OR email = ?", "Anan", mail)
-				f.Add("hosp = ?", "10001")
+				f.Where("name = ? OR email = ?", "Anan", mail)
+				f.Where("hosp = ?", "10001")
 			}), "id", []int64{1, 2}},
 			{"list and null", filter(func(f *orm.Filter) {
-				f.Add("id IN (?)", []int64{2, 3, 4})
-				f.Add("email IS NULL")
+				f.Where("id IN (?)", []int64{2, 3, 4})
+				f.Where("email IS NULL")
 			}), "id", []int64{3, 4}},
-			{"text is a value", filter(func(f *orm.Filter) { f.Add("name = ?", `x' OR 1=1 -- \`) }), "id", []int64{}},
+			{"text is a value", filter(func(f *orm.Filter) { f.Where("name = ?", `x' OR 1=1 -- \`) }), "id", []int64{}},
 		} {
 			got, err := ids(tt.f, tt.sort)
 			if err != nil || !slices.Equal(got, tt.want) {
@@ -82,7 +82,7 @@ func TestFilterAndSort(t *testing.T) {
 		if n := count(t, db, "orm_filter_people"); n != 4 {
 			t.Fatalf("%d rows left", n)
 		}
-		f := filter(func(f *orm.Filter) { f.Add("hosp = ?", "10001") })
+		f := filter(func(f *orm.Filter) { f.Where("hosp = ?", "10001") })
 		if n, err := orm.UpdateWhere[filterPerson](ctx, db, map[string]any{"name": "Dao"}, "id > ? AND ?", 1, f); err != nil || n != 2 {
 			t.Errorf("update: %d %v", n, err)
 		}
