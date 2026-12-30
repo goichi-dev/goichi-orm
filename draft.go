@@ -40,6 +40,8 @@ var (
 	// first is MariaDB's, the second MySQL's; utf8mb4_bin, for a MySQL before
 	// 8.0.17, ignores spaces at the end. MariaDB 11.8 lists MySQL's names too.
 	strictCollations = []string{"utf8mb4_nopad_bin", "utf8mb4_0900_bin", "utf8mb4_bin"}
+	// oneLine keeps a text in its "--" comment, which Postgres also ends at a \r.
+	oneLine = strings.NewReplacer("\n", " ", "\r", " ")
 )
 
 type draft struct {
@@ -79,8 +81,10 @@ type colSpec struct {
 // everything else NOT NULL), or from the tag options type, size, notnull and
 // default, as in `orm:"price,type=numeric(10,2),default=0"`. A column added to an existing table gets a DEFAULT of its zero
 // value when it is NOT NULL, so rows already there can take it. A comment is
-// written with a new column; the comment of an existing one is left alone, and
-// neither Draft nor Check reports that it differs.
+// written with a new column, and on Postgres for a column that has none yet; on MySQL
+// and MariaDB, which take one only with the whole definition of the column, a "-- NOTE"
+// holds the statement. A comment the database has already stays, and a "-- NOTE" says
+// where it differs from the tag. Notes do not stop AutoMigrate, and Check has none.
 func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 	dr, err := buildDraft(ctx, db, models)
 	if err != nil {
@@ -213,6 +217,11 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 			}
 		}
 		dr.model(m, problems)
+		if !slices.ContainsFunc(problems, func(p problem) bool { return p.fix == fixTable }) {
+			if err := dr.comments(ctx, db, m); err != nil {
+				errs = append(errs, fmt.Errorf("orm: %s: %w", m.table, err))
+			}
+		}
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
@@ -222,7 +231,7 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 }
 
 func (dr *draft) String() string {
-	if len(dr.stmts) == 0 && len(dr.todos) == 0 {
+	if len(dr.stmts) == 0 && len(dr.todos) == 0 && len(dr.notes) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -232,7 +241,7 @@ func (dr *draft) String() string {
 	}
 	for _, n := range dr.notes {
 		b.WriteString("\n-- NOTE ")
-		b.WriteString(strings.ReplaceAll(n, "\n", " "))
+		b.WriteString(oneLine.Replace(n))
 		b.WriteByte('\n')
 	}
 	if len(dr.todos) > 0 {
@@ -241,7 +250,7 @@ func (dr *draft) String() string {
 		}
 		for _, t := range dr.todos {
 			b.WriteString("-- TODO ")
-			b.WriteString(strings.ReplaceAll(t, "\n", " "))
+			b.WriteString(oneLine.Replace(t))
 			b.WriteByte('\n')
 		}
 	}

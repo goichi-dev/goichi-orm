@@ -40,7 +40,7 @@ A field needs no tag when its column is the name in snake_case.
 | `version` | an integer that stops [lost updates](writing.md#two-people-editing-one-row) |
 | `json` | the field is kept as [JSON](#json) |
 | `type=...`, `size=...`, `notnull`, `default=...` | for `Draft` and `AutoMigrate` |
-| `comment=...` | the column's comment, for `Draft` and `AutoMigrate`; `comment='a, b'` when it holds a comma, with a `'` in it written `''`. Written with a new column only: a comment changed later is left to a migration of yours |
+| `comment=...` | the column's comment, for `Draft` and `AutoMigrate`; `comment='a, b'` when it holds a comma, with a `'` in it written `''`. See [comments](#comments-of-columns) |
 | `oneof=a b c` | the only values the column takes, kept by a [`CHECK`](#columns-with-fixed-values) |
 | `enum=a b c` | the same as a native [`ENUM`](#columns-with-fixed-values) of the database |
 | `check=condition` | a `CHECK` of your own on the table, as in `check=days >= 0`; the condition is SQL and names the column |
@@ -162,6 +162,18 @@ func (Event) Indexes() []orm.Index {
   the text itself, change the name too, or the old index stays without a word.
 - `Upsert` can target a unique index of columns, `Lower` and `Upper` with
   [`OnConflictIndex`](writing.md#upsert), but not one with `SQL`.
+
+### Comments of columns
+
+`comment=...` says in the database what a column means, for everybody who opens the table with another tool.
+
+- A new column gets its comment with it.
+- **On Postgres `AutoMigrate` and `Draft` also write it for a column that has none yet**, which changes no data. A user who does not
+  own the table cannot, and then the app starts as before.
+- MySQL and MariaDB take a comment only with the whole definition of the column. `Draft` writes that `ALTER TABLE` in a `-- NOTE`
+  for you to read and run; `AutoMigrate` leaves it out.
+- **A comment that is in the database already stays**, whoever wrote it. `Draft` names the columns where it differs from the tag.
+- SQLite and D1 have no comments.
 
 ### Columns that can be NULL
 

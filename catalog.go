@@ -318,7 +318,7 @@ func (db *DB) CreateSQL(ctx context.Context, name string) (string, error) {
 	case kindSQLite:
 		text, err = Get[string](ctx, db, constSQL("SELECT sql FROM "+quoteIdent(db.dialect, t.Schema)+".sqlite_schema WHERE type IN ('table', 'view') AND name = ?"), t.Name)
 	default:
-		text, err = db.showCreate(ctx, t)
+		text, err = db.showCreate(ctx, t.quoted(db.dialect))
 	}
 	if err != nil {
 		return "", fmt.Errorf("orm: CREATE statement of %s: %w", name, err)
@@ -326,8 +326,8 @@ func (db *DB) CreateSQL(ctx context.Context, name string) (string, error) {
 	return text, nil
 }
 
-func (db *DB) showCreate(ctx context.Context, t TableInfo) (string, error) {
-	rows, err := db.Rows(ctx, constSQL("SHOW CREATE TABLE "+t.quoted(db.dialect)))
+func (db *DB) showCreate(ctx context.Context, quoted string) (string, error) {
+	rows, err := db.Rows(ctx, constSQL("SHOW CREATE TABLE "+quoted))
 	if err != nil {
 		return "", err
 	}

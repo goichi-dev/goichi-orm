@@ -7,13 +7,24 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `comment=` also reaches a column that was there before it: on Postgres `AutoMigrate` and `Draft` write the comment where the database
+  has none, on MySQL and MariaDB `Draft` writes the statement in a `-- NOTE`. A comment the database has already is never replaced. See
+  [Comments of columns](docs/models.md#comments-of-columns).
+
+### Changed
+
+- `Draft` returns its notes also when there is nothing else to write. It did not before, so a check that the draft is empty can now show one.
+
 ### Fixed
 
+- A carriage return in a name or text out of the database could end the `--` comment of a TODO or NOTE in a draft on Postgres.
 - `Limit`, `First`, `Page` and `SelectPage` of a query with joins sorted by the primary key of every joined table too, also where the
   join had settled the row. The order was right and cost the database time: a list of 2,200 rows with 14 `LeftJoin`s took Postgres
   46 ms where 40 do. A table is left out of the order when every column of its primary key equals a column of a table before it
-  in `on` or, on Postgres, one value. The rows and their order stay the same. On MySQL, MariaDB, SQLite and D1 this is for keys of integers only, as two texts
-  can be equal there and not the same.
+  in `on` or, on Postgres, one value. The rows and their order stay the same. On MySQL, MariaDB, SQLite and D1 this is for keys of
+  integers only, as two texts can be equal there and not the same.
 
 ## [0.14.0] - 2026-12-31
 
