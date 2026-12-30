@@ -104,6 +104,7 @@ _, err = q.Delete(ctx)
 | `In` `NotIn` | `IN (...)` `NOT IN (...)`, from a slice; an empty one is `ErrEmptyList` |
 | `Null` `NotNull` | `IS NULL` `IS NOT NULL` |
 | `Contains` `StartsWith` | `LIKE '%x%'` `LIKE 'x%'`; a `%` or `_` in the text matches itself |
+| `Search` | the text in one of several columns; see [A search box](docs/search.md#a-search-box) |
 | `ContainsFold` `StartsWithFold` | the same, and `fever` finds `Fever` on every database; see [Search inside a text](docs/search.md#search-inside-a-text) |
 
 **Write `q = q.Where(...)`.** Every step returns a new query and leaves the old one as it

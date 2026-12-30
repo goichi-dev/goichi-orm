@@ -12,6 +12,20 @@ version is bumped for breaking changes.
 - `orm:"nullzero"` makes NULL and the zero value of a field the same: NULL is read as `""`, 0 or an unset time, and that is written as NULL.
   A column that can be NULL no longer needs a pointer. Comparing such a column with its zero value, paging by it and a `NOT NULL` column
   are errors. See [NULL as the zero value](docs/models.md#null-as-the-zero-value).
+- `Search` looks for one text in several columns: `q.Search(input, "name", "hn")`. It does not tell `a` from `A`, a `%` in the text matches
+  itself, and an empty text is no condition, except for `Update` and `Delete`, which refuse it. See [A search box](docs/search.md#a-search-box).
+- `SelectPage` reads a page of any columns, groups or a join into another struct, with the number of all rows:
+  `rows, total, err := q.SelectPage[Row](ctx, page, 20, "p.name, w.name AS ward")`. See
+  [Pages of other columns](docs/from.md#pages-of-other-columns).
+
+### Changed
+
+- `Page` and `ListPage` do not ask for the total when the page says it, as the last one does when it is not full. A list that
+  fits on one page is one query instead of two.
+
+### Removed
+
+- `Into` and `IntoOne`, which have been called `Select` and `Get` since v0.10.0.
 
 ## [0.10.0] - 2026-12-30
 

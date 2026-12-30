@@ -5,6 +5,7 @@
 - [Search and sort from a request](#search-and-sort-from-a-request)
   - [Thai order](#thai-order)
   - [Page by page](#page-by-page)
+- [A search box](#a-search-box)
 - [Search inside a text](#search-inside-a-text)
 - [Full-text search](#full-text-search)
 
@@ -111,6 +112,34 @@ next, err := p.Next(rows, 20) // for ?after=, "" after the last page
   from here and would lose rows: tag it.
 - An index on the sort columns and the key, `(hosp, name, id)`, is what makes it
   fast.
+
+## A search box
+
+One text that may be in any of several columns:
+
+```go
+page, total, err := db.From[Patient]().
+	Eq("hosp", hosp).
+	Search(input, "name", "hn", "phone").
+	OrderBy("name").
+	Page(ctx, pageNo, 20)
+```
+
+- It finds `Fever` for `fever` on every database, as [`ContainsFold`](#search-inside-a-text) does, and a `%` or `_` in the text matches
+  itself. The spaces around the text are taken away.
+- **An empty text is no condition**, so an empty box shows the whole list. `Update` and `Delete` after such a search are
+  `ErrNoCondition`, also with other conditions: they would change rows nobody searched for.
+- The columns are text. In a join name them with their table, `"p.name", "a.ward"`. No column at all is an error, with an empty text too.
+- Words in any order and in different columns, such as a first and a last name, take one search each:
+
+  ```go
+  for word := range strings.FieldsSeq(input) {
+  	q = q.Search(word, "first_name", "last_name")
+  }
+  ```
+
+  A client can send thousands of words, so limit the length of the input first.
+- `orm.Filter` has `Search` too, for a query you write yourself.
 
 ## Search inside a text
 

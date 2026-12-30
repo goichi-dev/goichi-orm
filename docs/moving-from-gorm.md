@@ -53,8 +53,10 @@ struct with the table.
 | `db.Where("hosp = ?", h).Find(&list)` | `list, err := db.From[Patient]().Where("hosp = ?", h).All(ctx)` |
 | `.Where(...).First(&p)` | `p, err := db.From[Patient]().Where(...).First(ctx)` |
 | `.Order("id DESC").Limit(20).Offset(40)` | `.OrderBy("id DESC").Limit(20).Offset(40)`, or `.Page(ctx, 3, 20)` |
+| `.Count(&total)`, then `.Select("p.name, w.name AS ward").Limit(20).Offset(40).Scan(&rows)` | `rows, total, err := q.SelectPage[Row](ctx, 3, 20, "p.name, w.name AS ward")` |
 | `.Order(clause.OrderBy{Expression: clause.Expr{SQL: "id = ?, name", Vars: []any{x}, WithoutParentheses: true}})` | `.OrderExpr("id = ?", x).OrderBy("name")` |
 | `.Order("COALESCE(updated_at, created_at) DESC, id")` | `.OrderExpr("COALESCE(updated_at, created_at) DESC").OrderBy("id")` |
+| `.Where("name ILIKE ? OR code ILIKE ?", "%"+text+"%", "%"+text+"%")` | `.Search(text, "name", "code")`, which is left out for an empty text |
 | `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsFold("name", text)`, where a `%` in the text matches itself |
 | `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
 | `if name != "" { q = q.Where("name = ?", name) }` | `q.WhereIf(name != "", "name = ?", name)` |

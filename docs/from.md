@@ -50,6 +50,7 @@ _, err = q.Delete(ctx)
 | `In` `NotIn` | `IN (...)` `NOT IN (...)`, from a slice; an empty one is `ErrEmptyList` |
 | `Null` `NotNull` | `IS NULL` `IS NOT NULL` |
 | `Contains` `StartsWith` | `LIKE '%x%'` `LIKE 'x%'`; a `%` or `_` in the text matches itself |
+| `Search` | `(name ILIKE '%x%' OR hn ILIKE '%x%')`: the text in one of several columns; see [A search box](search.md#a-search-box) |
 | `ContainsFold` `StartsWithFold` | the same, and `fever` finds `Fever` on every database; see [Search inside a text](search.md#search-inside-a-text) |
 
 - **Write `q = q.Where(...)`.** Every step returns a new query and leaves the old
@@ -74,7 +75,7 @@ _, err = q.Delete(ctx)
 
   Its values are worked out in both cases: `*req.Ward` stops the program when the pointer is nil,
   so give `req.Ward` itself.
-- All conditions must be met. Without any, also when every `WhereIf` was left out, `All` reads the whole table, while `One`,
+- All conditions must be met. Without any, also when every `WhereIf` and `Search` was left out, `All` reads the whole table, while `One`,
   `Update` and `Delete` are `ErrNoCondition`; `Where("1 = 1")` says every row.
 - `Limit` or `Offset` before `Count`, `Exists`, `One`, `Page`, `Update` or `Delete` is an
   error, since they work on every row that meets the conditions.
@@ -220,6 +221,26 @@ totals, err := db.From[Visit]().Gte("day", from).
 
 A `UNION` or a longer report is written in SQL and read with
 [`db.Select`](queries.md#reading-rows), which takes the whole query; there is no builder for those.
+
+### Pages of other columns
+
+`SelectPage` is `Select` with a page number, counted from 1, and a size, and gives the number of all rows too:
+
+```go
+type Row struct{ Name, Ward string }
+
+rows, total, err := db.From[Patient]().As("p").
+	Join[Ward]("w", "w.id = p.ward_id").
+	Search(input, "p.name", "w.name").
+	OrderBy("p.name").
+	SelectPage[Row](ctx, page, 20, "p.name, w.name AS ward")
+```
+
+- After `GroupBy` the total is the number of groups, with `DISTINCT` that of the rows that differ, and after `FirstPer` that of the rows it keeps.
+- Rows alike in `OrderBy` are put in the order of the primary key, or of the group, so none is on two pages.
+- The total is a second query, which is left out when the page says it: it is the last one and not full. A row written between
+  the two can make them differ by one.
+- Limit the size a client may ask for.
 
 ### A column outside GROUP BY
 

@@ -450,6 +450,8 @@ func (m *model) checkJoined(d Dialect, f Filter) error {
 	}
 	for _, c := range f.conds {
 		switch {
+		case c.anyOf != nil:
+			// checkFilter goes through its conditions.
 		case c.after != nil:
 			if len(m.tables) > 1 {
 				return errJoinPages

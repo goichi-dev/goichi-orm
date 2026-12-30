@@ -85,20 +85,6 @@ func (t Table[T]) Get[R any](ctx context.Context, columns constSQL, args ...any)
 	return Get[R](ctx, t.db, query, args...)
 }
 
-// Into is Select by its first name.
-//
-// Deprecated: use Select. v0.11.0 removes it.
-func (t Table[T]) Into[R any](ctx context.Context, columns constSQL, args ...any) ([]R, error) {
-	return t.Select[R](ctx, columns, args...)
-}
-
-// IntoOne is Get by its first name.
-//
-// Deprecated: use Get. v0.11.0 removes it.
-func (t Table[T]) IntoOne[R any](ctx context.Context, columns constSQL, args ...any) (R, error) {
-	return t.Get[R](ctx, columns, args...)
-}
-
 // GroupBy makes one row of all rows alike in these columns of T, "hosp" or several
 // with a comma, for Select and Get, which read them before the totals unless they
 // are written there:
