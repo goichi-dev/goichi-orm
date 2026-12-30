@@ -200,7 +200,7 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 			add("column %s is %s, %s", c.name, dc.Type, p)
 		}
 		if c.tag.nullZero && !c.readOnly && !dc.Nullable {
-			add("column %s is NOT NULL, but field %s is tagged nullzero, which writes NULL for a zero value; take the tag away", c.name, f.Name)
+			add("column %s is NOT NULL, but field %s is tagged nullzero, which writes NULL for a zero value; let the column be NULL, or take the tag away", c.name, f.Name)
 		}
 		if dc.Nullable && !c.tag.nullZero && !canHoldNull(f.Type) {
 			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s], or tag it nullzero to read NULL as the zero value", c.name, f.Name, f.Type, f.Type, f.Type)

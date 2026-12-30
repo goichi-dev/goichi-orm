@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
 ### Added
 
 - `orm:"nullzero"` makes NULL and the zero value of a field the same: NULL is read as `""`, 0 or an unset time, and that is written as NULL.
