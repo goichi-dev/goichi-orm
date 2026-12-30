@@ -97,3 +97,46 @@ func TestNullableOnNotNull(t *testing.T) {
 		}
 	})
 }
+
+type readAll struct {
+	_     struct{} `orm:"nullable"`
+	ID    int64
+	Text  string `orm:"size=40"`
+	Num   int32
+	Real  float64
+	Yes   bool
+	At    time.Time
+	Money zeroMoney `orm:"type=BIGINT"`
+}
+
+func (readAll) TableName() string { return "orm_nullable" }
+
+// TestNullableTable has one tag for the struct do what the tag on every field does.
+func TestNullableTable(t *testing.T) {
+	forEachKeyed(t, func(t *testing.T, db *orm.DB) {
+		ctx := context.Background()
+		dropAll(t, db, "orm_nullable")
+		makeTables(t, db, readAll{})
+		if db.Dialect() != orm.D1 {
+			if err := orm.Check(ctx, db, readRow{}, readAll{}); err != nil {
+				t.Errorf("Check: %v", err)
+			}
+		}
+		if _, err := db.Exec(ctx, "INSERT INTO orm_nullable (id) VALUES (1)"); err != nil {
+			t.Fatal(err)
+		}
+		if err := orm.Insert(ctx, db, &readAll{ID: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := orm.Find[readAll](ctx, db, 1); err != nil || v != (readAll{ID: 1}) {
+			t.Errorf("a row of NULL: %+v %v", v, err)
+		}
+		empty, err := orm.Find[readSeen](ctx, db, 1)
+		if err != nil || empty.Text != nil || empty.Num != nil || empty.At != nil {
+			t.Errorf("the columns do not take NULL: %+v %v", empty, err)
+		}
+		if zero, err := orm.Find[readSeen](ctx, db, 2); err != nil || zero.Text == nil || zero.Num == nil || zero.Yes == nil {
+			t.Errorf("the zero value was written as NULL: %+v %v", zero, err)
+		}
+	})
+}

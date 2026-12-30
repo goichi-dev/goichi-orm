@@ -256,12 +256,15 @@ func buildModel(t reflect.Type) *model {
 		m.err = fmt.Errorf("orm: %s.TableName() is empty", t)
 		return m
 	}
-	m.collect(t, nil)
+	m.collect(t, nil, false)
 	if m.err != nil {
 		return m
 	}
 	if len(m.pk) == 0 {
 		if i, ok := m.byName["id"]; ok {
+			if m.cols[i].tag.allNull {
+				m.cols[i].tag.never()
+			}
 			if m.cols[i].tag.nullZero {
 				m.err = fmt.Errorf("orm: %s.%s: %w", t, t.FieldByIndex(m.cols[i].index).Name, m.cols[i].tag.nullKeyErr())
 				return m
@@ -354,9 +357,18 @@ func (n ident) in(d Dialect) string {
 	return n.ansi
 }
 
-func (m *model) collect(t reflect.Type, prefix []int) {
+func (m *model) collect(t reflect.Type, prefix []int, all bool) {
+	own, err := allNullable(t)
+	if err != nil {
+		m.err = err
+		return
+	}
+	all = all || own
 	for i := range t.NumField() {
 		f := t.Field(i)
+		if f.Name == "_" {
+			continue
+		}
 		index := append(append([]int(nil), prefix...), i)
 		tag, err := readTag(f)
 		if tag.skip {
@@ -367,7 +379,9 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			return
 		}
 		if f.Anonymous && !tag.tagged && f.Type.Kind() == reflect.Struct && f.Type != timeType && !reflect.PointerTo(f.Type).Implements(scannerType) {
-			m.collect(f.Type, index)
+			if m.collect(f.Type, index, all); m.err != nil {
+				return
+			}
 			continue
 		}
 		if !f.IsExported() {
@@ -381,6 +395,7 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			m.err = fmt.Errorf("orm: %s.%s: a json field is not a key, a version or an orm.JSON", t, f.Name)
 			return
 		}
+		tag.inherit(all, f.Type)
 		if err := fixedValues(f.Type, &tag); err != nil {
 			m.err = fmt.Errorf("orm: %s.%s: %w", t, f.Name, err)
 			return

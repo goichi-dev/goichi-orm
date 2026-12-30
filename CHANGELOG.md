@@ -7,6 +7,12 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `_ struct{}` with the tag `orm:"nullable"` makes every column of a struct NULL-able, for a table that is older than its program.
+  `notnull` is for the columns that never are. A field without a tag stays NOT NULL otherwise. See
+  [Columns that can be NULL](docs/models.md#columns-that-can-be-null).
+
 ## [0.13.0] - 2026-12-31
 
 ### Changed

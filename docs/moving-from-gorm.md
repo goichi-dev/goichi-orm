@@ -22,7 +22,7 @@ as long as the program uses GORM too, a field can have both:
 | `type:varchar(20)`, `size:20` | `orm:"type=varchar(20)"`, `orm:"size=20"` |
 | `precision:10;scale:2` | `orm:"type=numeric(10,2)"` |
 | `not null` | nothing: only a pointer, a `sql.Null` or a field tagged `nullable` or `nullzero` can be NULL |
-| no tag, on a column that can be NULL | [`orm:"nullable"`](models.md#columns-that-can-be-null), which does what GORM does without a word: NULL is read as `""` or 0, and `""` or 0 is written as it is. With `orm:"nullzero"` [the zero value is written as NULL](models.md#null-as-the-zero-value) |
+| no tag, on a column that can be NULL | [`orm:"nullable"`](models.md#columns-that-can-be-null), once on a field `_` for the whole struct or on the field, which does what GORM does without a word: NULL is read as `""` or 0, and `""` or 0 is written as it is. With `orm:"nullzero"` [the zero value is written as NULL](models.md#null-as-the-zero-value) |
 | `default:0` | `orm:"default=0"`. GORM leaves every zero value to the default; here only a `time.Time` never set, and what is tagged `omitzero` |
 | `unique`, `uniqueIndex`, `uniqueIndex:name` | `orm:"unique"`, `orm:"unique=name"` |
 | `index`, `index:name,priority:2,sort:desc,type:gin` | `orm:"index"`, `orm:"index=name:2:desc:gin"` |

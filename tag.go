@@ -34,6 +34,7 @@ type fieldTag struct {
 	omitZero bool
 	nullZero bool // NULL is read as the zero value
 	keepZero bool // and the zero value is written as itself: nullable
+	allNull  bool // nullable comes from the tag of the struct's _ field
 	notNull  bool
 	version  bool
 	json     bool

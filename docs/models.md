@@ -34,7 +34,7 @@ A field needs no tag when its column is the name in snake_case.
 | `index`, `index=name` | an index that is not unique, named as `unique` is; for `Check`, `Draft` and `AutoMigrate` |
 | `index=name:2:desc:gin` | after the name, in any order: the column's position in the index, `asc` or `desc`, and index types; `unique=` takes the position and direction |
 | `omitzero` | on insert, leave a zero value to the column's `DEFAULT` |
-| `nullable` | the column [can be NULL](#columns-that-can-be-null), which is read as `""`, 0 or `false` |
+| `nullable` | the column [can be NULL](#columns-that-can-be-null), which is read as `""`, 0 or `false`; on a field `_` it speaks for every column |
 | `nullzero` | the same, and `""`, 0 or `false` [is written as NULL](#null-as-the-zero-value) |
 | `readonly` | read, never written |
 | `version` | an integer that stops [lost updates](writing.md#two-people-editing-one-row) |
@@ -185,6 +185,25 @@ type Ward struct {
 
 Take `nullable` when your program does not care whether a value is NULL or empty, and a pointer when it does: with `nullable` you
 cannot tell the two apart. Numbers, `bool` and `time.Time` work the same way.
+
+**In a table where most columns can be NULL**, as in many a table that is older than its program, say it once for all of them, and tag
+the few that never are:
+
+```go
+type Asset struct {
+	_     struct{} `orm:"nullable"` // every column may be NULL
+	ID    string                    // but for the primary key
+	Name  string   `orm:"notnull"`  // and this one
+	Phone string
+	Price float64
+}
+```
+
+- It speaks for the struct it is written in, with the structs embedded in it. One that embeds an `Asset` tags its own fields.
+- A primary key, a `version`, a field with `notnull` or `nullzero`, JSON and a pointer stay what they are.
+- `_` takes `nullable` alone; anything else there is an error.
+
+In both forms:
 
 - **A row that is read and written back with `orm.All` loses its NULLs**, which become `""` or 0. Name the columns that changed.
 - `Eq`, `NotEq`, `In` and `NotIn` with the zero value are an error: `Eq("active", false)` would leave out the rows with NULL,
