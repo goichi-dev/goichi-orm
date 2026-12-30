@@ -104,6 +104,9 @@ func pageOrder(t reflect.Type, sort Order, key []constSQL) (Order, []pageField, 
 		f := t.FieldByIndex(ref.index)
 		pf := pageField{index: ref.index, typ: valueType(f.Type)}
 		pf.nullable = pf.typ != f.Type
+		if ref.nullZero {
+			return Order{}, nil, fmt.Errorf("orm: Keyset cannot continue after column %s, whose field is tagged nullzero: NULL and the zero value look the same there; use a pointer", tm.column)
+		}
 		if tag, err := readTag(f); err == nil {
 			pf.enum = tag.enum != nil || strings.HasPrefix(strings.ToLower(tag.typ), "enum")
 		}

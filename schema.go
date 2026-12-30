@@ -85,7 +85,8 @@ type dbIndex struct {
 // the INSERT privilege on Postgres.
 //
 // It reports a missing table or column, a column type a field cannot hold,
-// a NULL-able column read into a field that cannot be NULL, a NOT NULL
+// a NULL-able column read into a field that cannot be NULL, a NOT NULL one of a field
+// tagged nullzero, a NOT NULL
 // column without a default that the struct does not write, a primary key
 // that differs, a database-numbered key without a default, a declared unique
 // key the table does not have, a declared index no index of the table covers
@@ -198,8 +199,11 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 		} else if p := fits(f.Type, dc.Type); p != "" {
 			add("column %s is %s, %s", c.name, dc.Type, p)
 		}
-		if dc.Nullable && !canHoldNull(f.Type) {
-			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s]", c.name, f.Name, f.Type, f.Type, f.Type)
+		if c.tag.nullZero && !c.readOnly && !dc.Nullable {
+			add("column %s is NOT NULL, but field %s is tagged nullzero, which writes NULL for a zero value; take the tag away", c.name, f.Name)
+		}
+		if dc.Nullable && !c.tag.nullZero && !canHoldNull(f.Type) {
+			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s], or tag it nullzero to read NULL as the zero value", c.name, f.Name, f.Type, f.Type, f.Type)
 		}
 		if dc.OnUpdate && ci != m.updated && !c.readOnly && !strings.Contains(strings.ToUpper(c.tag.def), "ON UPDATE") {
 			add("column %s takes the current time at every UPDATE of its row (ON UPDATE CURRENT_TIMESTAMP, which an older server gives the first TIMESTAMP of a table by itself); make it DATETIME(6), or tag field %s readonly if that is meant", c.name, f.Name)

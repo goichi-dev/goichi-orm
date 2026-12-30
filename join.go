@@ -481,13 +481,13 @@ func checkNulls(to reflect.Type, names []string) error {
 		field := to
 		if !plan.scalar {
 			ref, ok := plan.fields[strings.ToLower(name)]
-			if !ok || ref.ambiguous || ref.json {
+			if !ok || ref.ambiguous || ref.json || ref.nullZero {
 				continue
 			}
 			field = plan.typ.FieldByIndex(ref.index).Type
 		}
 		if !canHoldNull(field) {
-			return fmt.Errorf("orm: column %s of a table that LeftJoin or RightJoin can leave out is NULL in a row without a partner, which %s cannot hold; make it a pointer, or write COALESCE(%[1]s, ...) AS %[1]s", name, field)
+			return fmt.Errorf("orm: column %s of a table that LeftJoin or RightJoin can leave out is NULL in a row without a partner, which %s cannot hold; make it a pointer, tag its field orm:\"nullzero\", or write COALESCE(%[1]s, ...) AS %[1]s", name, field)
 		}
 	}
 	return nil

@@ -230,6 +230,9 @@ func (m *model) checkFilter(d Dialect, f Filter) error {
 			if !isList {
 				items = []any{v}
 			}
+			if err := m.cols[ci].checkZeros(c, items); err != nil {
+				return err
+			}
 			for _, item := range items {
 				if !valueFits(t, item) {
 					return fmt.Errorf("orm: column %s of %s is %s, not %T; convert the value first", c.column, m.typ, t, item)

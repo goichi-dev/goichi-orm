@@ -7,6 +7,12 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `orm:"nullzero"` makes NULL and the zero value of a field the same: NULL is read as `""`, 0 or an unset time, and that is written as NULL.
+  A column that can be NULL no longer needs a pointer. Comparing such a column with its zero value, paging by it and a `NOT NULL` column
+  are errors. See [NULL as the zero value](docs/models.md#null-as-the-zero-value).
+
 ## [0.10.0] - 2026-12-30
 
 ### Added

@@ -43,7 +43,8 @@ type userKey struct{}
 // and which is then set in v; an empty UUID primary key (uuid.UUID, or a string
 // tagged type=uuid), which gets a new one of version 7; a zero column tagged
 // orm:"omitzero", and a time.Time never set of one tagged orm:"default=...", which get the
-// column's default; and read-only columns. A CreatedAt or UpdatedAt without a value
+// column's default; and read-only columns. A zero value tagged orm:"nullzero" is written as NULL, by
+// Update too. A CreatedAt or UpdatedAt without a value
 // (time.Time, *time.Time, sql.NullTime) is set to now first, and CreatedBy and UpdatedBy to the user
 // given with WithUser. A zero version (orm:"version") is set to 1.
 func Insert[T any](ctx context.Context, db *DB, v *T) error {
@@ -241,8 +242,13 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		values = append(values, m.cols[ci].arg(rv.FieldByIndex(m.cols[ci].index)))
-		b.WriteString(m.cols[ci].quoted.in(d))
+		c := &m.cols[ci]
+		v := rv.FieldByIndex(c.index).Interface()
+		if c.altered {
+			v = c.alter(v)
+		}
+		values = append(values, v)
+		b.WriteString(c.quoted.in(d))
 		b.WriteString(" = ")
 		writePlaceholder(d, &b, len(values))
 	}
@@ -427,6 +433,8 @@ func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[st
 				return nil, fmt.Errorf("orm: column %s is JSON of %s; give %s that type, not %T", m.cols[ci].name, ft, who, v)
 			}
 			v = jsonArg{v}
+		} else if !isExpr && m.cols[ci].isNullZero(v) {
+			v = nil
 		}
 		vals[ci] = v
 	}
@@ -451,7 +459,7 @@ func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[st
 		if err := setUser(f, user); err != nil {
 			return nil, err
 		}
-		vals[ci] = f.Interface()
+		vals[ci] = m.cols[ci].arg(f)
 	}
 	slices.Sort(idx)
 	return idx, nil
@@ -752,7 +760,11 @@ func writeRow(d Dialect, b *strings.Builder, m *model, rv reflect.Value, values 
 			b.WriteString("DEFAULT")
 			continue
 		}
-		*values = append(*values, c.arg(f))
+		v := f.Interface()
+		if c.altered {
+			v = c.alter(v)
+		}
+		*values = append(*values, v)
 		writePlaceholder(d, b, len(*values))
 	}
 	b.WriteByte(')')

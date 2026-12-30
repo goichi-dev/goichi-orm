@@ -91,7 +91,7 @@ for p, err := range orm.Each[Patient](ctx, db, "SELECT * FROM patients") { // on
   structs are flattened.
 - A column with no field is an error, not dropped. So is one returned twice, as
   `SELECT *` of a JOIN does with `id`: list the columns, or use `AS`.
-- NULL into a non-nullable field is an error from `database/sql`, not a zero
+- NULL into a field that is neither nullable nor tagged [`nullzero`](models.md#null-as-the-zero-value) is an error from `database/sql`, not a zero
   value.
 - No rows from `Select` is an empty slice, never nil.
 

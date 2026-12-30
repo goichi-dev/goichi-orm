@@ -184,6 +184,7 @@ type column struct {
 	auto     bool
 	readOnly bool
 	omitZero bool
+	altered  bool
 	tag      fieldTag
 	quoted   ident
 	// of is the struct of a column of a query with As or Join, at the place of its
@@ -259,6 +260,10 @@ func buildModel(t reflect.Type) *model {
 	}
 	if len(m.pk) == 0 {
 		if i, ok := m.byName["id"]; ok {
+			if m.cols[i].tag.nullZero {
+				m.err = fmt.Errorf("orm: %s.%s: %w", t, t.FieldByIndex(m.cols[i].index).Name, errNullZeroKey)
+				return m
+			}
 			m.cols[i].pk = true
 			m.pk = []int{i}
 		}
@@ -376,7 +381,7 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			return
 		}
 		name := tag.name
-		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero || tag.def != "" && f.Type == timeType, tag: tag}
+		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero || tag.def != "" && f.Type == timeType, altered: tag.json || tag.nullZero, tag: tag}
 		for _, u := range tag.uniques {
 			m.addUnique(u, len(m.cols))
 		}
@@ -672,8 +677,19 @@ func (m *model) column(name string) (int, error) {
 
 func (c *column) arg(f reflect.Value) any {
 	v := f.Interface()
+	if c.altered {
+		return c.alter(v)
+	}
+	return v
+}
+
+// alter is what a JSON or nullzero column makes of its value.
+func (c *column) alter(v any) any {
 	if c.tag.json {
 		return jsonArg{v}
+	}
+	if c.tag.nullZero && isZero(v) {
+		return nil
 	}
 	return v
 }

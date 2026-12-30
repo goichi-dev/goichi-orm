@@ -64,7 +64,7 @@ func (m *model) addForeign() error {
 	for i := range m.foreign {
 		k := &m.foreign[i]
 		for _, ci := range k.cols {
-			if c := m.cols[ci]; k.onDelete == "SET NULL" && (c.pk || c.tag.notNull || !canHoldNull(m.typ.FieldByIndex(c.index).Type)) {
+			if c := m.cols[ci]; k.onDelete == "SET NULL" && (c.pk || c.tag.notNull || !c.tag.nullZero && !canHoldNull(m.typ.FieldByIndex(c.index).Type)) {
 				return fmt.Errorf("orm: %s: column %s cannot be NULL, so ondelete=setnull cannot empty it", m.typ, c.name)
 			}
 		}

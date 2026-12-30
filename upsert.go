@@ -265,7 +265,7 @@ func (m *model) findConflict(d Dialect, rv reflect.Value, target *uniqueKey) (st
 		}
 		c := &m.cols[p.col]
 		f := rv.FieldByIndex(c.index)
-		if _, null := keyValue(f); null {
+		if _, null := keyValue(f); null || c.tag.nullZero && isZero(f.Interface()) {
 			b.WriteString(c.quoted.in(d) + " IS NULL")
 			continue
 		}
@@ -366,8 +366,9 @@ rows:
 	for i, rv := range rows {
 		var key strings.Builder
 		for _, p := range target.parts {
-			v, null := keyValue(rv.FieldByIndex(m.cols[p.col].index))
-			if null {
+			f := rv.FieldByIndex(m.cols[p.col].index)
+			v, null := keyValue(f)
+			if null || m.cols[p.col].tag.nullZero && isZero(f.Interface()) {
 				continue rows
 			}
 			if at, ok := v.(time.Time); ok {
