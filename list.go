@@ -53,8 +53,8 @@ func List[T any](ctx context.Context, db *DB, sort Order, limit int, where ...Fi
 // meanwhile moves the others: a list that is only scrolled is better read with
 // Keyset. The total comes from a query of its own.
 func ListPage[T any](ctx context.Context, db *DB, sort Order, page, size int, where ...Filter) (rows []T, total int64, err error) {
-	if page < 1 || size < 1 || page-1 > math.MaxInt/size {
-		return nil, 0, fmt.Errorf("orm: ListPage counts pages from 1 and needs a size, not page %d of %d rows", page, size)
+	if err := checkPage(page, size); err != nil {
+		return nil, 0, err
 	}
 	query, args, m, err := tableQuery[T](db, "", where)
 	if err != nil {
@@ -72,6 +72,13 @@ func ListPage[T any](ctx context.Context, db *DB, sort Order, page, size int, wh
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+func checkPage(page, size int) error {
+	if page < 1 || size < 1 || page-1 > math.MaxInt/size {
+		return fmt.Errorf("orm: ListPage counts pages from 1 and needs a size, not page %d of %d rows", page, size)
+	}
+	return nil
 }
 
 // settled is sort with the primary key after it, so that rows alike in sort are

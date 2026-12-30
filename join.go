@@ -164,7 +164,7 @@ func (t Table[T]) join(what, kind string, typ reflect.Type, alias string, on con
 		return t.failed(err)
 	}
 	if t.arranged() {
-		return fail(errors.New("it goes before OrderBy and GroupBy"))
+		return fail(errors.New("it goes before OrderBy, GroupBy and FirstPer"))
 	}
 	given := alias
 	if alias == "" {
@@ -209,7 +209,7 @@ func checkAlias(alias string) error {
 
 // arranged reports whether there is an order or a group already.
 func (t Table[T]) arranged() bool {
-	return len(t.order.terms) > 0 || len(t.group) > 0 || t.other != nil
+	return len(t.order.terms) > 0 || t.first || t.grouping()
 }
 
 // model is T's model, with the table or the joins the query has.

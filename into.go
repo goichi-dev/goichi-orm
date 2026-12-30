@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -110,7 +111,11 @@ func (t Table[T]) IntoOne[R any](ctx context.Context, columns constSQL, args ...
 //	totals, err := db.From[Visit]().Gte("day", from).GroupBy("hosp").
 //		OrderBy("visits DESC").Select[HospTotal](ctx, "COUNT(*) AS visits")
 //
-// For columns that a client picks use Group.
+// It takes a name that Select gives with AS too, to group by an expression:
+//
+//	q.GroupBy("year").Select[YearTotal](ctx, "EXTRACT(YEAR FROM day) AS year, COUNT(*) AS n")
+//
+// For columns that a client picks use Group, and for one row of each group FirstPer.
 func (t Table[T]) GroupBy(columns constSQL) Table[T] {
 	var terms []term
 	for part := range strings.SplitSeq(string(columns), ",") {
@@ -139,21 +144,43 @@ func (t Table[T]) grouped(what string, terms []term) Table[T] {
 	if err != nil {
 		return t.failed(err)
 	}
+	if t.first {
+		return t.failed(fmt.Errorf("orm: %s does not go with FirstPer; write totals of its rows as a whole query for db.Select", what))
+	}
 	group := slices.Clone(t.group)
+	var named []string
 	for _, g := range terms {
 		ci, ok := m.byName[strings.ToLower(g.column)]
+		if g.column != "" && !ok && !isColumnName(g.column) {
+			return t.failed(fmt.Errorf("orm: %s takes columns, and names that Select gives with AS, not %q; for an expression write GroupBy(\"year\") and Select(ctx, \"YEAR(day) AS year, COUNT(*) AS n\")", what, g.column))
+		}
 		if err := m.knows(g.column); err != nil {
 			return t.failed(fmt.Errorf("%w (in %s)", err, what))
 		}
-		if !ok {
-			return t.failed(fmt.Errorf("orm: %s: %q is not a column of %s; to group by an expression write the query for db.Select", what, g.column, m.typ))
+		if !ok && (g.column == "" || strings.Contains(g.column, ".")) {
+			return t.failed(fmt.Errorf("orm: %s: %q is not a column of %s", what, g.column, m.typ))
 		}
-		if !slices.Contains(group, ci) {
+		if !ok {
+			named = append(named, g.column)
+		} else if !slices.Contains(group, ci) {
 			group = append(group, ci)
 		}
 	}
 	t.group = group
+	if len(named) > 0 {
+		other := unread{}
+		if t.other != nil {
+			other = *t.other
+		}
+		other.group = slices.Concat(other.group, named)
+		t.other = &other
+	}
 	return t
+}
+
+// grouping reports whether there is a GroupBy or Group.
+func (t Table[T]) grouping() bool {
+	return !t.first && len(t.group) > 0 || t.other != nil && len(t.other.group) > 0
 }
 
 // Having keeps the groups of GroupBy that meet condition, written as for Where:
@@ -179,9 +206,24 @@ func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single boo
 		return "", nil, err
 	}
 	d := t.db.dialect
-	r, nulls, err := m.readColumns(d, string(columns), args, len(t.group) > 0)
+	var p *pick
+	if t.first {
+		if p, _, err = t.picks(); err != nil {
+			return "", nil, err
+		}
+		t.first, t.group = false, nil
+	}
+	grouped := t.grouping()
+	var named []string
+	if grouped && t.other != nil {
+		named = t.other.group
+	}
+	r, nulls, err := m.readColumns(d, string(columns), args, grouped, named)
 	if err != nil {
 		return "", nil, fmt.Errorf("%w (in the columns %q)", err, string(columns))
+	}
+	if p != nil {
+		return t.firstInto(to, m, p, r, nulls, args, single)
 	}
 	if single && (t.limit != 0 || t.offset != 0) {
 		return "", nil, errors.New("orm: Get reads the one row there is and takes no Limit or Offset")
@@ -189,7 +231,7 @@ func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single boo
 	if t.offset > 0 && t.limit == 0 {
 		return "", nil, errOffset
 	}
-	if len(t.group) == 0 && !t.having.Empty() {
+	if !grouped && !t.having.Empty() {
 		return "", nil, errors.New("orm: Having needs GroupBy; Where is for the rows")
 	}
 	if err := t.oneValue(m, r); err != nil {
@@ -205,7 +247,7 @@ func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single boo
 	if err != nil {
 		return "", nil, err
 	}
-	if lock != "" && (len(t.group) > 0 || r.totals || r.distinct) {
+	if lock != "" && (grouped || r.totals || r.distinct) {
 		return "", nil, errors.New("orm: a total, a group or DISTINCT is no row that ForUpdate or ForShare could lock; lock the rows with All first")
 	}
 	order, err := t.intoOrder(m, r)
@@ -226,6 +268,9 @@ func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single boo
 	if err := checkNulls(to, nulls); err != nil {
 		return "", nil, err
 	}
+	for _, at := range r.grouped {
+		group = append(group, strconv.Itoa(len(list)+at))
+	}
 	if r.text != "" {
 		list = append(list, r.text)
 	}
@@ -234,7 +279,7 @@ func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single boo
 		return "", nil, err
 	}
 	args = append(slices.Clone(args), where...)
-	if len(t.group) > 0 {
+	if grouped {
 		query += " GROUP BY " + strings.Join(group, ", ")
 	}
 	if !t.having.Empty() {
@@ -262,13 +307,62 @@ func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single boo
 	return constSQL(query + lock), args, nil
 }
 
+// firstInto is into for FirstPer.
+func (t Table[T]) firstInto(to reflect.Type, m *model, p *pick, r *readList, nulls []string, args []any, single bool) (constSQL, []any, error) {
+	if err := checkNulls(to, nulls); err != nil {
+		return "", nil, err
+	}
+	switch {
+	case single && (t.limit != 0 || t.offset != 0):
+		return "", nil, errors.New("orm: Get reads the one row there is and takes no Limit or Offset")
+	case t.offset > 0 && t.limit == 0:
+		return "", nil, errOffset
+	case t.on != nil && (r.totals || r.distinct || r.window):
+		return "", nil, errors.New("orm: a total, DISTINCT or OVER does not go with FirstPer and a join; write the whole query for db.Select")
+	case t.on != nil:
+		query, args, err := t.ofJoin(p, m, r.text, r.names, args)
+		if err != nil {
+			return "", nil, err
+		}
+		if single {
+			t.limit = 2
+		}
+		query, args = t.cut(query, args)
+		return query, args, nil
+	}
+	if r.totals {
+		t.order = Order{}
+	}
+	if err := t.oneValue(m, r); err != nil {
+		return "", nil, err
+	}
+	order, err := t.intoOrder(m, r)
+	if err != nil {
+		return "", nil, err
+	}
+	text, where, _, err := t.rows(p, r.text)
+	if err != nil {
+		return "", nil, err
+	}
+	args = append(slices.Clone(args), where...)
+	if len(order.terms) > 0 {
+		text += " ORDER BY ?"
+		args = append(args, order)
+	}
+	if single {
+		return constSQL(text + " LIMIT 2"), args, nil
+	}
+	query, args := t.cut(constSQL(text), args)
+	return query, args, nil
+}
+
 // oneValue refuses a column that has no one value in a group or a total. MariaDB
 // and SQLite would answer with that of any one row.
 func (t Table[T]) oneValue(m *model, r *readList) error {
-	if len(t.group) == 0 && !r.totals {
+	if !t.grouping() && !r.totals {
 		return nil
 	}
-	if len(t.group) == 0 && (len(t.order.terms) > 0 || t.limit > 0) {
+	if !t.grouping() && (len(t.order.terms) > 0 || t.limit > 0) {
 		return errors.New("orm: a total without GroupBy is one row, which takes no OrderBy or Limit; use Get")
 	}
 	if t.byKey(m) {
@@ -352,7 +446,7 @@ func (t Table[T]) oneInGroup(m *model, r *readList, having Filter) error {
 // row stands for itself. With Limit it goes on until no two rows are alike.
 func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
 	order := t.order
-	grouped := len(t.group) > 0
+	grouped := t.grouping()
 	known := make([]string, 0, len(r.names)+len(t.group))
 	for _, name := range r.names {
 		if name != "" {
@@ -400,6 +494,9 @@ func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
 			case own && !grouped && !r.distinct:
 				order.terms[i].column = m.cols[ci].name
 			default:
+				if !grouped && !r.distinct && !isColumnName(o.column) {
+					return Order{}, t.other.order
+				}
 				return Order{}, fmt.Errorf("orm: cannot sort by %q, which is not read; name it in GroupBy or in the columns, with AS for an expression", o.column)
 			}
 		}
@@ -426,6 +523,11 @@ func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
 	}
 	terms := slices.Clone(order.terms)
 	desc := len(terms) > 0 && terms[len(terms)-1].desc
+	for _, at := range r.grouped {
+		if name := r.names[at-1]; !slices.ContainsFunc(terms, func(o term) bool { return o.column == name }) {
+			terms = append(terms, term{column: name, desc: desc})
+		}
+	}
 	for _, ci := range last {
 		name := m.cols[ci].name
 		if slices.ContainsFunc(r.renamed, func(s string) bool { return strings.EqualFold(s, name) }) {
@@ -452,16 +554,22 @@ type readList struct {
 	// cols are the columns of the table that stand outside a total.
 	cols []int
 	// others are names there that are no column of T.
-	others   []string
+	others []string
+	// grouped are the places, counted from 1, of the names that GroupBy has.
+	grouped  []int
 	totals   bool
 	distinct bool
+	window   bool
 	all      bool
 }
 
 // readColumns reads text, and gives the names of the columns in it that a LeftJoin or
-// RightJoin can leave NULL.
-func (m *model) readColumns(d Dialect, text string, args []any, grouped bool) (r *readList, nulls []string, err error) {
+// RightJoin can leave NULL. named are the names in GroupBy that are no columns.
+func (m *model) readColumns(d Dialect, text string, args []any, grouped bool, named []string) (r *readList, nulls []string, err error) {
 	r = &readList{text: strings.TrimSpace(text)}
+	if r.text == "" && len(named) > 0 {
+		return nil, nil, notNamed(m, named[0])
+	}
 	if r.text == "" {
 		if !grouped {
 			return nil, nil, errors.New("orm: Select needs the columns to read")
@@ -501,9 +609,14 @@ func (m *model) readColumns(d Dialect, text string, args []any, grouped bool) (r
 			return nil, nil, err
 		}
 	}
-	l := &listReader{d: d, m: m, r: r}
+	l := &listReader{d: d, m: m, r: r, groups: named}
 	if err := l.list(read); err != nil {
 		return nil, nil, err
+	}
+	if len(named) > 0 {
+		if err := l.checkNamed(); err != nil {
+			return nil, nil, err
+		}
 	}
 	if r.distinct && grouped {
 		return nil, nil, errors.New("orm: DISTINCT with GroupBy; the groups are distinct as they are")
@@ -517,6 +630,39 @@ type listReader struct {
 	r *readList
 	// nulls are the names of columns read as they are that can be NULL by a join.
 	nulls []string
+	// groups are the names in GroupBy that are no columns.
+	groups []string
+	// sums is the name of one of them that is given to a total or a window.
+	sums string
+}
+
+func notNamed(m *model, name string) error {
+	return fmt.Errorf("orm: GroupBy: %q is not a column of %s, and Select gives no expression that name with AS", name, m.typ)
+}
+
+// checkNamed looks for every name that GroupBy has.
+func (l *listReader) checkNamed() error {
+	if l.sums != "" {
+		return fmt.Errorf("orm: GroupBy: %s has a total or OVER in it, which is made of the groups", l.sums)
+	}
+	if l.r.all {
+		return fmt.Errorf("orm: GroupBy: %s is an expression, whose place among the columns * would move; name the columns", l.groups[0])
+	}
+	for _, name := range l.groups {
+		n := 0
+		for _, at := range l.r.grouped {
+			if strings.EqualFold(l.r.names[at-1], name) {
+				n++
+			}
+		}
+		switch {
+		case n == 0:
+			return notNamed(l.m, name)
+		case n > 1:
+			return fmt.Errorf("orm: GroupBy: two columns have the name %s", name)
+		}
+	}
+	return nil
 }
 
 // listToken is a word, or a value ('v'), a parenthesis with the text in it ('(')
@@ -675,7 +821,18 @@ func (l *listReader) item(item []listToken) {
 		l.nulls = append(l.nulls, name)
 	}
 	l.r.names = append(l.r.names, name)
-	l.scan(item, true)
+	if name == "" || !slices.ContainsFunc(l.groups, func(s string) bool { return strings.EqualFold(s, name) }) {
+		l.scan(item, true)
+		return
+	}
+	// What stands in an expression of GroupBy has one value in each group.
+	l.r.grouped = append(l.r.grouped, len(l.r.names))
+	cols, others, totals, window := len(l.r.cols), len(l.r.others), l.r.totals, l.r.window
+	l.r.totals, l.r.window = false, false
+	if l.scan(item, true); l.r.totals || l.r.window {
+		l.sums = name
+	}
+	l.r.cols, l.r.others, l.r.totals, l.r.window = l.r.cols[:cols], l.r.others[:others], totals, window
 }
 
 // source is the column that item reads as it is, or -1.
@@ -785,6 +942,7 @@ func (l *listReader) column(table, name string) {
 func (l *listReader) parenthesis(text string, name listToken, after []listToken, alone bool) {
 	inner := l.tokens(text)
 	overWindow := window(after)
+	l.r.window = l.r.window || overWindow
 	switch {
 	case len(inner) > 0 && inner[0].is("SELECT", "WITH"):
 		if alone {

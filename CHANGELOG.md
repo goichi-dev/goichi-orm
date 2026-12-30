@@ -13,7 +13,17 @@ version is bumped for breaking changes.
   `db.From[Patient]().As("p").Join[Admission]("a", "a.patient_id = p.id").Select[Row](ctx, "p.hn, a.ward")`. A misspelt column, a
   join without a condition and a NULL that the result cannot hold are errors before anything is sent. See
   [Several tables](docs/from.md#several-tables).
+- `FirstPer` keeps one row of each group, the first by `OrderBy`: `db.From[Admission]().FirstPer("patient_id").OrderBy("day DESC").All(ctx)`
+  reads the last admission of each patient, on every database, with joins too. See
+  [One row of each group](docs/from.md#one-row-of-each-group).
+- `GroupBy` after `From` takes a name that `Select` gives with `AS`: `q.GroupBy("month").Select[Row](ctx, "EXTRACT(MONTH FROM day) AS month,
+  COUNT(*) AS n")`. Before, such a query had to be written whole.
 - `WhereIf` leaves a condition out when its first argument is false: `q.WhereIf(name != "", "name = ?", name)`.
+
+### Changed
+
+- An expression in `OrderBy` or `GroupBy` after `From` is refused with what to write for it, `OrderExpr` or a name given with `AS`, and not as a
+  misspelt column.
 
 ### Deprecated
 

@@ -72,6 +72,7 @@ struct with the table.
 | `db.Clauses(clause.OnConflict{...}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoUpdate("name"))` |
 | `db.Where(Device{Code: c}).Assign(d).FirstOrCreate(&d)` | `db.Upsert(ctx, &d, orm.OnConflict("code").DoUpdate("active"))`, or `.DoNothing()` for `Attrs`; `d` then has the key of the row, and its other fields need a `Find` |
 | `db.Model(&Visit{}).Select("hosp, COUNT(*) AS n").Group("hosp").Having("COUNT(*) > ?", 9).Scan(&rows)` | `rows, err := db.From[Visit]().GroupBy("hosp").Having("COUNT(*) > ?", 9).Select[Row](ctx, "COUNT(*) AS n")` |
+| `db.Raw("SELECT ... ROW_NUMBER() OVER (PARTITION BY hn ORDER BY day DESC) ...").Scan(&visits)` | `visits, err := db.From[Visit]().FirstPer("hn").OrderBy("day DESC").All(ctx)` |
 | `db.Model(&Visit{}).Distinct().Pluck("hn", &hns)` | `hns, err := db.From[Visit]().Select[string](ctx, "DISTINCT hn")` |
 | `tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s)` | `s, err := tx.From[Stock]().Eq("code", c).ForUpdate().One(ctx)` |
 | `db.Table(name).Where(...).Count(&n)` | `n, err := db.From[Line]().Table(name, "lab_orders", "xray_orders").Where(...).Count(ctx)`; see [One struct, several tables](from.md#one-struct-several-tables) |
