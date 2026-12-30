@@ -141,12 +141,23 @@ type defaulted struct {
 
 func (defaulted) TableName() string { return "orm_defaulted" }
 
+// makeDefaulted writes the table by hand for MySQL, which wants CURRENT_TIMESTAMP(6) where SQLite knows no digits.
+func makeDefaulted(t *testing.T, db *orm.DB) {
+	t.Helper()
+	if db.Dialect() != orm.MySQL {
+		makeTables(t, db, defaulted{})
+		return
+	}
+	mustExec(t, db, `CREATE TABLE orm_defaulted (id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(40) NOT NULL, state VARCHAR(10) NOT NULL DEFAULT 'new',
+		level BIGINT NOT NULL DEFAULT 3, note VARCHAR(10) DEFAULT 'n', kept VARCHAR(10) NOT NULL DEFAULT 'x', at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6))`)
+}
+
 // TestInsertReadsDefaults compares what Insert leaves in the struct with the row.
 func TestInsertReadsDefaults(t *testing.T) {
 	forEachKeyed(t, func(t *testing.T, db *orm.DB) {
 		ctx := context.Background()
 		dropAll(t, db, "orm_defaulted")
-		makeTables(t, db, defaulted{})
+		makeDefaulted(t, db)
 		reads := db.Dialect() != orm.MySQL
 		insert := func(db *orm.DB, v defaulted) defaulted {
 			t.Helper()
@@ -195,7 +206,7 @@ func TestGetFirst(t *testing.T) {
 	forEachKeyed(t, func(t *testing.T, db *orm.DB) {
 		ctx := context.Background()
 		dropAll(t, db, "orm_defaulted")
-		makeTables(t, db, defaulted{})
+		makeDefaulted(t, db)
 		q := db.From[defaulted]().OrderBy("name DESC")
 		if v, err := orm.OrZero(q.Limit(1).Get[string](ctx, "name")); v != "" || err != nil {
 			t.Errorf("no row %q %v", v, err)
