@@ -204,3 +204,159 @@ func TestTagOptionsInAnyCase(t *testing.T) {
 		}
 	}
 }
+
+type wideStay struct {
+	_       struct{} `orm:"Nullable"`
+	ID      int64
+	Ward    string
+	Days    int    `orm:"notnull"`
+	Phone   string `orm:"nullzero"`
+	Note    *string
+	Seen    time.Time
+	Doctor  sql.Null[string]
+	Version int               `orm:"version"`
+	Extra   map[string]string `orm:"json"`
+	wideAudit
+}
+
+type wideAudit struct {
+	Room      string
+	CreatedAt time.Time
+}
+
+func (wideStay) TableName() string { return "stays" }
+
+type tagStay struct {
+	ID      int64
+	Ward    string `orm:"nullable"`
+	Days    int    `orm:"notnull"`
+	Phone   string `orm:"nullzero"`
+	Note    *string
+	Seen    time.Time `orm:"nullable"`
+	Doctor  sql.Null[string]
+	Version int               `orm:"version"`
+	Extra   map[string]string `orm:"json"`
+	tagAudit
+}
+
+type tagAudit struct {
+	Room      string    `orm:"nullable"`
+	CreatedAt time.Time `orm:"nullable"`
+}
+
+func (tagStay) TableName() string { return "stays" }
+
+func TestNullableTable(t *testing.T) {
+	wide, err := modelOf(reflect.TypeFor[wideStay]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	each, err := modelOf(reflect.TypeFor[tagStay]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wide.cols) != len(each.cols) || wide.sel != each.sel || wide.head != each.head {
+		t.Fatalf("%v %v", wide.sel, each.sel)
+	}
+	for i, c := range wide.cols {
+		want := each.cols[i].tag
+		c.tag.allNull, c.tag.tagged = false, want.tagged
+		if !reflect.DeepEqual(c.tag, want) || c.pk != each.cols[i].pk || c.altered != each.cols[i].altered {
+			t.Errorf("%s: %+v, want %+v", c.name, c.tag, want)
+		}
+	}
+	a, b := planFor(reflect.TypeFor[wideStay]()), planFor(reflect.TypeFor[tagStay]())
+	if a.err != nil || b.err != nil || len(a.fields) != len(b.fields) {
+		t.Fatal(a.err, b.err)
+	}
+	for name, ref := range b.fields {
+		if a.fields[name].nullZero != ref.nullZero {
+			t.Errorf("reading %s: %v, want %v", name, a.fields[name].nullZero, ref.nullZero)
+		}
+	}
+	for _, d := range []Dialect{Postgres, MySQL, MariaDB, SQLite} {
+		for i := range wide.cols {
+			x, y := (&draft{d: d}).column(wide, i), (&draft{d: d}).column(each, i)
+			if !reflect.DeepEqual(x, y) {
+				t.Errorf("%s %s: %+v, want %+v", d, wide.cols[i].name, x, y)
+			}
+		}
+	}
+}
+
+func TestNullableTableStaysInItsStruct(t *testing.T) {
+	type base struct {
+		_    struct{} `orm:"nullable"`
+		Ward string
+	}
+	type row struct {
+		base
+		Name string
+	}
+	type keyed struct {
+		_    struct{} `orm:"nullable"`
+		ID   int64
+		Code string `orm:"pk"`
+	}
+	p := planFor(reflect.TypeFor[row]())
+	if p.err != nil || !p.fields["ward"].nullZero || p.fields["name"].nullZero {
+		t.Errorf("%+v %v", p.fields, p.err)
+	}
+	if p := planFor(reflect.TypeFor[keyed]()); p.err != nil || !p.fields["id"].nullZero || p.fields["code"].nullZero {
+		t.Errorf("a struct with a key of another name: %+v %v", p.fields, p.err)
+	}
+	q := New(&captured{}, Postgres).From[wideStay]()
+	if _, err := q.Eq("room", "").All(context.Background()); err == nil || !strings.Contains(err.Error(), "nullable as every column of its struct; tag it notnull") {
+		t.Errorf("Eq with a zero value: %v", err)
+	}
+	if _, err := q.Eq("days", 0).All(context.Background()); err != nil && strings.Contains(err.Error(), "nullable") {
+		t.Errorf("Eq with a zero value of a notnull column: %v", err)
+	}
+}
+
+func TestNullableTableTag(t *testing.T) {
+	for what, v := range map[string]any{
+		"another option": struct {
+			_ struct{} `orm:"notnull"`
+			A string
+		}{},
+		"two options": struct {
+			_ struct{} `orm:"nullable,size=20"`
+			A string
+		}{},
+		"a typo": struct {
+			_ struct{} `orm:"nulable"`
+			A string
+		}{},
+		"nothing": struct {
+			_ struct{} `orm:""`
+			A string
+		}{},
+		"in an embedded struct": struct {
+			badTable
+			B string
+		}{},
+	} {
+		if err := planFor(reflect.TypeOf(v)).err; err == nil || !strings.Contains(err.Error(), "takes nullable alone") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if _, err := modelOf(reflect.TypeFor[badTable]()); err == nil || !strings.Contains(err.Error(), "takes nullable alone") {
+		t.Errorf("a model: %v", err)
+	}
+	type padded struct {
+		_ struct{}
+		_ int32 `json:"-"`
+		A string
+	}
+	if p := planFor(reflect.TypeFor[padded]()); p.err != nil || p.fields["a"].nullZero || len(p.fields) != 1 {
+		t.Errorf("a field _ without an orm tag: %+v %v", p.fields, p.err)
+	}
+}
+
+type badTable struct {
+	_  struct{} `orm:"unique"`
+	ID int64
+}
+
+func (badTable) TableName() string { return "bad" }

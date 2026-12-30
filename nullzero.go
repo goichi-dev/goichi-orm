@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -53,6 +54,37 @@ func (t *fieldTag) nullKeyErr() error {
 	}
 	return errNullZeroKey
 }
+
+// allNullable reads `_ struct{} `orm:"nullable"`, which makes every column of a struct NULL-able.
+func allNullable(t reflect.Type) (bool, error) {
+	all := false
+	for i := range t.NumField() {
+		f := t.Field(i)
+		tag, ok := f.Tag.Lookup("orm")
+		if f.Name != "_" || !ok {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(tag), "nullable") {
+			return false, fmt.Errorf("orm: %s: the tag %q of the field _ is for every column, and takes nullable alone", t, tag)
+		}
+		all = true
+	}
+	return all, nil
+}
+
+// inherit makes a field nullable as every column of its struct, but for one that says
+// otherwise or cannot be: a key, a version, notnull, nullzero, JSON, a pointer.
+func (t *fieldTag) inherit(all bool, typ reflect.Type) {
+	if !all || t.nullZero {
+		return
+	}
+	t.nullZero, t.keepZero, t.allNull = true, true, true
+	if t.checkNullZero(typ) != nil {
+		t.never()
+	}
+}
+
+func (t *fieldTag) never() { t.nullZero, t.keepZero, t.allNull = false, false, false }
 
 // checkNullZero refuses nullzero and nullable where NULL has a meaning already or can never be.
 func (t *fieldTag) checkNullZero(typ reflect.Type) error {
@@ -102,7 +134,11 @@ func (c *column) checkZeros(cd cond, items []any) error {
 	}
 	if slices.ContainsFunc(items, c.isNullZero) {
 		if c.tag.keepZero {
-			return fmt.Errorf("orm: column %[1]s is tagged nullable, so a row with NULL reads as the zero value too and Eq, NotEq, In and NotIn would miss it; write Where(\"%[1]s = ? OR %[1]s IS NULL\", v), or Where(\"%[1]s = ?\", v) for the rows without NULL", cd.column)
+			why := "tagged nullable"
+			if c.tag.allNull {
+				why = "nullable as every column of its struct; tag it notnull if it never is"
+			}
+			return fmt.Errorf("orm: column %[1]s is %[2]s, so a row with NULL reads as the zero value too and Eq, NotEq, In and NotIn would miss it; write Where(\"%[1]s = ? OR %[1]s IS NULL\", v), or Where(\"%[1]s = ?\", v) for the rows without NULL", cd.column, why)
 		}
 		return fmt.Errorf("orm: column %s is tagged nullzero, so its zero value is NULL, which nothing equals; use IsNull or IsNotNull", cd.column)
 	}

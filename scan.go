@@ -40,6 +40,7 @@ type fieldRef struct {
 	ambiguous bool
 	json      bool
 	nullZero  bool
+	allNull   bool
 }
 
 // Select runs a query and returns every row as a T: a struct (columns go to
@@ -357,15 +358,28 @@ func planFor(t reflect.Type) *typePlan {
 		p.scalar, p.ptr = true, false
 	} else {
 		p.fields = make(map[string]fieldRef)
-		p.err = collectFields(base, nil, p.fields)
+		keyed := false
+		p.err = collectFields(base, nil, p.fields, false, &keyed)
+		if id, ok := p.fields["id"]; ok && id.allNull && !keyed {
+			id.nullZero = false
+			p.fields["id"] = id
+		}
 	}
 	actual, _ := plans.LoadOrStore(t, p)
 	return actual.(*typePlan)
 }
 
-func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) error {
+func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef, all bool, keyed *bool) error {
+	own, err := allNullable(t)
+	if err != nil {
+		return err
+	}
+	all = all || own
 	for i := range t.NumField() {
 		f := t.Field(i)
+		if f.Name == "_" {
+			continue
+		}
 		index := append(append([]int(nil), prefix...), i)
 		tag, err := readTag(f)
 		if tag.skip {
@@ -377,7 +391,7 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 		if f.Anonymous && !tag.tagged {
 			ft := f.Type
 			if ft.Kind() == reflect.Struct && ft != timeType && !reflect.PointerTo(ft).Implements(scannerType) {
-				if err := collectFields(ft, index, fields); err != nil {
+				if err := collectFields(ft, index, fields, all, keyed); err != nil {
 					return err
 				}
 				continue
@@ -392,8 +406,10 @@ func collectFields(t reflect.Type, prefix []int, fields map[string]fieldRef) err
 		if isRaw(f.Type) {
 			return fmt.Errorf("orm: %s.%s: %w", t, f.Name, errRaw)
 		}
+		tag.inherit(all, f.Type)
+		*keyed = *keyed || tag.pk
 		key := strings.ToLower(tag.name)
-		ref := fieldRef{index: index, depth: len(index), json: tag.json, nullZero: tag.nullZero}
+		ref := fieldRef{index: index, depth: len(index), json: tag.json, nullZero: tag.nullZero, allNull: tag.allNull}
 		if old, ok := fields[key]; ok {
 			switch {
 			case old.depth < ref.depth:
