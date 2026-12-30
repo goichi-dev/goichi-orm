@@ -77,6 +77,13 @@ _, err = q.Delete(ctx)
   so give `req.Ward` itself.
 - All conditions must be met. Without any, also when every `WhereIf` and `Search` was left out, `All` reads the whole table, while `One`,
   `Update` and `Delete` are `ErrNoCondition`; `Where("1 = 1")` says every row.
+- `Get` wants one row and reports a second one. For the first of several say so:
+  `q.OrderBy("day DESC").Limit(1).Get[string](ctx, "ward")`.
+- Where a missing row is no error, `orm.OrZero` turns `ErrNoRows` into the zero value and passes on every other error:
+
+  ```go
+  config, err := orm.OrZero(db.From[Config]().Eq("hosp", hosp).First(ctx))
+  ```
 - `Limit` or `Offset` before `Count`, `Exists`, `One`, `Page`, `Update` or `Delete` is an
   error, since they work on every row that meets the conditions.
 - `First`, `Page` and `Limit` add the primary key to the order, or sort by it when there is
@@ -339,7 +346,7 @@ rows, err := db.From[Patient]().
   Every column you name so needs a field in its struct.
 - An `on` that does not compare the new table with one before it is an error, as every row would
   meet every other. Where that is meant there is `CrossJoin`.
-- A column that a `LeftJoin` or `RightJoin` can leave NULL is read into a pointer, a `sql.Null`, a field tagged [`nullzero`](models.md#null-as-the-zero-value),
+- A column that a `LeftJoin` or `RightJoin` can leave NULL is read into a pointer, a `sql.Null`, a field tagged [`nullzero` or `nullread`](models.md#null-as-the-zero-value),
   or as `COALESCE(a.ward, '-') AS ward`. Anything else is an error at once, not on the day of the
   first row without a partner.
 - After a `LeftJoin` a condition on `J` belongs in `on`. In `Where` it leaves out the rows without

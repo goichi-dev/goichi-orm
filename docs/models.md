@@ -35,6 +35,7 @@ A field needs no tag when its column is the name in snake_case.
 | `index=name:2:desc:gin` | after the name, in any order: the column's position in the index, `asc` or `desc`, and index types; `unique=` takes the position and direction |
 | `omitzero` | on insert, leave a zero value to the column's `DEFAULT` |
 | `nullzero` | NULL and the zero value are [the same](#null-as-the-zero-value) |
+| `nullread` | NULL is [read as the zero value](#null-as-the-zero-value), which is written as itself |
 | `readonly` | read, never written |
 | `version` | an integer that stops [lost updates](writing.md#two-people-editing-one-row) |
 | `json` | the field is kept as [JSON](#json) |
@@ -188,6 +189,23 @@ type Patient struct {
 - `Keyset` does not continue after such a column, since the end of a page would not tell `''` from NULL. A `pk`, a `version`, JSON
   and a field that can be NULL by itself (`*T`, `sql.Null[T]`, a slice) do not take the tag.
 - `Draft` makes the column NULL-able, and `Check` reports one that is `NOT NULL`.
+
+**`nullread`** does the reading half only: `""`, 0 and `false` are written as they are. Take it for a table that other programs
+use too, or whose reports ask for `active = false` or `phone = ''`, since a NULL there would drop out of them:
+
+```go
+type Ward struct {
+	ID     int64
+	Phone  string `orm:"nullread"` // NULL is read as "", and "" is written as ""
+	Active bool   `orm:"nullread"`
+}
+```
+
+- **A row that is read and written back with `orm.All` loses its NULLs**, which become `""` or 0. Name the columns that changed.
+- `Eq`, `NotEq`, `In` and `NotIn` with the zero value are an error here too: `Eq("active", false)` would leave out the rows with NULL,
+  which your program sees as false. Write `Where("active = ? OR active IS NULL", false)`, or `Where("active = ?", false)`
+  for the others only.
+- `Check` lets the column be `NOT NULL`. A field takes one of the two tags. The rest is as with `nullzero`.
 
 ### Columns with fixed values
 
@@ -387,6 +405,23 @@ What each gives back for 08:30:15.123456 in Bangkok (+07:00):
 | MySQL `DATETIME` | the same, rounded to the second |
 | MySQL `TIMESTAMP(6)` | the same moment, if `loc` is the session's `time_zone` |
 
+- A Postgres database that has `timestamp` columns already is read right with an option of `Open` or `New`:
+
+  ```go
+  bangkok, err := time.LoadLocation("Asia/Bangkok")
+  if err != nil {
+  	return err
+  }
+  db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres,
+  	orm.ReadTimestampsIn(bangkok), // 08:30 in a timestamp is 08:30 in Bangkok
+  )
+  ```
+
+  It works for every read, maps and single values too, and leaves `timestamptz` alone. A time is still
+  **written by its own clock**: `CreatedAt` and `UpdatedAt` get the clock of Bangkok, and one from elsewhere, such as a
+  `...Z` out of a request, needs `t.In(bangkok)` before it goes to such a column or is compared with one.
+  In a zone with summer time, the hour that is skipped in spring does not exist and comes back an hour off, and the one
+  that comes twice in autumn is ambiguous. New columns are better a `timestamptz`.
 - MySQL and MariaDB need `parseTime=true` in the DSN, or a `time.Time` cannot
   be read. Set `loc=UTC` too, in every program that uses the database: a
   `DATETIME` has no zone, so one written with `loc=UTC` and read with

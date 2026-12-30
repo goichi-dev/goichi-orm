@@ -28,6 +28,7 @@ if errors.Is(err, orm.ErrSort) {
 }
 ```
 
+- `f.AddIf(name != "", "name = ?", name)` is an `Add` without the `if` around it. Its values are worked out in both cases.
 - From one table or a join the same is shorter with [`WhereIf`](from.md):
   `db.From[Patient]().WhereIf(name != "", "name = ?", name)`.
 - `EscapeLike` makes the `%` and `_` a client types match only themselves.

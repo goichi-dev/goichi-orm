@@ -44,6 +44,9 @@ n, err = orm.DeleteWhere[Visit](ctx, db, "hospcode = ?", "10001")
   sets it in the struct (`RETURNING` on Postgres and SQLite, `LastInsertId` on MySQL).
   `InsertAll` does not read the new keys back. An empty [UUID](models.md#uuid) key is
   made by `Insert` and `InsertAll` before they write.
+- What `Insert` leaves to a `default=` that the tag names is read back into the struct in the same statement, so an answer can show it.
+  This is for `omitzero` with `default=`, and an unset `time.Time` with one. MySQL cannot return it, and `InsertAll`,
+  `Upsert` and a batch on D1 do not: read the row with `Find` there. A rollback of the `Tx` takes the values out again.
 - A `CreatedAt` / `UpdatedAt` without a value (`time.Time`, `*time.Time` or
   `sql.NullTime`) is set to `time.Now()` on insert, and `UpdatedAt` on every
   update, as in GORM. Which column type to give them:

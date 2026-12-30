@@ -89,6 +89,10 @@ type config struct {
 	batch func(context.Context, []BatchStatement) error
 
 	pool *PoolConfig
+
+	// wall is the time zone that timestamps without one are read in.
+	wall    *time.Location
+	wallSet bool
 	// opened is the pool that Open made, for Close.
 	opened *sql.DB
 }
@@ -97,6 +101,22 @@ type config struct {
 // caller's goroutine, so keep it short.
 func OnQuery(fn func(Query)) Option {
 	return func(c *config) { c.onQuery = fn }
+}
+
+// ReadTimestampsIn reads the columns of Postgres that have no time zone, "timestamp", as
+// the clock of loc. The database keeps only what the clock showed, and the driver
+// calls that UTC, so 08:30 written in Bangkok comes back as 15:30 there:
+//
+//	bangkok, err := time.LoadLocation("Asia/Bangkok")
+//	db, err := orm.Open(ctx, "pgx", dsn, orm.Postgres, orm.ReadTimestampsIn(bangkok))
+//
+// It is for a database that has such columns already; a "timestamptz" keeps the
+// moment and needs nothing. Only reading changes: a value is written by its own clock,
+// so give a time.Time from elsewhere as t.In(loc). CreatedAt and UpdatedAt are.
+//
+// It is an error on the other databases: MySQL and MariaDB take loc=... in the DSN.
+func ReadTimestampsIn(loc *time.Location) Option {
+	return func(c *config) { c.wall, c.wallSet = loc, true }
 }
 
 // DB runs statements on a database or inside a transaction. It is safe for
@@ -146,6 +166,16 @@ func configOf(d Dialect, opts []Option) (*config, error) {
 	}
 	if cfg.batch != nil && !d.d1 {
 		return nil, errors.New("orm: the option D1Batch is only for orm.D1")
+	}
+	if cfg.wallSet {
+		switch {
+		case cfg.wall == nil:
+			return nil, errors.New("orm: ReadTimestampsIn needs a time zone, and it is nil")
+		case d.kind == kindMySQL:
+			return nil, fmt.Errorf("orm: ReadTimestampsIn is only for orm.Postgres; the driver of %s takes loc=... in the DSN", d)
+		case d.kind != kindPostgres:
+			return nil, fmt.Errorf("orm: ReadTimestampsIn is only for orm.Postgres; a time of %s without a zone is UTC", d)
+		}
 	}
 	if cfg.pool != nil {
 		if err := cfg.pool.check(); err != nil {

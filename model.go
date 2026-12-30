@@ -164,13 +164,15 @@ type model struct {
 	igroups   map[string]int
 	foreign   []foreignKey
 	writes    []int
-	quoted    ident
-	head      ident
-	find      ident
-	sel       ident
-	widest    int
-	softCol   string
-	err       error
+	// defaults are the written columns that Insert can leave to a DEFAULT it knows of.
+	defaults []int
+	quoted   ident
+	head     ident
+	find     ident
+	sel      ident
+	widest   int
+	softCol  string
+	err      error
 	// tables are those of a query with As or Join, whose cols are named alias.column.
 	tables []joinedTable
 	// twice are the names of columns that more than one of tables has.
@@ -261,7 +263,7 @@ func buildModel(t reflect.Type) *model {
 	if len(m.pk) == 0 {
 		if i, ok := m.byName["id"]; ok {
 			if m.cols[i].tag.nullZero {
-				m.err = fmt.Errorf("orm: %s.%s: %w", t, t.FieldByIndex(m.cols[i].index).Name, errNullZeroKey)
+				m.err = fmt.Errorf("orm: %s.%s: %w", t, t.FieldByIndex(m.cols[i].index).Name, m.cols[i].tag.nullKeyErr())
 				return m
 			}
 			m.cols[i].pk = true
@@ -323,6 +325,9 @@ func (m *model) prepareSQL() {
 		m.widest = max(m.widest, len(c.quoted.ansi), len(c.quoted.mysql))
 		if !c.readOnly {
 			m.writes = append(m.writes, i)
+			if c.omitZero && !c.pk && c.tag.def != "" {
+				m.defaults = append(m.defaults, i)
+			}
 			names = append(names, c.quoted)
 		}
 	}
@@ -381,7 +386,7 @@ func (m *model) collect(t reflect.Type, prefix []int) {
 			return
 		}
 		name := tag.name
-		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero || tag.def != "" && f.Type == timeType, altered: tag.json || tag.nullZero, tag: tag}
+		c := column{name: name, index: index, pk: tag.pk, readOnly: tag.readOnly, omitZero: tag.omitZero || tag.def != "" && f.Type == timeType, altered: tag.json || tag.writesNull(), tag: tag}
 		for _, u := range tag.uniques {
 			m.addUnique(u, len(m.cols))
 		}
@@ -688,7 +693,7 @@ func (c *column) alter(v any) any {
 	if c.tag.json {
 		return jsonArg{v}
 	}
-	if c.tag.nullZero && isZero(v) {
+	if c.tag.writesNull() && isZero(v) {
 		return nil
 	}
 	return v

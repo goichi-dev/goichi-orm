@@ -21,8 +21,8 @@ as long as the program uses GORM too, a field can have both:
 | `autoIncrement` | nothing: a key of one integer is numbered by the database |
 | `type:varchar(20)`, `size:20` | `orm:"type=varchar(20)"`, `orm:"size=20"` |
 | `precision:10;scale:2` | `orm:"type=numeric(10,2)"` |
-| `not null` | nothing: only a pointer, a `sql.Null` or a field tagged `nullzero` can be NULL |
-| no tag, on a column that can be NULL | `orm:"nullzero"`. GORM reads NULL as `""` or 0 without a word and writes `""` or 0 back; here [the tag says it](models.md#null-as-the-zero-value), and the zero value is written as NULL |
+| `not null` | nothing: only a pointer, a `sql.Null` or a field tagged `nullzero` or `nullread` can be NULL |
+| no tag, on a column that can be NULL | `orm:"nullread"`, which does what GORM does without a word: NULL is read as `""` or 0, and `""` or 0 is written as it is. With `orm:"nullzero"` [the zero value is written as NULL](models.md#null-as-the-zero-value) |
 | `default:0` | `orm:"default=0"`. GORM leaves every zero value to the default; here only a `time.Time` never set, and what is tagged `omitzero` |
 | `unique`, `uniqueIndex`, `uniqueIndex:name` | `orm:"unique"`, `orm:"unique=name"` |
 | `index`, `index:name,priority:2,sort:desc,type:gin` | `orm:"index"`, `orm:"index=name:2:desc:gin"` |
@@ -84,9 +84,32 @@ struct with the table.
 | `db.Preload("Orders")` | [`orm.Related`](queries.md#rows-that-belong-to-a-list) |
 | `db.Transaction(func(tx *gorm.DB) error {...})` | `db.Tx(ctx, func(tx *orm.DB) error {...})` |
 | `gorm.ErrRecordNotFound` | `orm.ErrNoRows` |
+| `.Limit(1).Find(&p)`, for a row that may be missing | `p, err := orm.OrZero(q.First(ctx))` |
+| `TimeZone=Asia/Bangkok` in the DSN, for `timestamp` columns | the option [`orm.ReadTimestampsIn(bangkok)`](models.md#other-column-types-for-a-moment) |
 | `gorm.ErrDuplicatedKey`, `gorm.ErrForeignKeyViolated`, `gorm.ErrCheckConstraintViolated` | [`orm.ErrDuplicate`, `orm.ErrForeignKey`, `orm.ErrValue`](running.md#errors-you-can-act-on), without an option |
 | `gorm.Open(postgres.Open(dsn), &gorm.Config{})` | `orm.Open(ctx, "pgx", dsn, orm.Postgres)`, and `db.Close()` at the end |
 | `sqlDB, _ := db.DB()`, then `sqlDB.SetMaxOpenConns(25)` | the option `orm.Pool(orm.PoolConfig{MaxOpen: 25})` of `Open`; see [Connections](running.md#connections) |
+
+## Values and pointers
+
+A query is a value, not a pointer that every call changes, and so is a row that was read:
+
+| What | GORM | goichi-orm |
+|---|---|---|
+| a query | `*gorm.DB`: `q.Where(...)` may change `q` | a value: `q = q.Where(...)` |
+| the rows read | `var p Patient`, then `First(&p)` | returned: `p, err := ...First(ctx)` |
+| a row to write | `Create(&p)` | `Insert(ctx, &p)`, a pointer, as the key is filled in |
+| the DB | `*gorm.DB` | `*orm.DB` |
+
+```go
+q := db.From[Patient]().Eq("hosp", hosp)
+if ward != "" {
+	q.Where("ward = ?", ward)     // wrong: the result is thrown away, and ormvet reports it
+	q = q.Where("ward = ?", ward) // right
+}
+```
+
+`q` can be used again after a read, and two goroutines may go on from it.
 
 ## What works otherwise
 
@@ -94,6 +117,10 @@ struct with the table.
   forget.
 - `Insert` writes a `0`, a `false` and an empty text; GORM leaves them to the column's default.
   `Update` writes them too, in the columns you name, where `Updates` with a struct skips them.
+- A list without rows is empty, `[]` in JSON. GORM's `Scan` leaves the slice nil, `null` in JSON, where its `Find` gives `[]`.
+- Every struct needs a primary key. GORM reads and writes a table without one; give it one first, and look for
+  rows that are there twice.
+- `Pool` refuses a `MaxIdle` above `MaxOpen`, which `database/sql` lowers without a word.
 - `InsertAll` does not read back the keys the database numbers: the `ID` of each row stays 0,
   where GORM fills it in. If the program goes on with them, as for the rows of a child table,
   `Insert` the rows one by one in a `Tx`, or use a [UUID key](models.md#uuid).

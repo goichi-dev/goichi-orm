@@ -51,6 +51,19 @@ var (
 	}
 )
 
+// OrZero is for a row that may be missing without that being an error: it turns
+// ErrNoRows into the zero value and nil, and gives back everything else as it is.
+//
+//	config, err := orm.OrZero(db.From[Config]().Where("hosp = ?", hosp).First(ctx))
+//
+// Use it where the zero value says enough, as nothing else tells a missing row apart.
+func OrZero[T any](row T, err error) (T, error) {
+	if errors.Is(err, ErrNoRows) {
+		return *new(T), nil
+	}
+	return row, err
+}
+
 // endedTx remembers that the database rolled a whole transaction back by itself.
 type endedTx struct {
 	cause atomic.Pointer[dbError]

@@ -111,7 +111,7 @@ func upsert[T any](ctx context.Context, db *DB, rows []reflect.Value, c *Conflic
 	if len(rows) == 0 {
 		return nil
 	}
-	at := now()
+	at := db.stamp()
 	user, hasUser, err := m.userOf(ctx)
 	if err != nil {
 		return err
@@ -265,7 +265,7 @@ func (m *model) findConflict(d Dialect, rv reflect.Value, target *uniqueKey) (st
 		}
 		c := &m.cols[p.col]
 		f := rv.FieldByIndex(c.index)
-		if _, null := keyValue(f); null || c.tag.nullZero && isZero(f.Interface()) {
+		if _, null := keyValue(f); null || c.tag.writesNull() && isZero(f.Interface()) {
 			b.WriteString(c.quoted.in(d) + " IS NULL")
 			continue
 		}
@@ -368,7 +368,7 @@ rows:
 		for _, p := range target.parts {
 			f := rv.FieldByIndex(m.cols[p.col].index)
 			v, null := keyValue(f)
-			if null || m.cols[p.col].tag.nullZero && isZero(f.Interface()) {
+			if null || m.cols[p.col].tag.writesNull() && isZero(f.Interface()) {
 				continue rows
 			}
 			if at, ok := v.(time.Time); ok {
