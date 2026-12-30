@@ -49,7 +49,7 @@ func TestOwnTimes(t *testing.T) {
 	if row.CreatedAt == nil || !recent(*row.CreatedAt) || !row.UpdatedAt.Valid || !recent(row.UpdatedAt.Time) {
 		t.Errorf("not set by Insert: %v %v", row.CreatedAt, row.UpdatedAt)
 	}
-	if !strings.HasSuffix(q.query, "VALUES ($1, $2, $3, $4, DEFAULT, $5, $6)") || q.args[4] != (*time.Time)(nil) || !q.args[5].(time.Time).IsZero() {
+	if !strings.HasSuffix(q.query, "VALUES ($1, $2, $3, $4, DEFAULT, $5, $6) RETURNING \"seen_at\"") || q.args[4] != (*time.Time)(nil) || !q.args[5].(time.Time).IsZero() {
 		t.Errorf("an unset time with a default is left to it, a nil and a time without one are not: %s %v", q.query, q.args)
 	}
 

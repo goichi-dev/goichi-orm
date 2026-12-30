@@ -43,8 +43,9 @@ type userKey struct{}
 // and which is then set in v; an empty UUID primary key (uuid.UUID, or a string
 // tagged type=uuid), which gets a new one of version 7; a zero column tagged
 // orm:"omitzero", and a time.Time never set of one tagged orm:"default=...", which get the
-// column's default; and read-only columns. A zero value tagged orm:"nullzero" is written as NULL, by
-// Update too. A CreatedAt or UpdatedAt without a value
+// column's default; and read-only columns. A value that the database chose this way for a column with
+// default=... is set in v too, except on MySQL, which cannot return it, and in a D1 batch. A zero value tagged orm:"nullzero" is written as NULL, by
+// Update too, and one tagged orm:"nullread" as it is. A CreatedAt or UpdatedAt without a value
 // (time.Time, *time.Time, sql.NullTime) is set to now first, and CreatedBy and UpdatedBy to the user
 // given with WithUser. A zero version (orm:"version") is set to 1.
 func Insert[T any](ctx context.Context, db *DB, v *T) error {
@@ -60,7 +61,7 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	if err != nil {
 		return err
 	}
-	if err := stampInsert(m, rv, now(), user, hasUser); err != nil {
+	if err := stampInsert(m, rv, db.stamp(), user, hasUser); err != nil {
 		return err
 	}
 	m.newKey(rv)
@@ -76,6 +77,14 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 		writeRow(db.dialect, &b, m, rv, &values)
 	}
 	returning := m.autoPK >= 0 && rv.FieldByIndex(m.cols[m.autoPK].index).IsZero()
+	if len(m.defaults) > 0 && (db.dialect.kind != kindMySQL || db.dialect.maria) && db.batch == nil {
+		if left := m.leftToDefault(rv); len(left) > 0 {
+			if returning {
+				left = append(left, m.autoPK)
+			}
+			return m.insertReturning(ctx, db, &b, rv, left, values)
+		}
+	}
 	if !returning {
 		_, err := db.run(ctx, b.String(), values)
 		return err
@@ -119,6 +128,74 @@ func Insert[T any](ctx context.Context, db *DB, v *T) error {
 	return nil
 }
 
+// leftToDefault is the columns of rv that Insert leaves to their DEFAULT.
+func (m *model) leftToDefault(rv reflect.Value) []int {
+	var left []int
+	for _, ci := range m.defaults {
+		if rv.FieldByIndex(m.cols[ci].index).IsZero() {
+			left = append(left, ci)
+		}
+	}
+	return left
+}
+
+// insertReturning runs the INSERT in b and reads the columns back into rv.
+func (m *model) insertReturning(ctx context.Context, db *DB, b *strings.Builder, rv reflect.Value, cols []int, values []any) error {
+	b.WriteString(" RETURNING ")
+	for i, ci := range cols {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(m.cols[ci].quoted.in(db.dialect))
+	}
+	rows, err := db.query(ctx, b.String(), values)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return db.failed(err)
+		}
+		return errNoKey
+	}
+	walls, err := db.wallColumns(rows)
+	if err != nil {
+		return err
+	}
+	row := reflect.New(m.typ).Elem()
+	dest := make([]any, len(cols))
+	for i, ci := range cols {
+		c := &m.cols[ci]
+		f := row.FieldByIndex(c.index)
+		if c.tag.json {
+			dest[i] = &jsonDest{to: f}
+			continue
+		}
+		null := &nullDest{to: f, text: db.dialect.kind == kindSQLite && isTimeDest(f.Type())}
+		if walls != nil && walls[i] {
+			null.wall = db.cfg.wall
+		}
+		dest[i] = null
+	}
+	if err := rows.Scan(dest...); err != nil {
+		return scanErr(err)
+	}
+	for _, ci := range cols {
+		index := m.cols[ci].index
+		if db.dialect.d1 && changedNumber(row.FieldByIndex(index)) {
+			return errRounded("of field " + m.typ.FieldByIndex(index).Name)
+		}
+	}
+	for _, ci := range cols {
+		field := rv.FieldByIndex(m.cols[ci].index)
+		was := reflect.New(field.Type()).Elem()
+		field.Set(row.FieldByIndex(m.cols[ci].index))
+		db.filled.addKey(field, was)
+	}
+	return rows.Close()
+}
+
 // InsertAll writes rows in as few statements as the database allows, inside
 // one transaction (a savepoint when db is already in one), and on D1 always in
 // one statement. Columns follow
@@ -132,7 +209,7 @@ func InsertAll[T any](ctx context.Context, db *DB, rows []T) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	at := now()
+	at := db.stamp()
 	user, hasUser, err := m.userOf(ctx)
 	if err != nil {
 		return err
@@ -229,7 +306,7 @@ func Update[T any](ctx context.Context, db *DB, v *T, columns ...string) (int64,
 		}
 	}
 	if m.updated >= 0 {
-		setTime(rv.FieldByIndex(m.cols[m.updated].index), now())
+		setTime(rv.FieldByIndex(m.cols[m.updated].index), db.stamp())
 	}
 	d := db.dialect
 	var b strings.Builder
@@ -359,7 +436,7 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 		return 0, errors.New("orm: UpdateWhere with nothing to set")
 	}
 	vals := make(map[int]any, len(set)+1)
-	idx, err := m.mapValues(ctx, db.dialect, "UpdateWhere", set, false, make([]int, 0, len(set)+1), vals)
+	idx, err := m.mapValues(ctx, db, "UpdateWhere", set, false, make([]int, 0, len(set)+1), vals)
 	if err != nil {
 		return 0, err
 	}
@@ -401,7 +478,8 @@ func UpdateWhere[T any](ctx context.Context, db *DB, set map[string]any, where c
 // mapValues checks the columns and values of set for who, puts them in vals with
 // those that are set by themselves, and returns idx with the columns in the order of
 // the struct. The caller makes idx and vals, so that they need not be on the heap.
-func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[string]any, inserting bool, idx []int, vals map[int]any) ([]int, error) {
+func (m *model) mapValues(ctx context.Context, db *DB, who string, set map[string]any, inserting bool, idx []int, vals map[int]any) ([]int, error) {
+	d := db.dialect
 	for name, v := range set {
 		ci, err := m.column(name)
 		if err != nil {
@@ -433,7 +511,7 @@ func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[st
 				return nil, fmt.Errorf("orm: column %s is JSON of %s; give %s that type, not %T", m.cols[ci].name, ft, who, v)
 			}
 			v = jsonArg{v}
-		} else if !isExpr && m.cols[ci].isNullZero(v) {
+		} else if !isExpr && m.cols[ci].tag.writesNull() && m.cols[ci].isNullZero(v) {
 			v = nil
 		}
 		vals[ci] = v
@@ -441,7 +519,7 @@ func (m *model) mapValues(ctx context.Context, d Dialect, who string, set map[st
 	for _, ci := range [...]int{m.created, m.updated} {
 		if _, listed := vals[ci]; ci >= 0 && !listed && (inserting || ci == m.updated) {
 			idx = append(idx, ci)
-			vals[ci] = now()
+			vals[ci] = db.stamp()
 		}
 	}
 	user, hasUser, err := m.userOf(ctx)
@@ -485,7 +563,7 @@ func InsertValues[T any](ctx context.Context, db *DB, set map[string]any) error 
 		return errors.New("orm: InsertValues with no values")
 	}
 	vals := make(map[int]any, len(set)+4)
-	idx, err := m.mapValues(ctx, db.dialect, "InsertValues", set, true, make([]int, 0, len(set)+4), vals)
+	idx, err := m.mapValues(ctx, db, "InsertValues", set, true, make([]int, 0, len(set)+4), vals)
 	if err != nil {
 		return err
 	}
@@ -922,7 +1000,14 @@ func bump(f reflect.Value) {
 }
 
 // now is cut to what the databases keep, so a stamped struct equals its row.
-func now() time.Time { return time.Now().Truncate(time.Microsecond) }
+// stamp is the time for CreatedAt and UpdatedAt, on the clock that reads them back.
+func (db *DB) stamp() time.Time {
+	t := time.Now().Truncate(time.Microsecond)
+	if db.cfg != nil && db.cfg.wall != nil {
+		return t.In(db.cfg.wall)
+	}
+	return t
+}
 
 func writePlaceholder(d Dialect, b *strings.Builder, n int) {
 	if d.kind != kindPostgres {

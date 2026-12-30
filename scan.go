@@ -64,7 +64,7 @@ func Select[T any](ctx context.Context, db *DB, query constSQL, args ...any) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	s, err := newScanner[T](db.dialect, rows)
+	s, err := newScanner[T](db, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -102,13 +102,17 @@ type scanMore struct {
 	json   []jsonDest
 	times  []timeDest
 	nulls  []nullDest
+	walls  []wallDest
+	clock  *time.Location
+	onWall []bool
 	exact  bool
 	cols   []string
 	vals   []any
 	binary []bool
 }
 
-func newScanner[T any](d Dialect, rows *sql.Rows) (*scanner, error) {
+func newScanner[T any](db *DB, rows *sql.Rows) (*scanner, error) {
+	d := db.dialect
 	plan := planFor(reflect.TypeFor[T]())
 	if plan.err != nil {
 		return nil, plan.err
@@ -121,8 +125,29 @@ func newScanner[T any](d Dialect, rows *sql.Rows) (*scanner, error) {
 	if d.d1 {
 		s.more = &scanMore{exact: true}
 	}
+	onWall, err := db.wallColumns(rows)
+	if err != nil {
+		return nil, err
+	}
 	if plan.isMap {
-		return s, s.forMap(rows, cols)
+		if err := s.forMap(rows, cols); err != nil {
+			return nil, err
+		}
+		if onWall != nil {
+			s.more.onWall, s.more.clock = onWall, db.cfg.wall
+		}
+		return s, nil
+	}
+	if onWall != nil {
+		if s.more == nil {
+			s.more = &scanMore{}
+		}
+		s.more.walls = make([]wallDest, len(cols))
+		for i, on := range onWall {
+			if on {
+				s.more.walls[i].loc = db.cfg.wall
+			}
+		}
 	}
 	if plan.scalar {
 		if len(cols) != 1 {
@@ -166,6 +191,9 @@ func newScanner[T any](d Dialect, rows *sql.Rows) (*scanner, error) {
 			}
 			s.more.nulls[i].null = true
 			s.more.nulls[i].text = d.kind == kindSQLite && isTimeDest(plan.fieldType(ref.index))
+			if onWall != nil && onWall[i] {
+				s.more.nulls[i].wall = db.cfg.wall
+			}
 		} else if d.kind == kindSQLite && isTimeDest(plan.fieldType(ref.index)) {
 			if s.more == nil {
 				s.more = &scanMore{}
@@ -219,6 +247,9 @@ func (s *scanner) scanMap(rows *sql.Rows, out *map[string]any) error {
 		v := sm.vals[i]
 		if b, ok := v.([]byte); ok && !sm.binary[i] {
 			v = string(b)
+		}
+		if sm.onWall != nil && sm.onWall[i] {
+			v = onClock(v, sm.clock)
 		}
 		m[col] = v
 	}
@@ -281,7 +312,7 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 func scanErr(err error) error {
 	text := err.Error()
 	if slices.ContainsFunc(nullTexts, func(s string) bool { return strings.Contains(text, s) }) {
-		return fmt.Errorf("orm: %w; a column can be NULL here, as that of a LEFT JOIN or the SUM of no rows: read it into a pointer, tag the field orm:\"nullzero\" to read it as the zero value, or write COALESCE", err)
+		return fmt.Errorf("orm: %w; a column can be NULL here, as that of a LEFT JOIN or the SUM of no rows: read it into a pointer, tag the field orm:\"nullzero\" or orm:\"nullread\" to read it as the zero value, or write COALESCE", err)
 	}
 	if strings.Contains(text, "type []uint8 into type *time.Time") {
 		return fmt.Errorf("orm: %w; MySQL and MariaDB give times as text without parseTime=true in the DSN, and MariaDB also out of an expression with a value in it, such as COALESCE(at, ?): write CAST(... AS DATETIME(6))", err)
@@ -293,6 +324,10 @@ func (s *scanner) to(i int, f reflect.Value) any {
 	if s.more != nil && s.more.times != nil && s.more.times[i].text {
 		s.more.times[i].to = f
 		return &s.more.times[i]
+	}
+	if s.more != nil && s.more.walls != nil && s.more.walls[i].loc != nil {
+		s.more.walls[i].to = f
+		return &s.more.walls[i]
 	}
 	return f.Addr().Interface()
 }

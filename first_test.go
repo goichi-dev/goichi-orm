@@ -150,7 +150,7 @@ func TestFirstPerRefused(t *testing.T) {
 		"page 0":                  {func() error { _, _, err := last.Page(ctx, 0, 5); return err }(), "counts pages from 1"},
 		"Limit and One":           {func() error { _, err := last.Limit(3).One(ctx); return err }(), "takes no Limit"},
 		"One without a condition": {func() error { _, err := last.One(ctx); return err }(), ErrNoCondition.Error()},
-		"Limit and Get":           {func() error { _, err := last.Limit(3).Get[int64](ctx, "days"); return err }(), "takes no Limit"},
+		"Limit and Get":           {func() error { _, err := last.Limit(3).Get[int64](ctx, "days"); return err }(), "takes no other Limit"},
 		"Update":                  {func() error { _, err := last.Eq("ward", "w").Update(ctx, map[string]any{"days": 1}); return err }(), "FirstPer only reads"},
 		"Delete":                  {func() error { _, err := last.Eq("ward", "w").Delete(ctx); return err }(), "FirstPer only reads"},
 		"Insert":                  {last.Insert(ctx, &joinStay{PersonID: 1, Hosp: "h"}), "FirstPer only reads"},

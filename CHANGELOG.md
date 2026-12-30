@@ -7,6 +7,23 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `orm:"nullread"` reads NULL as `""`, 0 or an unset time and writes these values as they are, which is what GORM does. `nullzero` writes
+  them as NULL, and a report that asks for `active = false` would no longer find the row. See
+  [NULL as the zero value](docs/models.md#null-as-the-zero-value).
+- `orm.ReadTimestampsIn(loc)` reads the `timestamp` columns of Postgres, which have no time zone, as the clock of `loc`. The driver
+  calls them UTC, 7 hours off for a database written in Bangkok. See
+  [Other column types for a moment](docs/models.md#other-column-types-for-a-moment).
+- `orm.OrZero(q.First(ctx))` is for a row that may be missing: `ErrNoRows` becomes the zero value, other errors stay.
+- `Get` takes a `Limit(1)`, for the first of several rows. It was an error.
+- `Filter.AddIf(ok, condition, args...)`, an `Add` that is left out when `ok` is false.
+
+### Changed
+
+- `Insert` reads back what the database filled in for `omitzero` columns with a `default=`, and for an unset time with one, on all
+  databases but MySQL. The struct kept the zero value before. It takes the right to `SELECT` these columns, as reading the key does.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added

@@ -122,6 +122,18 @@ func (f *Filter) Add(condition constSQL, args ...any) {
 	f.conds = append(slices.Clip(f.conds), cond{text: condition, args: slices.Clone(args)})
 }
 
+// AddIf is Add that is left out when ok is false, for a search form where any
+// field may be empty:
+//
+//	where.AddIf(name != "", "name = ?", name)
+//
+// The values are worked out in both cases, as those of Table.WhereIf.
+func (f *Filter) AddIf(ok bool, condition constSQL, args ...any) {
+	if ok {
+		f.Add(condition, args...)
+	}
+}
+
 // Eq keeps the rows whose column is v. Like the methods below it quotes the
 // column, which is a constant, and sends v as a value. A nil v is an error, as
 // nothing equals NULL: use Null. In List and the functions like it, v must also

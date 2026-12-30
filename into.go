@@ -11,6 +11,8 @@ import (
 )
 
 var (
+	errGetLimit = errors.New("orm: Get reads one row; Limit(1) makes that the first one, and it takes no other Limit, and no Offset without it")
+
 	// totalNames are the functions that make one value of many rows.
 	totalNames = []string{
 		"COUNT", "SUM", "MIN", "MAX", "AVG", "TOTAL", "ANY_VALUE", "GROUP_CONCAT", "STRING_AGG", "ARRAY_AGG",
@@ -69,7 +71,7 @@ func (t Table[T]) Select[R any](ctx context.Context, columns constSQL, args ...a
 }
 
 // Get is Select for the one row there is, such as a total. No row is
-// ErrNoRows and more than one is ErrManyRows.
+// ErrNoRows and more than one is ErrManyRows, unless Limit(1) asks for the first.
 //
 //	type Sums struct{ Visits, Price int64 }
 //
@@ -211,8 +213,8 @@ func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single boo
 	if p != nil {
 		return t.firstInto(to, m, p, r, nulls, args, single)
 	}
-	if single && (t.limit != 0 || t.offset != 0) {
-		return "", nil, errors.New("orm: Get reads the one row there is and takes no Limit or Offset")
+	if single && t.limit != 1 && (t.limit != 0 || t.offset != 0) {
+		return "", nil, errGetLimit
 	}
 	if t.offset > 0 && t.limit == 0 {
 		return "", nil, errOffset
@@ -277,7 +279,7 @@ func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single boo
 		args = append(args, order)
 	}
 	switch {
-	case single:
+	case single && t.limit == 0:
 		query += " LIMIT 2"
 	case t.limit > 0:
 		if err := checkAfter(order, []Filter{t.where}); err != nil {
@@ -299,8 +301,8 @@ func (t Table[T]) firstInto(to reflect.Type, m *model, p *pick, r *readList, nul
 		return "", nil, err
 	}
 	switch {
-	case single && (t.limit != 0 || t.offset != 0):
-		return "", nil, errors.New("orm: Get reads the one row there is and takes no Limit or Offset")
+	case single && t.limit != 1 && (t.limit != 0 || t.offset != 0):
+		return "", nil, errGetLimit
 	case t.offset > 0 && t.limit == 0:
 		return "", nil, errOffset
 	case t.on != nil && (r.totals || r.distinct || r.window):
@@ -310,7 +312,7 @@ func (t Table[T]) firstInto(to reflect.Type, m *model, p *pick, r *readList, nul
 		if err != nil {
 			return "", nil, err
 		}
-		if single {
+		if single && t.limit == 0 {
 			t.limit = 2
 		}
 		query, args = t.cut(query, args)
@@ -335,7 +337,7 @@ func (t Table[T]) firstInto(to reflect.Type, m *model, p *pick, r *readList, nul
 		text += " ORDER BY ?"
 		args = append(args, order)
 	}
-	if single {
+	if single && t.limit == 0 {
 		return constSQL(text + " LIMIT 2"), args, nil
 	}
 	query, args := t.cut(constSQL(text), args)
