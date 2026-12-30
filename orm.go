@@ -364,6 +364,7 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 	}()
 	if err := fn(tx); err != nil {
 		done = true
+		err = whyDone(ctx, err)
 		if rbErr := sqlTx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) && tx.endedErr() == nil {
 			return errors.Join(err, rbErr)
 		}
@@ -373,8 +374,17 @@ func (db *DB) TxOptions(ctx context.Context, opts *sql.TxOptions, fn func(tx *DB
 		return err
 	}
 	done = true
-	err = dbErr(sqlTx.Commit())
+	err = whyDone(ctx, dbErr(sqlTx.Commit()))
 	committed = err == nil
+	return err
+}
+
+// whyDone adds the error of ctx to that of a transaction it ended. database/sql rolls
+// back by itself then, and a statement after that says only that there is none.
+func whyDone(ctx context.Context, err error) error {
+	if cause := ctx.Err(); cause != nil && errors.Is(err, sql.ErrTxDone) && !errors.Is(err, cause) {
+		return fmt.Errorf("%w: %w", cause, err)
+	}
 	return err
 }
 
