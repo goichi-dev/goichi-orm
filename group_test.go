@@ -39,7 +39,7 @@ func TestGroupBy(t *testing.T) {
 func TestGroupByMisuse(t *testing.T) {
 	g, day := GroupBy("hosp", "hosp", "day"), GroupBy("day", "hosp", "day")
 	var f Filter
-	f.Add("a = ?", g)
+	f.Where("a = ?", g)
 	for _, c := range []struct {
 		query string
 		args  []any

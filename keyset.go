@@ -20,7 +20,7 @@ const maxCursor = 4096
 var ErrCursor = errors.New("orm: not a cursor for this list")
 
 // Pages reads a list one page at a time by where the last page ended and not
-// by how many rows to skip. It comes from Keyset.
+// by how many rows to skip. It comes from CursorPage.
 type Pages[T any] struct {
 	order  Order
 	fields []pageField
@@ -35,12 +35,12 @@ type pageField struct {
 	enum     bool
 }
 
-// Keyset reads a list page by page without OFFSET: page 1000 costs what page 1
+// CursorPage reads a list page by page without OFFSET: page 1000 costs what page 1
 // does, and rows written meanwhile neither repeat a row nor hide one. T is the
 // struct the rows are read into, sort the order, and cursor what Next returned
 // for the page before, "" for the first page:
 //
-//	p := orm.Keyset[Patient](orm.Sort(sort, "name", "created_at"), cursor)
+//	p := orm.CursorPage[Patient](orm.Sort(sort, "name", "created_at"), cursor)
 //	rows, err := orm.Select[Patient](ctx, db,
 //		"SELECT * FROM patients WHERE hosp = ? AND ? ORDER BY ? LIMIT ?",
 //		hosp, p.After(), p.Order(), 20)
@@ -50,7 +50,7 @@ type pageField struct {
 // without it, by the primary key of T. A cursor is readable text holding the
 // sort values of the last row. It is not a permission: what a client may see is
 // for the rest of the WHERE to say.
-func Keyset[T any](sort Order, cursor string, key ...constSQL) Pages[T] {
+func CursorPage[T any](sort Order, cursor string, key ...constSQL) Pages[T] {
 	p := Pages[T]{}
 	p.order, p.fields, p.err = pageOrder(reflect.TypeFor[T](), sort, key)
 	if p.err == nil && cursor != "" {
@@ -67,7 +67,7 @@ func pageOrder(t reflect.Type, sort Order, key []constSQL) (Order, []pageField, 
 		return Order{}, nil, errors.New("orm: an Order comes from orm.Sort")
 	}
 	if t.Kind() != reflect.Struct {
-		return Order{}, nil, fmt.Errorf("orm: Keyset reads rows into a struct, not %s", t)
+		return Order{}, nil, fmt.Errorf("orm: CursorPage reads rows into a struct, not %s", t)
 	}
 	names := make([]string, len(key))
 	for i, k := range key {
@@ -76,7 +76,7 @@ func pageOrder(t reflect.Type, sort Order, key []constSQL) (Order, []pageField, 
 	if len(key) == 0 {
 		m, err := modelOf(t)
 		if err != nil {
-			return Order{}, nil, fmt.Errorf("orm: Keyset needs the columns that make a row of %s unique: %w", t, err)
+			return Order{}, nil, fmt.Errorf("orm: CursorPage needs the columns that make a row of %s unique: %w", t, err)
 		}
 		for _, ci := range m.pk {
 			names = append(names, m.cols[ci].name)
@@ -99,22 +99,22 @@ func pageOrder(t reflect.Type, sort Order, key []constSQL) (Order, []pageField, 
 		name := tm.column[strings.LastIndexByte(tm.column, '.')+1:]
 		ref, ok := plan.fields[strings.ToLower(name)]
 		if !ok || ref.ambiguous {
-			return Order{}, nil, fmt.Errorf("orm: Keyset needs one field in %s for column %s, to read where a page ended", t, tm.column)
+			return Order{}, nil, fmt.Errorf("orm: CursorPage needs one field in %s for column %s, to read where a page ended", t, tm.column)
 		}
 		f := t.FieldByIndex(ref.index)
 		pf := pageField{index: ref.index, typ: valueType(f.Type)}
 		pf.nullable = pf.typ != f.Type
 		if ref.nullZero {
-			return Order{}, nil, fmt.Errorf("orm: Keyset cannot continue after column %s, whose field is tagged nullzero or nullread: NULL and the zero value look the same there; use a pointer", tm.column)
+			return Order{}, nil, fmt.Errorf("orm: CursorPage cannot continue after column %s, whose field is tagged nullzero or nullable: NULL and the zero value look the same there; use a pointer", tm.column)
 		}
 		if tag, err := readTag(f); err == nil {
 			pf.enum = tag.enum != nil || strings.HasPrefix(strings.ToLower(tag.typ), "enum")
 		}
 		if ref.json || !sortable(pf.typ) {
-			return Order{}, nil, fmt.Errorf("orm: Keyset cannot continue after column %s, a %s; sort by text, integers, bool, times or a UUID", tm.column, f.Type)
+			return Order{}, nil, fmt.Errorf("orm: CursorPage cannot continue after column %s, a %s; sort by text, integers, bool, times or a UUID", tm.column, f.Type)
 		}
 		if pf.nullable && slices.Contains(names, tm.column) {
-			return Order{}, nil, fmt.Errorf("orm: Keyset key %s can be NULL, so it does not tell rows apart", tm.column)
+			return Order{}, nil, fmt.Errorf("orm: CursorPage key %s can be NULL, so it does not tell rows apart", tm.column)
 		}
 		fields[i] = pf
 	}
@@ -233,7 +233,7 @@ func (p Pages[T]) After() Filter {
 }
 
 // Order is the sort order with the key at its end, the value for the ? after
-// ORDER BY. Use it and not the Sort given to Keyset.
+// ORDER BY. Use it and not the Sort given to CursorPage.
 func (p Pages[T]) Order() Order {
 	if p.err != nil {
 		return Order{err: p.err}
@@ -362,7 +362,7 @@ func (a *afterRow) writeSQL(d Dialect, b *strings.Builder, out *[]any) error {
 	var cs []compared
 	for i, t := range a.terms {
 		if a.fields[i].enum && d.kind == kindMySQL {
-			return fmt.Errorf("orm: %s sorts the ENUM column %s by position but compares it as text, so Keyset cannot continue after it", d, t.column)
+			return fmt.Errorf("orm: %s sorts the ENUM column %s by position but compares it as text, so CursorPage cannot continue after it", d, t.column)
 		}
 		c := compared{col: quoteIdent(d, t.column), value: a.values[i], desc: t.desc, nullable: a.fields[i].nullable}
 		if t.thai && d.kind == kindSQLite {

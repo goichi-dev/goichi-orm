@@ -12,49 +12,61 @@ import (
 
 type keptVisit struct {
 	ID     int64
-	Ward   string    `orm:"nullread"`
-	Bed    int       `orm:"nullread,omitzero,default=7"`
-	Active bool      `orm:"nullread"`
-	SeenAt time.Time `orm:"nullread"`
-	Code   string    `orm:"nullread,unique"`
+	Ward   string    `orm:"nullable"`
+	Bed    int       `orm:"nullable,omitzero,default=7"`
+	Active bool      `orm:"nullable"`
+	SeenAt time.Time `orm:"nullable"`
+	Code   string    `orm:"nullable,unique"`
 }
 
 func (keptVisit) TableName() string { return "kept_visits" }
 
-func TestNullReadTag(t *testing.T) {
+func TestNullableTag(t *testing.T) {
 	for name, tt := range map[string]struct {
 		v    any
 		want string
 	}{
 		"pk": {struct {
-			ID int64 `orm:"pk,nullread"`
-		}{}, "nullread is for a column that can be NULL"},
+			ID int64 `orm:"pk,nullable"`
+		}{}, "nullable is for a column that can be NULL"},
 		"version": {struct {
-			ID, V int64 `orm:"version,nullread"`
-		}{}, "nullread is for a column that can be NULL"},
+			ID, V int64 `orm:"version,nullable"`
+		}{}, "nullable is for a column that can be NULL"},
 		"notnull": {struct {
 			ID int64
-			A  string `orm:"notnull,nullread"`
-		}{}, "nullread is for a column that can be NULL"},
+			A  string `orm:"notnull,nullable"`
+		}{}, "nullable is for a column that can be NULL"},
 		"pointer": {struct {
 			ID int64
-			A  *string `orm:"nullread"`
-		}{}, "nullread is for a field that cannot be NULL by itself, and *string can"},
+			A  *string `orm:"nullable"`
+		}{}, "nullable is for a field that cannot be NULL by itself, and *string can"},
 		"json": {struct {
 			ID int64
-			A  struct{ B int } `orm:"json,nullread"`
-		}{}, "nullread is not for JSON"},
+			A  struct{ B int } `orm:"json,nullable"`
+		}{}, "nullable is not for JSON"},
 		"both": {struct {
 			ID int64
-			A  int `orm:"nullzero,nullread"`
+			A  int `orm:"nullzero,nullable"`
 		}{}, "take one of them"},
 		"both, turned": {struct {
 			ID int64
-			A  int `orm:"nullread,nullzero"`
+			A  int `orm:"nullable,nullzero"`
 		}{}, "take one of them"},
+		"the old name": {struct {
+			ID int64
+			A  int `orm:"nullread"`
+		}{}, "nullread is called nullable"},
+		"the old name after a column": {struct {
+			ID int64
+			A  int `orm:"a,nullread"`
+		}{}, "nullread is called nullable"},
+		"the old name in db": {struct {
+			ID int64
+			A  int `db:"a,nullread"`
+		}{}, "nullread is called nullable"},
 		"value": {struct {
 			ID int64
-			A  int `orm:"nullread=1"`
+			A  int `orm:"nullable=1"`
 		}{}, "takes no value"},
 	} {
 		if err := planFor(reflect.TypeOf(tt.v)).err; err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -64,16 +76,16 @@ func TestNullReadTag(t *testing.T) {
 }
 
 type keptKeyed struct {
-	ID int64 `orm:"nullread"`
+	ID int64 `orm:"nullable"`
 }
 
 func (keptKeyed) TableName() string { return "kept_keyed" }
 
-func TestNullReadWrites(t *testing.T) {
+func TestNullableWrites(t *testing.T) {
 	ctx := context.Background()
 	c := &captured{}
 	db := New(c, Postgres)
-	if _, err := modelOf(reflect.TypeFor[keptKeyed]()); err == nil || !strings.Contains(err.Error(), "keptKeyed.ID: nullread is for") {
+	if _, err := modelOf(reflect.TypeFor[keptKeyed]()); err == nil || !strings.Contains(err.Error(), "keptKeyed.ID: nullable is for") {
 		t.Errorf("a key by its name: %v", err)
 	}
 	_ = Insert(ctx, db, &keptVisit{ID: 1})
@@ -108,11 +120,11 @@ func TestNullReadWrites(t *testing.T) {
 	}
 }
 
-func TestNullReadReads(t *testing.T) {
+func TestNullableReads(t *testing.T) {
 	type row struct {
-		Ward   string    `orm:"nullread"`
-		Active bool      `orm:"nullread"`
-		At     time.Time `orm:"nullread"`
+		Ward   string    `orm:"nullable"`
+		Active bool      `orm:"nullable"`
+		At     time.Time `orm:"nullable"`
 	}
 	at := time.Date(2026, time.December, 30, 8, 0, 0, 0, time.UTC)
 	db := mapDB(t, &mapDriver{cols: []string{"ward", "active", "at"}, types: []string{"TEXT", "BOOL", "DATETIME"}, rows: [][]driver.Value{{nil, nil, nil}, {"a", true, at}}})
@@ -122,7 +134,7 @@ func TestNullReadReads(t *testing.T) {
 	}
 }
 
-func TestNullReadRefusals(t *testing.T) {
+func TestNullableRefusals(t *testing.T) {
 	ctx := context.Background()
 	db := New(&captured{}, Postgres)
 	q := db.From[keptVisit]()
@@ -138,18 +150,57 @@ func TestNullReadRefusals(t *testing.T) {
 		"Where":             {q.Where("active = ?", false), false},
 	} {
 		_, err := tt.q.All(ctx)
-		if refused := err != nil && strings.Contains(err.Error(), "tagged nullread") && strings.Contains(err.Error(), " IS NULL"); refused != tt.refused {
+		if refused := err != nil && strings.Contains(err.Error(), "tagged nullable") && strings.Contains(err.Error(), " IS NULL"); refused != tt.refused {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
-	if _, _, err := pageOrder(reflect.TypeFor[keptVisit](), Sort("ward", "ward"), nil); err == nil || !strings.Contains(err.Error(), "nullread") {
-		t.Errorf("Keyset: %v", err)
+	if _, _, err := pageOrder(reflect.TypeFor[keptVisit](), Sort("ward", "ward"), nil); err == nil || !strings.Contains(err.Error(), "nullable") {
+		t.Errorf("CursorPage: %v", err)
 	}
 	p := db.From[joinPerson]().As("p").LeftJoin[joinStay]("s", "s.person_id = p.id")
 	if _, err := p.Select[struct {
 		ID   int64
-		Ward string `orm:"nullread"`
+		Ward string `orm:"nullable"`
 	}](ctx, "p.id, s.ward"); err != nil && strings.Contains(err.Error(), "cannot hold") {
 		t.Errorf("LeftJoin: %v", err)
+	}
+}
+
+func TestTagOptionsInAnyCase(t *testing.T) {
+	for lower, upper := range map[string]string{
+		"pk":                               "PK",
+		"unique":                           "Unique",
+		"index":                            "INDEX",
+		"omitzero,default=now()":           "OmitZero,Default=now()",
+		"nullable":                         "Nullable",
+		"nullzero":                         "NullZero",
+		"readonly":                         "ReadOnly",
+		"notnull,size=20":                  "NotNull,Size=20",
+		"type=numeric(10,2)":               "Type=numeric(10,2)",
+		"comment='A, b'":                   "Comment='A, b'",
+		"oneof=A b":                        "OneOf=A b",
+		"check=N > 0":                      "Check=N > 0",
+		"references=T.Id,ondelete=setnull": "References=T.Id,OnDelete=SetNull",
+		"unique=X_idx:2:desc":              "Unique=X_idx:2:DESC",
+		"index=x_idx:gin":                  "Index=x_idx:GIN",
+		"Name,nullable":                    "Name,NULLABLE",
+	} {
+		read := func(tag string) (fieldTag, string) {
+			got, err := readTag(reflect.StructField{Name: "Some", Type: reflect.TypeFor[string](), Tag: reflect.StructTag(`orm:"` + tag + `"`)})
+			if err != nil {
+				return got, strings.ToLower(err.Error())
+			}
+			return got, ""
+		}
+		a, errA := read(lower)
+		b, errB := read(upper)
+		if !reflect.DeepEqual(a, b) || errA != errB {
+			t.Errorf("%s: %+v %s, %s: %+v %s", lower, a, errA, upper, b, errB)
+		}
+	}
+	for tag, want := range map[string]string{`db:"Nullable"`: "Nullable", `orm:"Name"`: "Name"} {
+		if got, err := readTag(reflect.StructField{Name: "Some", Type: reflect.TypeFor[string](), Tag: reflect.StructTag(tag)}); err != nil || got.name != want || got.nullZero {
+			t.Errorf("%s: %+v %v", tag, got, err)
+		}
 	}
 }

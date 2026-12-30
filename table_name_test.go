@@ -14,7 +14,7 @@ func TestTablePicked(t *testing.T) {
 	for _, d := range []Dialect{Postgres, MySQL, SQLite} {
 		db := New(c, d)
 		db.inTx = true
-		q := db.From[listRow]().Table("log.b", "a", "log.b").Eq("name", "x")
+		q := db.From[listRow]().UseTable("log.b", "a", "log.b").Eq("name", "x")
 		name := quoteIdent(d, "log.b")
 		own := quoteIdent(d, listRow{}.TableName())
 		for what, run := range map[string]func(q Table[listRow]) error{
@@ -38,7 +38,7 @@ func TestTablePicked(t *testing.T) {
 			"Group":  func(q Table[listRow]) error { _, err := q.GroupBy("name").Select[string](ctx, ""); return err },
 			"Update": func(q Table[listRow]) error { _, err := q.Update(ctx, map[string]any{"name": "y"}); return err },
 			"Delete": func(q Table[listRow]) error { _, err := q.Delete(ctx); return err },
-			"On":     func(q Table[listRow]) error { _, err := q.On(db).Delete(ctx); return err },
+			"WithDB": func(q Table[listRow]) error { _, err := q.WithDB(db).Delete(ctx); return err },
 		} {
 			*c = captured{}
 			_ = run(q)
@@ -52,7 +52,7 @@ func TestTablePicked(t *testing.T) {
 			}
 			for _, bad := range []string{"", "c", "A", "a ", "log", `a"; DROP TABLE x --`, listRow{}.TableName()} {
 				*c = captured{}
-				if err := run(db.From[listRow]().Table(bad, "a", "log.b").Eq("name", "x")); !errors.Is(err, ErrTable) || c.query != "" {
+				if err := run(db.From[listRow]().UseTable(bad, "a", "log.b").Eq("name", "x")); !errors.Is(err, ErrTable) || c.query != "" {
 					t.Errorf("%s on table %q: %v, ran %q", what, bad, err, c.query)
 				}
 			}
@@ -65,7 +65,7 @@ func TestTablePicked(t *testing.T) {
 			}
 		}
 		type row struct{ Top, N int64 }
-		q = db.From[listRow]().Table("log.b", "a", "log.b")
+		q = db.From[listRow]().UseTable("log.b", "a", "log.b")
 		*c = captured{}
 		if _, err := q.Select[row](ctx, "(SELECT MAX(n) FROM beds WHERE beds.name = b.name) AS top, COUNT(*) AS n"); err == nil || c.query != "" || !strings.Contains(err.Error(), "name has many values") {
 			t.Errorf("a column of the picked table outside the total on %s: %v, ran %q", d, err, c.query)
@@ -74,7 +74,7 @@ func TestTablePicked(t *testing.T) {
 		if _, _ = q.GroupBy("name").Select[row](ctx, "(SELECT MAX(n) FROM beds WHERE beds.name = b.name) AS top, COUNT(*) AS n"); !strings.Contains(c.query, "GROUP BY") {
 			t.Errorf("a column of the picked table in the group on %s: ran %q", d, c.query)
 		}
-		if err := db.From[listRow]().Table("a"); !errors.Is(err.err, ErrTable) {
+		if err := db.From[listRow]().UseTable("a"); !errors.Is(err.err, ErrTable) {
 			t.Errorf("no list: %v", err.err)
 		}
 	}

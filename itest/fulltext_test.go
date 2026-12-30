@@ -103,7 +103,7 @@ func TestFullText(t *testing.T) {
 
 		var where orm.Filter
 		for _, word := range searchWords("cough, (fever") {
-			where.Add(orm.Unsafe(plain), word)
+			where.Where(orm.Unsafe(plain), word)
 		}
 		if got, err := orm.Select[int64](ctx, db, "SELECT id FROM orm_full_notes WHERE ?", where); err != nil || !slices.Equal(got, []int64{1}) {
 			t.Errorf("a Filter with a condition for each word: got %v %v", got, err)
@@ -112,7 +112,7 @@ func TestFullText(t *testing.T) {
 		for _, typed := range []string{"fever +", `"fever`, "(fever", "+-fever", "fever &", "'", "fever@", "*", "", "a:b", `\`, "<>~", "ไก่*"} {
 			var where orm.Filter
 			for _, word := range searchWords(typed) {
-				where.Add(orm.Unsafe(plain), word)
+				where.Where(orm.Unsafe(plain), word)
 			}
 			if _, err := orm.Select[int64](ctx, db, "SELECT id FROM orm_full_notes WHERE ?", where); err != nil {
 				t.Errorf("the words of %q: %v", typed, err)

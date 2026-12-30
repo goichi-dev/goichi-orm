@@ -7,6 +7,27 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-31
+
+### Changed
+
+- **Breaking:** names that said too little are changed. Each does what it did, and the old ones do not compile:
+
+  | Before | Now |
+  |---|---|
+  | `Null`, `NotNull` | `IsNull`, `IsNotNull` |
+  | `Filter.Add`, `Filter.AddIf` | `Filter.Where`, `Filter.WhereIf`, as on `From` |
+  | `ContainsFold`, `StartsWithFold` | `ContainsIgnoreCase`, `StartsWithIgnoreCase` |
+  | `q.On(tx)` | `q.WithDB(tx)` |
+  | `q.Table(name, ...)` | `q.UseTable(name, ...)` |
+  | `Keyset` | `CursorPage` |
+  | `MustChange` | `RequireChange` |
+- **Breaking:** tag options may be written in any case, so `orm:"Unique"` is a unique index. It was a column called `Unique`
+  without a word. A column with such a name goes in the `db` tag: `db:"Unique"`.
+- **Breaking:** the tag option `nullread` is called `nullable`, which is what one looks for on a column that can be NULL. It does the
+  same: replace the word. The old one is an error that says so. A column of the name `nullable` is named in the `db` tag now. See
+  [Columns that can be NULL](docs/models.md#columns-that-can-be-null).
+
 ## [0.12.0] - 2026-12-30
 
 ### Added

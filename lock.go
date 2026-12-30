@@ -69,7 +69,7 @@ func (t Table[T]) ForShare() Table[T] { t.lock.mode = lockShare; return t }
 // SkipLocked leaves out the rows that another transaction has locked instead of
 // waiting for them, for workers that each take the next jobs of a queue:
 //
-//	jobs, err := tx.From[Job]().Null("done_at").OrderBy("id").Limit(10).
+//	jobs, err := tx.From[Job]().IsNull("done_at").OrderBy("id").Limit(10).
 //		ForUpdate().SkipLocked().All(ctx)
 //
 // What it reads is not all there is, so take no total or decision from it.

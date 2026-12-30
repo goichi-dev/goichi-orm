@@ -203,7 +203,7 @@ func (m *model) check(ctx context.Context, db *DB) ([]problem, error) {
 			add("column %s is NOT NULL, but field %s is tagged nullzero, which writes NULL for a zero value; let the column be NULL, or take the tag away", c.name, f.Name)
 		}
 		if dc.Nullable && !c.tag.nullZero && !canHoldNull(f.Type) {
-			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s], or tag it nullzero or nullread to read NULL as the zero value", c.name, f.Name, f.Type, f.Type, f.Type)
+			add("column %s can be NULL, which field %s (%s) cannot read; use *%s or sql.Null[%s], or tag it nullable or nullzero to read NULL as the zero value", c.name, f.Name, f.Type, f.Type, f.Type)
 		}
 		if dc.OnUpdate && ci != m.updated && !c.readOnly && !strings.Contains(strings.ToUpper(c.tag.def), "ON UPDATE") {
 			add("column %s takes the current time at every UPDATE of its row (ON UPDATE CURRENT_TIMESTAMP, which an older server gives the first TIMESTAMP of a table by itself); make it DATETIME(6), or tag field %s readonly if that is meant", c.name, f.Name)

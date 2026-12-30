@@ -97,11 +97,11 @@ func checkFrom(t *testing.T, db *orm.DB) {
 	if _, err := q.One(ctx); !errors.Is(err, orm.ErrManyRows) {
 		t.Errorf("One of many: %v", err)
 	}
-	n, err := q.Null("phone").Count(ctx)
+	n, err := q.IsNull("phone").Count(ctx)
 	if n != 0 || err != nil {
 		t.Errorf("Count: %d %v", n, err)
 	}
-	if ok, err := q.NotNull("phone").Exists(ctx); !ok || err != nil {
+	if ok, err := q.IsNotNull("phone").Exists(ctx); !ok || err != nil {
 		t.Errorf("Exists: %t %v", ok, err)
 	}
 	var each []int64
@@ -120,7 +120,7 @@ func checkFrom(t *testing.T, db *orm.DB) {
 		if n != 2 || err != nil {
 			t.Errorf("Update: %d %v", n, err)
 		}
-		n, err = tx.From[fromPatient]().Eq("hosp", "10002").Null("phone").Delete(ctx)
+		n, err = tx.From[fromPatient]().Eq("hosp", "10002").IsNull("phone").Delete(ctx)
 		if n != 2 || err != nil {
 			t.Errorf("Delete: %d %v", n, err)
 		}

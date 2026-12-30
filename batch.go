@@ -16,15 +16,15 @@ const batchTag = "goichi_orm_row_"
 
 // ErrUnchanged is returned by Batch when a statement that had to change a row
 // changed none: an Update or Delete of a row that is not there, or one run
-// through MustChange. Nothing of the batch was written.
+// through RequireChange. Nothing of the batch was written.
 var ErrUnchanged = errors.New("orm: a statement of the batch changed no row")
 
 var (
 	errBatchRead = errors.New("orm: a batch only writes, as D1 runs it after the function has returned; read before Batch")
 	errBatchOver = errors.New("orm: this batch has ended; its DB cannot be used after the function returns")
 	errBatchRaw  = errors.New("orm: the Querier of a batch runs nothing, as it would write outside the batch")
-	errMust      = errors.New("orm: MustChange is for the DB that Batch gives; elsewhere look at the number of rows returned")
-	errMustRead  = errors.New("orm: MustChange is for INSERT, UPDATE, DELETE and REPLACE; this statement changes no row")
+	errMust      = errors.New("orm: RequireChange is for the DB that Batch gives; elsewhere look at the number of rows returned")
+	errMustRead  = errors.New("orm: RequireChange is for INSERT, UPDATE, DELETE and REPLACE; this statement changes no row")
 )
 
 // BatchStatement is one statement of a batch as D1 gets it. Args are nil,
@@ -84,7 +84,7 @@ func (r batchResult) RowsAffected() (int64, error) { return int64(r), nil }
 // the key would not be known: give it one, such as a UUID. Update and Delete of
 // one row must find it: else Batch returns ErrStale (with a version) or
 // ErrUnchanged, and nothing is written. UpdateWhere, DeleteWhere and Exec cannot
-// know their number of rows and return 0; run them through MustChange when
+// know their number of rows and return 0; run them through RequireChange when
 // changing none is a mistake. It needs the option D1Batch, and on the other
 // databases it is an error: use Tx.
 func (db *DB) Batch(ctx context.Context, fn func(b *DB) error) error {
@@ -129,11 +129,11 @@ func (db *DB) Batch(ctx context.Context, fn func(b *DB) error) error {
 	return q.failed(err)
 }
 
-// MustChange returns a DB for the same batch whose statements must each change at
+// RequireChange returns a DB for the same batch whose statements must each change at
 // least one row, or Batch returns ErrUnchanged and writes nothing.
-func (db *DB) MustChange() *DB { return db.mustChange(ErrUnchanged) }
+func (db *DB) RequireChange() *DB { return db.requireChange(ErrUnchanged) }
 
-func (db *DB) mustChange(kind error) *DB {
+func (db *DB) requireChange(kind error) *DB {
 	own := *db
 	own.batch = &batch{must: kind}
 	if db.batch != nil {
@@ -149,9 +149,9 @@ func (db *DB) ofRow(m *model) *DB {
 	case db.batch == nil:
 		return db
 	case m.version >= 0:
-		return db.mustChange(ErrStale)
+		return db.requireChange(ErrStale)
 	}
-	return db.mustChange(ErrUnchanged)
+	return db.requireChange(ErrUnchanged)
 }
 
 func (b *batch) usable() error {

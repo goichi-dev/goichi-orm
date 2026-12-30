@@ -185,7 +185,7 @@ func TestNullZeroRefusals(t *testing.T) {
 		}
 	}
 	if _, _, err := pageOrder(reflect.TypeFor[zeroVisit](), Sort("ward", "ward"), nil); err == nil || !strings.Contains(err.Error(), "nullzero") {
-		t.Errorf("Keyset: %v", err)
+		t.Errorf("CursorPage: %v", err)
 	}
 	p := db.From[joinPerson]().As("p").LeftJoin[joinStay]("s", "s.person_id = p.id")
 	if _, err := p.Select[struct {

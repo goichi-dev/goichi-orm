@@ -91,13 +91,13 @@ func trigramIndex(t *testing.T, db *orm.DB) {
 		}
 		from := db.From[icdRow]()
 		for name, c := range map[string][2]string{
-			"fold":       {search(from.ContainsFold("desc_eng", "FEVER")), "A01 A90"},
+			"fold":       {search(from.ContainsIgnoreCase("desc_eng", "FEVER")), "A01 A90"},
 			"exact":      {search(from.Contains("desc_eng", "fever")), "A90"},
-			"start":      {search(from.StartsWithFold("desc_eng", "tYPH")), "A01"},
-			"thai":       {search(from.ContainsFold("desc_thai", "เลือดออก")), "A90"},
-			"percent":    {search(from.ContainsFold("desc_eng", "%")), "Z99"},
+			"start":      {search(from.StartsWithIgnoreCase("desc_eng", "tYPH")), "A01"},
+			"thai":       {search(from.ContainsIgnoreCase("desc_thai", "เลือดออก")), "A90"},
+			"percent":    {search(from.ContainsIgnoreCase("desc_eng", "%")), "Z99"},
 			"either":     {search(from.Where("desc_eng ILIKE ? OR desc_thai ILIKE ?", "%typhoid%", "%เลือดออก%")), "A01 A90"},
-			"two letter": {search(from.ContainsFold("desc_eng", "OI")), "A01"},
+			"two letter": {search(from.ContainsIgnoreCase("desc_eng", "OI")), "A01"},
 		} {
 			if c[0] != c[1] {
 				t.Errorf("%s: %s: got %q, want %q", when, name, c[0], c[1])
@@ -160,8 +160,8 @@ type foldRow struct {
 
 func (foldRow) TableName() string { return "orm_fold" }
 
-// TestContainsFold has the same rows from every database.
-func TestContainsFold(t *testing.T) {
+// TestContainsIgnoreCase has the same rows from every database.
+func TestContainsIgnoreCase(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
 		db := orm.New(sqlDB, d)
 		dropAll(t, db, "orm_fold")
@@ -169,7 +169,7 @@ func TestContainsFold(t *testing.T) {
 	})
 }
 
-func TestContainsFoldSQLite(t *testing.T) {
+func TestContainsIgnoreCaseSQLite(t *testing.T) {
 	ctx := context.Background()
 	db, _ := emptySQLite(t, keysOn)
 	containsFold(t, db)
@@ -178,7 +178,7 @@ func TestContainsFoldSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	for text, want := range map[string]int64{"ß": 2, "ẞ": 2, "ǆ": 3, "ǅ": 3, "Ǆ": 3} {
-		if n, err := db.From[foldRow]().ContainsFold("name", text).Count(ctx); err != nil || n != want {
+		if n, err := db.From[foldRow]().ContainsIgnoreCase("name", text).Count(ctx); err != nil || n != want {
 			t.Errorf("%q: %d rows of %d, %v", text, n, want, err)
 		}
 	}
@@ -207,8 +207,8 @@ func containsFold(t *testing.T, db *orm.DB) {
 			table orm.Table[foldRow]
 			match func(s, sub string) bool
 		}{
-			"ContainsFold":   {db.From[foldRow]().ContainsFold("name", text), strings.Contains},
-			"StartsWithFold": {db.From[foldRow]().StartsWithFold("name", text), strings.HasPrefix},
+			"ContainsIgnoreCase":   {db.From[foldRow]().ContainsIgnoreCase("name", text), strings.Contains},
+			"StartsWithIgnoreCase": {db.From[foldRow]().StartsWithIgnoreCase("name", text), strings.HasPrefix},
 		} {
 			var want []string
 			for _, n := range names {

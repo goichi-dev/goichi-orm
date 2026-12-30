@@ -81,7 +81,7 @@ _, err = db.Delete(ctx, &p)
 p, err = db.Find[Patient](ctx, 7)          // orm.ErrNoRows when there is none
 
 // read by condition
-q := db.From[Patient]().Where("hosp = ?", "10001").NotNull("phone")
+q := db.From[Patient]().Where("hosp = ?", "10001").IsNotNull("phone")
 if name := r.URL.Query().Get("name"); name != "" {
 	q = q.Contains("name", name)
 }
@@ -102,10 +102,10 @@ _, err = q.Delete(ctx)
 | `Where` | any condition, an `OR` included: `Where("hosp = ? OR ward = ?", a, b)` |
 | `Eq` `NotEq` `Gt` `Gte` `Lt` `Lte` | `=` `<>` `>` `>=` `<` `<=` |
 | `In` `NotIn` | `IN (...)` `NOT IN (...)`, from a slice; an empty one is `ErrEmptyList` |
-| `Null` `NotNull` | `IS NULL` `IS NOT NULL` |
+| `IsNull` `IsNotNull` | `IS NULL` `IS NOT NULL` |
 | `Contains` `StartsWith` | `LIKE '%x%'` `LIKE 'x%'`; a `%` or `_` in the text matches itself |
 | `Search` | the text in one of several columns; see [A search box](docs/search.md#a-search-box) |
-| `ContainsFold` `StartsWithFold` | the same, and `fever` finds `Fever` on every database; see [Search inside a text](docs/search.md#search-inside-a-text) |
+| `ContainsIgnoreCase` `StartsWithIgnoreCase` | the same, and `fever` finds `Fever` on every database; see [Search inside a text](docs/search.md#search-inside-a-text) |
 
 **Write `q = q.Where(...)`.** Every step returns a new query and leaves the old one as it
 was, so `q.Where(...)` on a line of its own adds nothing. `go tool ormvet ./...` finds
@@ -185,7 +185,7 @@ syntax. `orm.Postgres` and `orm.SQLite` read quotes and comments by their own ru
 | [Without writing SQL](docs/from.md) | `db.From[T]()` step by step: conditions, joins, orders, pages, totals, row locks, and changing many rows. |
 | [Moving from GORM](docs/moving-from-gorm.md) | Each GORM tag and call next to the one here, and what works otherwise. |
 | [Queries in SQL](docs/queries.md) | Placeholders, why an injection does not compile, reading into structs and maps, rows that belong to a list. |
-| [Search, sort and pages](docs/search.md) | Forms with empty fields, orders the client picks, Thai order, `Keyset` pages, full-text search. |
+| [Search, sort and pages](docs/search.md) | Forms with empty fields, orders the client picks, Thai order, `CursorPage` pages, full-text search. |
 | [Reports](docs/reports.md) | Totals, duplicates, groups the client picks, and the functions that differ between databases. |
 | [Models](docs/models.md) | Tags, indexes, fixed values, foreign keys, JSON, UUID, dates and times. |
 | [Writing rows](docs/writing.md) | Insert, update, delete, upsert, who changed a row, and two people editing one. |

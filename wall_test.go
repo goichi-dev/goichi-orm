@@ -60,8 +60,8 @@ func TestOrZero(t *testing.T) {
 func TestAddIf(t *testing.T) {
 	where := Where("a = ?", 1)
 	copied := where
-	where.AddIf(true, "b = ?", 2)
-	where.AddIf(false, "c = ?", 3)
+	where.WhereIf(true, "b = ?", 2)
+	where.WhereIf(false, "c = ?", 3)
 	query, args, err := bind(Postgres, "SELECT 1 WHERE ?", []any{where})
 	if err != nil || strings.Contains(query, "c =") || !strings.Contains(query, "b =") || len(args) != 2 {
 		t.Errorf("%s %v %v", query, args, err)
@@ -70,7 +70,7 @@ func TestAddIf(t *testing.T) {
 		t.Errorf("the copy changed too: %s", query)
 	}
 	var none Filter
-	none.AddIf(false, "a = ?", 1)
+	none.WhereIf(false, "a = ?", 1)
 	if !none.Empty() {
 		t.Error("a condition that was left out makes the filter not empty")
 	}

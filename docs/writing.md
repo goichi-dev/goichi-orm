@@ -84,8 +84,7 @@ The rows to change and the new values can come from another table. In this form
 the statement is the same on every database:
 
 ```go
-var where orm.Filter
-where.Add("o.hosp = ?", hosp)
+where := orm.Where("o.hosp = ?", hosp)
 
 _, err := db.Exec(ctx, `
 	UPDATE orders o SET price = (SELECT p.price FROM prices p WHERE p.code = o.code)

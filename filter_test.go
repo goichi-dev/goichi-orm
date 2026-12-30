@@ -36,10 +36,10 @@ func (r *refuseQuerier) ExecContext(context.Context, string, ...any) (sql.Result
 
 func TestFilterSQL(t *testing.T) {
 	var none, f Filter
-	f.Add("hosp = ?", "10001")
-	f.Add("name LIKE ? OR cid = ?", "a%", "1")
-	f.Add("id IN (?)", []int{7, 8})
-	f.Add("deleted_at IS NULL")
+	f.Where("hosp = ?", "10001")
+	f.Where("name LIKE ? OR cid = ?", "a%", "1")
+	f.Where("id IN (?)", []int{7, 8})
+	f.Where("deleted_at IS NULL")
 	const want = "((hosp = %s) AND (name LIKE %s OR cid = %s) AND (id IN (%s, %s)) AND (deleted_at IS NULL))"
 	tests := []struct {
 		d     Dialect
@@ -71,12 +71,12 @@ func TestFilterSQL(t *testing.T) {
 func TestFilterMisuse(t *testing.T) {
 	with := func(text constSQL, args ...any) Filter {
 		var f Filter
-		f.Add(text, args...)
+		f.Where(text, args...)
 		return f
 	}
 	ok := with("a = ?", 1)
 	var self Filter
-	self.Add("?", &self)
+	self.Where("?", &self)
 	tests := []struct {
 		query string
 		args  []any
@@ -177,7 +177,7 @@ func TestEmptyFilterNeverChangesRows(t *testing.T) {
 			t.Fatalf("%s reached the database", name)
 		}
 		var f Filter
-		f.Add("id = ?", 1)
+		f.Where("id = ?", 1)
 		if err := run(f); err == nil || !strings.Contains(err.Error(), "reached") {
 			t.Errorf("%s with a condition: %v", name, err)
 		}
@@ -191,7 +191,7 @@ func TestEmptyFilterNeverChangesRows(t *testing.T) {
 func TestFilterKeepsItsArguments(t *testing.T) {
 	args := []any{1, 2}
 	var f Filter
-	f.Add("a = ? AND b = ?", args...)
+	f.Where("a = ? AND b = ?", args...)
 	args[0] = 9
 	_, vals, err := bind(MySQL, "SELECT 1 WHERE ?", []any{f})
 	if err != nil || !slices.Equal(vals, []any{1, 2}) {
@@ -213,7 +213,7 @@ func TestRequestTextDoesNotCompile(t *testing.T) {
 	}
 	write("go.mod", "module x\n\ngo 1.25.0\n\nrequire github.com/goichi-dev/goichi-orm v0.0.0\n\nreplace github.com/goichi-dev/goichi-orm => "+filepath.ToSlash(root)+"\n")
 	taking := []string{
-		`f.Add(%s)`,
+		`f.Where(%s)`,
 		`_ = orm.Sort("", %s)`,
 		`_, _ = orm.Select[row](ctx, db, %s)`,
 		`_, _ = orm.Get[row](ctx, db, %s)`,
@@ -331,8 +331,8 @@ func TestSearchTheDatabaseCannotTake(t *testing.T) {
 	}
 	long := strings.Repeat("a", maxPattern)
 	for name, add := range map[string]func(*Filter){
-		"Contains":       func(f *Filter) { f.Contains("name", long) },
-		"StartsWithFold": func(f *Filter) { f.StartsWithFold("name", long) },
+		"Contains":             func(f *Filter) { f.Contains("name", long) },
+		"StartsWithIgnoreCase": func(f *Filter) { f.StartsWithIgnoreCase("name", long) },
 	} {
 		if err := send(SQLite, add); !errors.Is(err, ErrValue) {
 			t.Errorf("%s on SQLite: %v", name, err)

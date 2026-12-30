@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	// ErrTable is returned when the name given to Table is not in its list.
+	// ErrTable is returned when the name given to UseTable is not in its list.
 	ErrTable = errors.New("orm: not a table to pick")
 
 	errNoFrom  = errors.New("orm: a Table comes from DB.From")
@@ -59,25 +59,25 @@ type Table[T any] struct {
 // From starts a query on T's table. T is a struct with TableName.
 func (db *DB) From[T any]() Table[T] { return Table[T]{db: db} }
 
-// On runs the query on another DB. A query runs on the DB it was started from, so
+// WithDB runs the query on another DB. A query runs on the DB it was started from, so
 // one started before a transaction is no part of it; inside, write
-// tx.From[T]() or q.On(tx):
+// tx.From[T]() or q.WithDB(tx):
 //
 //	err := db.Tx(ctx, func(tx *orm.DB) error {
-//		_, err := q.On(tx).Delete(ctx)
+//		_, err := q.WithDB(tx).Delete(ctx)
 //		return err
 //	})
-func (t Table[T]) On(db *DB) Table[T] { t.db = db; return t }
+func (t Table[T]) WithDB(db *DB) Table[T] { t.db = db; return t }
 
-// Table runs the query on another table that has T's columns, for the same work
+// UseTable runs the query on another table that has T's columns, for the same work
 // on several. name is one of tables, which are constants, and may come from a
 // variable; any other name, also an empty one, is ErrTable and runs nothing:
 //
-//	q := tx.From[Paper]().Table(name, "withdraw_papers", "receive_papers").Eq("id", id)
+//	q := tx.From[Paper]().UseTable(name, "withdraw_papers", "receive_papers").Eq("id", id)
 //
 // Without it the table is that of T's TableName. Check looks at that one only.
-func (t Table[T]) Table(name string, tables ...constSQL) Table[T] {
-	if err := t.joined("Table"); err != nil {
+func (t Table[T]) UseTable(name string, tables ...constSQL) Table[T] {
+	if err := t.joined("UseTable"); err != nil {
 		return t.failed(fmt.Errorf("%w; it goes before them", err))
 	}
 	m, err := modelOf(reflect.TypeFor[T]())
@@ -91,7 +91,7 @@ func (t Table[T]) Table(name string, tables ...constSQL) Table[T] {
 	return t
 }
 
-// from is the DB to run on, which knows the table that Table picked.
+// from is the DB to run on, which knows the table that UseTable picked.
 func (t Table[T]) from() *DB {
 	if t.named == nil {
 		return t.db
@@ -101,11 +101,11 @@ func (t Table[T]) from() *DB {
 	return &db
 }
 
-// Where keeps the rows that meet condition, written as for Filter.Add: values in
+// Where keeps the rows that meet condition, written as for Filter.Where: values in
 // place of ?, a slice for IN (?), and an OR if it needs one. Conditions of
 // several calls must all be met.
 func (t Table[T]) Where(condition constSQL, args ...any) Table[T] {
-	t.where.Add(condition, args...)
+	t.where.Where(condition, args...)
 	return t
 }
 
@@ -118,7 +118,7 @@ func (t Table[T]) Filter(filters ...Filter) Table[T] {
 }
 
 // Eq keeps the rows whose column is v. A nil v is an error, as nothing equals
-// NULL: use Null. v must be of the kind the field of the column holds. This and
+// NULL: use IsNull. v must be of the kind the field of the column holds. This and
 // the methods below are those of Filter.
 func (t Table[T]) Eq(column constSQL, v any) Table[T] { t.where.Eq(column, v); return t }
 
@@ -147,11 +147,11 @@ func (t Table[T]) NotIn(column constSQL, values any) Table[T] {
 	return t
 }
 
-// Null keeps the rows whose column is NULL.
-func (t Table[T]) Null(column constSQL) Table[T] { t.where.Null(column); return t }
+// IsNull keeps the rows whose column is NULL.
+func (t Table[T]) IsNull(column constSQL) Table[T] { t.where.IsNull(column); return t }
 
-// NotNull keeps the rows whose column is not NULL.
-func (t Table[T]) NotNull(column constSQL) Table[T] { t.where.NotNull(column); return t }
+// IsNotNull keeps the rows whose column is not NULL.
+func (t Table[T]) IsNotNull(column constSQL) Table[T] { t.where.IsNotNull(column); return t }
 
 // Contains keeps the rows whose column has text in it; % and _ match only
 // themselves. An empty text is an error: leave the condition out.
@@ -160,15 +160,15 @@ func (t Table[T]) Contains(column constSQL, text string) Table[T] {
 	return t
 }
 
-// ContainsFold is Contains that takes a and A for the same.
-func (t Table[T]) ContainsFold(column constSQL, text string) Table[T] {
-	t.where.ContainsFold(column, text)
+// ContainsIgnoreCase is Contains that takes a and A for the same.
+func (t Table[T]) ContainsIgnoreCase(column constSQL, text string) Table[T] {
+	t.where.ContainsIgnoreCase(column, text)
 	return t
 }
 
-// StartsWithFold is StartsWith that takes a and A for the same.
-func (t Table[T]) StartsWithFold(column constSQL, text string) Table[T] {
-	t.where.StartsWithFold(column, text)
+// StartsWithIgnoreCase is StartsWith that takes a and A for the same.
+func (t Table[T]) StartsWithIgnoreCase(column constSQL, text string) Table[T] {
+	t.where.StartsWithIgnoreCase(column, text)
 	return t
 }
 
@@ -433,7 +433,7 @@ func (t Table[T]) Delete(ctx context.Context) (int64, error) {
 	return DeleteWhere[T](ctx, t.from(), "?", t.where)
 }
 
-// Insert writes v as a new row, as DB.Insert does, into the table that Table
+// Insert writes v as a new row, as DB.Insert does, into the table that UseTable
 // picked. A condition, an order, a limit or a lock is an error, as an insert has
 // no use for one.
 func (t Table[T]) Insert(ctx context.Context, v *T) error {
@@ -444,7 +444,7 @@ func (t Table[T]) Insert(ctx context.Context, v *T) error {
 }
 
 // InsertValues writes a new row with the columns in set, as DB.InsertValues does,
-// into the table that Table picked, with what Insert says.
+// into the table that UseTable picked, with what Insert says.
 func (t Table[T]) InsertValues(ctx context.Context, set map[string]any) error {
 	if err := t.bare("InsertValues"); err != nil {
 		return err
@@ -452,7 +452,7 @@ func (t Table[T]) InsertValues(ctx context.Context, set map[string]any) error {
 	return InsertValues[T](ctx, t.from(), set)
 }
 
-// bare refuses everything but Table.
+// bare refuses everything but UseTable.
 func (t Table[T]) bare(what string) error {
 	if err := t.unlocked(what); err != nil {
 		return err
@@ -504,7 +504,7 @@ func softDelete[T any]() error {
 
 func (m *model) softDelete() error {
 	if m.softCol != "" {
-		return fmt.Errorf("orm: %s has a DeletedAt for GORM's soft delete, which there is none of here; make the field a *time.Time, read with Null(%q) and set it with Update", m.typ, m.softCol)
+		return fmt.Errorf("orm: %s has a DeletedAt for GORM's soft delete, which there is none of here; make the field a *time.Time, read with IsNull(%q) and set it with Update", m.typ, m.softCol)
 	}
 	return nil
 }

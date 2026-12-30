@@ -153,9 +153,9 @@ func randomStep(r *rand.Rand, a anyQuery) anyQuery {
 		in := []int64{int64(num), 2}
 		return a.and(a.q.NotIn("rank_no", in), fmt.Sprintf("NotIn(rank_no,%v)", in), func(v anyRow) bool { return v.Rank != nil && !slices.Contains(in, *v.Rank) })
 	case 8:
-		return a.and(a.q.Null("phone"), "Null(phone)", func(v anyRow) bool { return v.Phone == nil })
+		return a.and(a.q.IsNull("phone"), "Null(phone)", func(v anyRow) bool { return v.Phone == nil })
 	case 9:
-		return a.and(a.q.NotNull("rank_no"), "NotNull(rank_no)", func(v anyRow) bool { return v.Rank != nil })
+		return a.and(a.q.IsNotNull("rank_no"), "IsNotNull(rank_no)", func(v anyRow) bool { return v.Rank != nil })
 	case 10:
 		return a.and(a.q.Contains("name", text), fmt.Sprintf("Contains(name,%q)", text), func(v anyRow) bool { return strings.Contains(v.Name, text) })
 	case 11:
@@ -322,7 +322,7 @@ func askAll(ctx context.Context, db *orm.DB, r *rand.Rand, rows []anyRow, a anyQ
 func (a anyQuery) change(ctx context.Context, db *orm.DB, rows []anyRow, want int64) error {
 	for _, what := range []string{"Update", "Delete"} {
 		err := db.Tx(ctx, func(tx *orm.DB) error {
-			q := a.q.On(tx)
+			q := a.q.WithDB(tx)
 			var n int64
 			var err error
 			if what == "Update" {

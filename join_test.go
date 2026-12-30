@@ -67,7 +67,7 @@ func TestJoinSQL(t *testing.T) {
 		{"without As", all(db.From[joinPerson]().Join[joinStay]("s", "s.person_id = persons.id")), `SELECT "persons"."id", "persons"."name", "persons"."hosp", "persons"."active", "persons"."born" FROM "app"."persons" JOIN "stays" AS "s" ON ((s.person_id = persons.id))`, nil},
 		{"the tables' own names", into(db.From[joinPerson]().Join[joinStay]("", "stays.person_id = persons.id").Eq("stays.ward", "w").OrderBy("persons.name"), "persons.name, stays.ward"), `SELECT persons.name, stays.ward FROM "app"."persons" JOIN "stays" ON ((stays.person_id = persons.id)) WHERE (("stays"."ward" = $1)) ORDER BY "persons"."name"`, []any{"w"}},
 		{"a schema in the table's own name", all(p.CrossJoin[joinPerson]("")), cols + ` CROSS JOIN "app"."persons"`, nil},
-		{"Table", all(db.From[joinPerson]().Table("old", "old").As("p")), strings.Replace(cols, `"app"."persons"`, `"old"`, 1), nil},
+		{"Table", all(db.From[joinPerson]().UseTable("old", "old").As("p")), strings.Replace(cols, `"app"."persons"`, `"old"`, 1), nil},
 		{"LeftJoin", all(left), cols + ` LEFT JOIN "stays" AS "s" ON ((s.person_id = p.id))`, nil},
 		{"RightJoin", into(p.RightJoin[joinStay]("s", "s.person_id = p.id").Limit(1), "p.name, s.ward"), `SELECT p.name, s.ward` + from + ` RIGHT JOIN "stays" AS "s" ON ((s.person_id = p.id)) ORDER BY "p"."id", "s"."person_id", "s"."hosp" LIMIT $1`, []any{1}},
 		{"CrossJoin", all(p.CrossJoin[joinStay]("x").Join[joinStay]("s", "s.person_id = p.id AND s.hosp = ?", "h").Eq("p.id", 7)), cols + ` CROSS JOIN "stays" AS "x"` + join + ` WHERE (("p"."id" = $2))`, []any{"h", 7}},
@@ -120,12 +120,12 @@ func TestJoinRefused(t *testing.T) {
 	}
 	text := func(q Table[joinPerson], columns constSQL) error { _, err := q.Select[name](ctx, columns); return err }
 	on := func(on constSQL, args ...any) error { return all(p.Join[joinStay]("s", on, args...)) }
-	keys := Keyset[joinPerson](Sort("", "name"), "")
+	keys := CursorPage[joinPerson](Sort("", "name"), "")
 	cursor, err := keys.Next([]joinPerson{{ID: 1, Name: "a"}}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pages := Keyset[joinPerson](Sort("", "name"), cursor)
+	pages := CursorPage[joinPerson](Sort("", "name"), cursor)
 	var typed Filter
 	typed.Eq("s.days", "12abc")
 	for _, tt := range []struct {
@@ -169,7 +169,7 @@ func TestJoinRefused(t *testing.T) {
 		{"As after OrderBy", all(db.From[joinPerson]().OrderBy("name").As("p")), "before OrderBy"},
 		{"Join after OrderBy", all(p.OrderBy("name").Join[joinStay]("s", "s.person_id = p.id")), "before OrderBy"},
 		{"Join after GroupBy", into(p.GroupBy("name").Join[joinStay]("s", "s.person_id = p.id"), "COUNT(*) AS n"), "before OrderBy"},
-		{"Table after As", all(p.Table("x", "x")), "goes before them"},
+		{"Table after As", all(p.UseTable("x", "x")), "goes before them"},
 		{"soft delete", all(p.Join[joinGone]("g", "g.id = p.id")), "soft delete"},
 		{"no table", all(p.Join[name]("g", "g.id = p.id")), "TableName"},
 		{"Update", func() error { _, err := q.Eq("p.id", 1).Update(ctx, map[string]any{"name": "a"}); return err }(), "Update does not go with As or Join"},
@@ -178,8 +178,8 @@ func TestJoinRefused(t *testing.T) {
 		{"InsertValues", q.InsertValues(ctx, map[string]any{"name": "a"}), "InsertValues does not go with As or Join"},
 		{"ForUpdate", all(q.ForUpdate()), "do not go with Join"},
 		{"One without a condition", func() error { _, err := q.One(ctx); return err }(), ErrNoCondition.Error()},
-		{"a Keyset", all(q.Sort(Keyset[joinPerson](Sort("", "name"), "").Order())), "Keyset does not go with Join"},
-		{"the second page of a Keyset", all(q.Filter(pages.After())), "Keyset does not go with Join"},
+		{"a CursorPage", all(q.Sort(CursorPage[joinPerson](Sort("", "name"), "").Order())), "CursorPage does not go with Join"},
+		{"the second page of a CursorPage", all(q.Filter(pages.After())), "CursorPage does not go with Join"},
 		{"NULL into text", text(left, "p.name, s.ward"), "column ward of a table that LeftJoin"},
 		{"NULL into text with a name", text(left, "p.name, s.hosp AS ward"), "column ward of a table that LeftJoin"},
 		{"NULL into text by the group", text(left.GroupBy("s.ward"), "MAX(p.name) AS name"), "column ward of a table that LeftJoin"},

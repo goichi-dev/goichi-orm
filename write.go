@@ -45,7 +45,7 @@ type userKey struct{}
 // orm:"omitzero", and a time.Time never set of one tagged orm:"default=...", which get the
 // column's default; and read-only columns. A value that the database chose this way for a column with
 // default=... is set in v too, except on MySQL, which cannot return it, and in a D1 batch. A zero value tagged orm:"nullzero" is written as NULL, by
-// Update too, and one tagged orm:"nullread" as it is. A CreatedAt or UpdatedAt without a value
+// Update too, and one tagged orm:"nullable" as it is. A CreatedAt or UpdatedAt without a value
 // (time.Time, *time.Time, sql.NullTime) is set to now first, and CreatedBy and UpdatedBy to the user
 // given with WithUser. A zero version (orm:"version") is set to 1.
 func Insert[T any](ctx context.Context, db *DB, v *T) error {

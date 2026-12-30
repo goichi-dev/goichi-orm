@@ -34,8 +34,8 @@ A field needs no tag when its column is the name in snake_case.
 | `index`, `index=name` | an index that is not unique, named as `unique` is; for `Check`, `Draft` and `AutoMigrate` |
 | `index=name:2:desc:gin` | after the name, in any order: the column's position in the index, `asc` or `desc`, and index types; `unique=` takes the position and direction |
 | `omitzero` | on insert, leave a zero value to the column's `DEFAULT` |
-| `nullzero` | NULL and the zero value are [the same](#null-as-the-zero-value) |
-| `nullread` | NULL is [read as the zero value](#null-as-the-zero-value), which is written as itself |
+| `nullable` | the column [can be NULL](#columns-that-can-be-null), which is read as `""`, 0 or `false` |
+| `nullzero` | the same, and `""`, 0 or `false` [is written as NULL](#null-as-the-zero-value) |
 | `readonly` | read, never written |
 | `version` | an integer that stops [lost updates](writing.md#two-people-editing-one-row) |
 | `json` | the field is kept as [JSON](#json) |
@@ -46,6 +46,7 @@ A field needs no tag when its column is the name in snake_case.
 | `check=condition` | a `CHECK` of your own on the table, as in `check=days >= 0`; the condition is SQL and names the column |
 | `references=table.column`, `ondelete=...` | a [foreign key](#foreign-keys) |
 
+- Options may be written in any case: `Nullable`, `PK` and `Unique` are `nullable`, `pk` and `unique`.
 - An option that does not exist is an error, so `primary` for `pk` cannot pass
   unseen. Commas inside `( )` and `' '` belong to the value.
 - `default=0` is only the column's `DEFAULT`: a zero in the struct is still
@@ -162,10 +163,42 @@ func (Event) Indexes() []orm.Index {
 - `Upsert` can target a unique index of columns, `Lower` and `Upper` with
   [`OnConflictIndex`](writing.md#upsert), but not one with `SQL`.
 
+### Columns that can be NULL
+
+A `string` or an `int` cannot hold NULL, so a column is NOT NULL unless its field says something else:
+
+```go
+type Ward struct {
+	ID    int64
+	Name  string                    // never NULL
+	Phone string  `orm:"nullable"` // may be NULL, which is read as ""
+	Note  *string                   // may be NULL, which is read as nil
+}
+```
+
+| Field | NULL is read as | `""` is written as |
+|---|---|---|
+| `string` | an error | `""` |
+| `string` with `nullable` | `""` | `""` |
+| `string` with [`nullzero`](#null-as-the-zero-value) | `""` | NULL |
+| `*string`, `sql.Null[string]` | `nil`, not valid | `""` |
+
+Take `nullable` when your program does not care whether a value is NULL or empty, and a pointer when it does: with `nullable` you
+cannot tell the two apart. Numbers, `bool` and `time.Time` work the same way.
+
+- **A row that is read and written back with `orm.All` loses its NULLs**, which become `""` or 0. Name the columns that changed.
+- `Eq`, `NotEq`, `In` and `NotIn` with the zero value are an error: `Eq("active", false)` would leave out the rows with NULL,
+  which your program sees as false. Write `Where("active = ? OR active IS NULL", false)`, or `Where("active = ?", false)`
+  for the others only.
+- It works in the struct that `Select` reads into as well, which spares the pointers after a `LeftJoin`.
+- `CursorPage` does not continue after such a column, since the end of a page would not tell `''` from NULL. A `pk`, a `version`, JSON
+  and a field that can be NULL by itself (`*T`, `sql.Null[T]`, a slice) do not take the tag.
+- `Draft` makes the column NULL-able. `Check` lets a column that is there already be `NOT NULL`.
+
 ### NULL as the zero value
 
-NULL read into a `string` or an `int` is an error, as it would otherwise pass for an empty text or a 0. Where the two mean the
-same, as in many a table that is older than its program, say so:
+`nullzero` reads as `nullable` does, and writes the zero value as NULL. A field takes one of the two. Take it for a table that keeps
+NULL for what is not known; other programs and reports that ask for `active = false` or `phone = ''` no longer find such a row:
 
 ```go
 type Patient struct {
@@ -180,32 +213,13 @@ type Patient struct {
   or a 0 that is in the table already becomes NULL then.
 - What is zero is asked of the value's `IsZero() bool` method where it has one, as `encoding/json` does: `0.00` of a decimal type is
   NULL too.
-- `Eq`, `NotEq`, `In` and `NotIn` with the zero value are an error, as nothing equals NULL: use `Null` or `NotNull`. A condition
+- `Eq`, `NotEq`, `In` and `NotIn` with the zero value are an error, as nothing equals NULL: use `IsNull` or `IsNotNull`. A condition
   written as text is not checked: `Where("phone = ?", "")` finds no row that has NULL.
 - NULLs are not alike in a unique index, so any number of rows may have the zero value there. An `Upsert` on such a column inserts
   the row.
 - With `omitzero`, `Insert` leaves the zero value to the column's `DEFAULT`, and `Update` writes NULL.
-- It works in the struct that `Select` reads into as well, which spares the pointers after a `LeftJoin`.
-- `Keyset` does not continue after such a column, since the end of a page would not tell `''` from NULL. A `pk`, a `version`, JSON
-  and a field that can be NULL by itself (`*T`, `sql.Null[T]`, a slice) do not take the tag.
-- `Draft` makes the column NULL-able, and `Check` reports one that is `NOT NULL`.
-
-**`nullread`** does the reading half only: `""`, 0 and `false` are written as they are. Take it for a table that other programs
-use too, or whose reports ask for `active = false` or `phone = ''`, since a NULL there would drop out of them:
-
-```go
-type Ward struct {
-	ID     int64
-	Phone  string `orm:"nullread"` // NULL is read as "", and "" is written as ""
-	Active bool   `orm:"nullread"`
-}
-```
-
-- **A row that is read and written back with `orm.All` loses its NULLs**, which become `""` or 0. Name the columns that changed.
-- `Eq`, `NotEq`, `In` and `NotIn` with the zero value are an error here too: `Eq("active", false)` would leave out the rows with NULL,
-  which your program sees as false. Write `Where("active = ? OR active IS NULL", false)`, or `Where("active = ?", false)`
-  for the others only.
-- `Check` lets the column be `NOT NULL`. A field takes one of the two tags. The rest is as with `nullzero`.
+- `Select`, `CursorPage`, `Draft` and the fields that do not take the tag are as with `nullable`, but `Check` reports a column that
+  is `NOT NULL`.
 
 ### Columns with fixed values
 

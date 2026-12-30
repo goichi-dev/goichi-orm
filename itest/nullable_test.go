@@ -11,15 +11,15 @@ import (
 
 type readRow struct {
 	ID    int64     `orm:"pk"`
-	Text  string    `orm:"nullread,size=40"`
-	Num   int32     `orm:"nullread"`
-	Real  float64   `orm:"nullread"`
-	Yes   bool      `orm:"nullread"`
-	At    time.Time `orm:"nullread"`
-	Money zeroMoney `orm:"nullread,type=BIGINT"`
+	Text  string    `orm:"nullable,size=40"`
+	Num   int32     `orm:"nullable"`
+	Real  float64   `orm:"nullable"`
+	Yes   bool      `orm:"nullable"`
+	At    time.Time `orm:"nullable"`
+	Money zeroMoney `orm:"nullable,type=BIGINT"`
 }
 
-func (readRow) TableName() string { return "orm_nullread" }
+func (readRow) TableName() string { return "orm_nullable" }
 
 // readSeen is the same table through pointers, which show what is NULL.
 type readSeen struct {
@@ -32,13 +32,13 @@ type readSeen struct {
 	Money *int64
 }
 
-func (readSeen) TableName() string { return "orm_nullread" }
+func (readSeen) TableName() string { return "orm_nullable" }
 
-// TestNullRead writes rows with and without values and with NULL, and asks what is in the table.
-func TestNullRead(t *testing.T) {
+// TestNullable writes rows with and without values and with NULL, and asks what is in the table.
+func TestNullable(t *testing.T) {
 	forEachKeyed(t, func(t *testing.T, db *orm.DB) {
 		ctx := context.Background()
-		dropAll(t, db, "orm_nullread")
+		dropAll(t, db, "orm_nullable")
 		makeTables(t, db, readRow{})
 		if db.Dialect() != orm.D1 {
 			if err := orm.Check(ctx, db, readRow{}); err != nil {
@@ -75,13 +75,13 @@ func TestNullRead(t *testing.T) {
 
 type readStrict struct {
 	ID   int64  `orm:"pk"`
-	Text string `orm:"size=40,nullread"`
+	Text string `orm:"size=40,nullable"`
 }
 
 func (readStrict) TableName() string { return "orm_nullzero_strict" }
 
-// TestNullReadOnNotNull writes "" into a column that is NOT NULL, which nullzero cannot.
-func TestNullReadOnNotNull(t *testing.T) {
+// TestNullableOnNotNull writes "" into a column that is NOT NULL, which nullzero cannot.
+func TestNullableOnNotNull(t *testing.T) {
 	forEachKeyed(t, func(t *testing.T, db *orm.DB) {
 		ctx := context.Background()
 		dropAll(t, db, "orm_nullzero_strict")

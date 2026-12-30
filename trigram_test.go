@@ -77,7 +77,7 @@ func TestTrigramDraft(t *testing.T) {
 	}
 }
 
-func TestContainsFold(t *testing.T) {
+func TestContainsIgnoreCase(t *testing.T) {
 	ctx := context.Background()
 	for d, want := range map[Dialect]struct {
 		sql  string
@@ -89,17 +89,17 @@ func TestContainsFold(t *testing.T) {
 		SQLite:   {"(REPLACE(`name`, ?, ?) LIKE ? ESCAPE '\\')", []any{"É", "é", "%é\\%x%"}},
 	} {
 		c := &captured{}
-		_, _ = New(c, d).From[listRow]().ContainsFold("name", "É%x").All(ctx)
+		_, _ = New(c, d).From[listRow]().ContainsIgnoreCase("name", "É%x").All(ctx)
 		if !strings.Contains(c.query, want.sql) || !slices.Equal(c.args, want.args) {
 			t.Errorf("%s: %s %q", d, c.query, c.args)
 		}
-		_, _ = New(c, d).From[listRow]().StartsWithFold("name", "ไก่ab").All(ctx)
+		_, _ = New(c, d).From[listRow]().StartsWithIgnoreCase("name", "ไก่ab").All(ctx)
 		if c.args[len(c.args)-1] != "ไก่ab%" {
 			t.Errorf("%s: %q", d, c.args)
 		}
 	}
 	db := New(&captured{}, Postgres)
-	for _, q := range []Table[listRow]{db.From[listRow]().ContainsFold("name", ""), db.From[listRow]().ContainsFold("id", "1"), New(&captured{}, SQLite).From[listRow]().ContainsFold("name", "\x00")} {
+	for _, q := range []Table[listRow]{db.From[listRow]().ContainsIgnoreCase("name", ""), db.From[listRow]().ContainsIgnoreCase("id", "1"), New(&captured{}, SQLite).From[listRow]().ContainsIgnoreCase("name", "\x00")} {
 		if _, err := q.All(ctx); err == nil || !strings.HasPrefix(err.Error(), "orm: ") {
 			t.Error(err)
 		}
@@ -112,16 +112,16 @@ func TestContainsFold(t *testing.T) {
 		many.WriteRune(unicode.ToUpper(r))
 	}
 	c := &captured{}
-	if _, err := New(c, SQLite).From[listRow]().ContainsFold("name", many.String()).All(ctx); !errors.Is(err, ErrValue) || c.query != "" {
+	if _, err := New(c, SQLite).From[listRow]().ContainsIgnoreCase("name", many.String()).All(ctx); !errors.Is(err, ErrValue) || c.query != "" {
 		t.Errorf("a REPLACE for each of too many letters: %v", err)
 	}
-	if _, err := New(c, SQLite).From[listRow]().ContainsFold("name", strings.Repeat("АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ", 9)).All(ctx); errors.Is(err, ErrValue) || c.query == "" {
+	if _, err := New(c, SQLite).From[listRow]().ContainsIgnoreCase("name", strings.Repeat("АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ", 9)).All(ctx); errors.Is(err, ErrValue) || c.query == "" {
 		t.Errorf("a long text in one alphabet: %v", err)
 	}
 	base := Where("id = ?", 1)
 	a, b := base, base
 	a.Contains("name", "x")
-	b.ContainsFold("name", "x")
+	b.ContainsIgnoreCase("name", "x")
 	if a.conds[1].fold || !b.conds[1].fold {
 		t.Error("two copies of a Filter share a condition")
 	}

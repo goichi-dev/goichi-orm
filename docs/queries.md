@@ -41,7 +41,7 @@
 ## SQL injection does not compile
 
 Every parameter that takes SQL text (`Select`, `Get`, `Exec`, `Rows`,
-`UpdateWhere`, `DeleteWhere`, `Filter.Add`, the columns of `Sort` and
+`UpdateWhere`, `DeleteWhere`, `Filter.Where`, the columns of `Sort` and
 `Where` of an index) accepts only a constant:
 
 ```go
@@ -91,7 +91,7 @@ for p, err := range orm.Each[Patient](ctx, db, "SELECT * FROM patients") { // on
   structs are flattened.
 - A column with no field is an error, not dropped. So is one returned twice, as
   `SELECT *` of a JOIN does with `id`: list the columns, or use `AS`.
-- NULL into a field that is neither nullable nor tagged [`nullzero` or `nullread`](models.md#null-as-the-zero-value) is an error from `database/sql`, not a zero
+- NULL into a field that cannot hold it and is not tagged [`nullable` or `nullzero`](models.md#columns-that-can-be-null) is an error from `database/sql`, not a zero
   value.
 - No rows from `Select` is an empty slice, never nil.
 

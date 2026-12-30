@@ -33,7 +33,7 @@ type fieldTag struct {
 	readOnly bool
 	omitZero bool
 	nullZero bool // NULL is read as the zero value
-	keepZero bool // and the zero value is written as itself: nullread
+	keepZero bool // and the zero value is written as itself: nullable
 	notNull  bool
 	version  bool
 	json     bool
@@ -138,7 +138,7 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 	)
 	k, v, hasValue := strings.Cut(opt, "=")
 	v = strings.TrimSpace(v)
-	switch k = strings.TrimSpace(k); k {
+	switch k = strings.ToLower(strings.TrimSpace(k)); k {
 	case "comment":
 		if !hasValue {
 			return false, nil
@@ -180,7 +180,9 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 			return true, fmt.Errorf("tag option ondelete=%s is not cascade, setnull or restrict", v)
 		}
 		return true, nil
-	case "pk", "readonly", "omitzero", "nullzero", "nullread", "notnull", "version", "json":
+	case "nullread":
+		return true, errNullRead
+	case "pk", "readonly", "omitzero", "nullzero", "nullable", "notnull", "version", "json":
 		if hasValue {
 			return true, fmt.Errorf("tag option %s takes no value", k)
 		}
@@ -218,7 +220,7 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 			return true, errNullBoth
 		}
 		t.nullZero = true
-	case "nullread":
+	case "nullable":
 		if t.nullZero {
 			return true, errNullBoth
 		}

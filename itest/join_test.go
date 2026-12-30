@@ -105,7 +105,7 @@ func TestJoin(t *testing.T) {
 		same("a row for each pair", names(q.OrderBy("p.id, s.hosp").All(ctx)), []string{"ก", "ก", "b"})
 		same("the columns are those of T", names(q.Eq("ward", "w2").Eq("p.hosp", 1).All(ctx)), []string{"ก"})
 		same("LeftJoin", names(left.OrderBy("p.id").All(ctx)), []string{"ก", "b", "c"})
-		same("without a partner", names(left.Null("s.person_id").All(ctx)), []string{"c"})
+		same("without a partner", names(left.IsNull("s.person_id").All(ctx)), []string{"c"})
 		first, err := q.OrderBy("days DESC").First(ctx)
 		check(err)
 		same("First", first.Name, "b")
@@ -196,7 +196,7 @@ func TestJoin(t *testing.T) {
 		same("a table with itself", names(self.All(ctx)), []string{"ก"})
 		if db.Dialect() != orm.D1 {
 			check(db.Tx(ctx, func(tx *orm.DB) error {
-				same("in a transaction", names(q.On(tx).Eq("s.days", 7).All(ctx)), []string{"b"})
+				same("in a transaction", names(q.WithDB(tx).Eq("s.days", 7).All(ctx)), []string{"b"})
 				return nil
 			}))
 		}

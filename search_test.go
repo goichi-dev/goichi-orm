@@ -17,7 +17,7 @@ func TestSearchSQL(t *testing.T) {
 		want string
 		args []any
 	}{
-		{Postgres, func(q Table[listRow]) { q.Eq("id", 1).Search(" a_b ", "name", "phone").Null("phone").Count(ctx) },
+		{Postgres, func(q Table[listRow]) { q.Eq("id", 1).Search(" a_b ", "name", "phone").IsNull("phone").Count(ctx) },
 			`WHERE (("id" = $1) AND (("name" ILIKE $2) OR ("phone" ILIKE $3)) AND ("phone" IS NULL))`, []any{1, `%a\_b%`, `%a\_b%`}},
 		{MySQL, func(q Table[listRow]) { q.Search("A%", "name", "phone").Count(ctx) },
 			"WHERE (((LOWER(`name`) LIKE LOWER(?)) OR (LOWER(`phone`) LIKE LOWER(?))))", []any{`%A\%%`, `%A\%%`}},

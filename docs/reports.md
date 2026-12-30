@@ -20,9 +20,8 @@ type HospTotal struct {
 	Patients int64
 }
 
-var where, having orm.Filter
-where.Add("day >= ?", from)
-having.Add("COUNT(*) >= ?", 10)
+where := orm.Where("day >= ?", from)
+having := orm.Where("COUNT(*) >= ?", 10)
 
 totals, err := orm.Select[HospTotal](ctx, db, `
 	SELECT hosp, COUNT(*) AS visits, COUNT(DISTINCT hn) AS patients

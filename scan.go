@@ -312,7 +312,7 @@ func (s *scanner) scan(rows *sql.Rows, out any) error {
 func scanErr(err error) error {
 	text := err.Error()
 	if slices.ContainsFunc(nullTexts, func(s string) bool { return strings.Contains(text, s) }) {
-		return fmt.Errorf("orm: %w; a column can be NULL here, as that of a LEFT JOIN or the SUM of no rows: read it into a pointer, tag the field orm:\"nullzero\" or orm:\"nullread\" to read it as the zero value, or write COALESCE", err)
+		return fmt.Errorf("orm: %w; a column can be NULL here, as that of a LEFT JOIN or the SUM of no rows: read it into a pointer, tag the field orm:\"nullable\" or orm:\"nullzero\" to read it as the zero value, or write COALESCE", err)
 	}
 	if strings.Contains(text, "type []uint8 into type *time.Time") {
 		return fmt.Errorf("orm: %w; MySQL and MariaDB give times as text without parseTime=true in the DSN, and MariaDB also out of an expression with a value in it, such as COALESCE(at, ?): write CAST(... AS DATETIME(6))", err)
