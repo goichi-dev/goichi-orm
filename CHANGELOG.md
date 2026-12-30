@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-30
+
 ### Added
 
 - `orm:"nullread"` reads NULL as `""`, 0 or an unset time and writes these values as they are, which is what GORM does. `nullzero` writes
