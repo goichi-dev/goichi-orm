@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-31
+
 ### Added
 
 - `_ struct{}` with the tag `orm:"nullable"` makes every column of a struct NULL-able, for a table that is older than its program.
