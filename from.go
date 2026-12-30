@@ -16,7 +16,7 @@ var (
 
 	errNoFrom  = errors.New("orm: a Table comes from DB.From")
 	errOffset  = errors.New("orm: Offset needs a Limit")
-	errGrouped = errors.New("orm: GroupBy, Group and Having are for Into and IntoOne, which read a row for each group")
+	errGrouped = errors.New("orm: GroupBy, Group and Having are for Select and Get, which read a row for each group")
 )
 
 // Table is the rows of T's table that meet its conditions, for reading, changing
@@ -51,7 +51,7 @@ type Table[T any] struct {
 	// on is the condition of its last join, or nil.
 	on *joinOn
 	// other is the error of an OrderBy with something that is not a column of T,
-	// unless Into reads one of that name.
+	// unless Select reads one of that name.
 	other error
 }
 
@@ -178,7 +178,7 @@ func (t Table[T]) StartsWith(column constSQL, text string) Table[T] {
 }
 
 // OrderBy sorts by columns of T: "name", "id DESC", or several with a comma. A
-// second call sorts the rows that are alike in the first. For Into a name that it
+// second call sorts the rows that are alike in the first. For Select a name that it
 // gives with AS will do too. For an order that a
 // client picks use Sort, and for an expression OrderExpr.
 func (t Table[T]) OrderBy(columns constSQL) Table[T] {
@@ -442,7 +442,7 @@ func (t Table[T]) unlocked(what string) error {
 		return err
 	}
 	if t.lock != (rowLock{}) {
-		return fmt.Errorf("orm: %s does not lock the rows it reads; ForUpdate and the like go before All, Each, First, One or Into", what)
+		return fmt.Errorf("orm: %s does not lock the rows it reads; ForUpdate and the like go before All, Each, First, One or Select", what)
 	}
 	return nil
 }

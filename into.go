@@ -46,19 +46,20 @@ var (
 	}
 )
 
-// Into reads columns of the rows into another struct, or into one value a row:
+// Select reads columns of the rows into another struct, or into one value a row:
 // what is written between SELECT and FROM, a constant, with values in place of ?.
 // Every column needs a field in R, by the name it has after AS.
 //
 //	type Contact struct{ Name, Phone string }
 //
-//	list, err := q.Into[Contact](ctx, "name, COALESCE(phone, '') AS phone")
-//	hosps, err := q.Into[string](ctx, "DISTINCT hosp")
+//	list, err := q.Select[Contact](ctx, "name, COALESCE(phone, '') AS phone")
+//	hosps, err := q.Select[string](ctx, "DISTINCT hosp")
 //
 // After GroupBy it reads a row for each group, and columns holds the totals only.
 // OrderBy also takes a name given with AS. After Join the columns can be those of
-// every table of the query. A UNION is written whole, for Select.
-func (t Table[T]) Into[R any](ctx context.Context, columns constSQL, args ...any) ([]R, error) {
+// every table of the query. A UNION is written whole,
+// for db.Select.
+func (t Table[T]) Select[R any](ctx context.Context, columns constSQL, args ...any) ([]R, error) {
 	query, args, err := t.into(reflect.TypeFor[R](), columns, args, false)
 	if err != nil {
 		return nil, err
@@ -66,16 +67,16 @@ func (t Table[T]) Into[R any](ctx context.Context, columns constSQL, args ...any
 	return Select[R](ctx, t.db, query, args...)
 }
 
-// IntoOne is Into for the one row there is, such as a total. No row is
+// Get is Select for the one row there is, such as a total. No row is
 // ErrNoRows and more than one is ErrManyRows.
 //
 //	type Sums struct{ Visits, Price int64 }
 //
-//	s, err := q.IntoOne[Sums](ctx, "COUNT(*) AS visits, COALESCE(SUM(price), 0) AS price")
+//	s, err := q.Get[Sums](ctx, "COUNT(*) AS visits, COALESCE(SUM(price), 0) AS price")
 //
 // Most totals of no rows are NULL, which an int64 cannot hold: write COALESCE, or
 // read them into a pointer.
-func (t Table[T]) IntoOne[R any](ctx context.Context, columns constSQL, args ...any) (R, error) {
+func (t Table[T]) Get[R any](ctx context.Context, columns constSQL, args ...any) (R, error) {
 	query, args, err := t.into(reflect.TypeFor[R](), columns, args, true)
 	if err != nil {
 		return *new(R), err
@@ -83,8 +84,22 @@ func (t Table[T]) IntoOne[R any](ctx context.Context, columns constSQL, args ...
 	return Get[R](ctx, t.db, query, args...)
 }
 
+// Into is Select by its first name.
+//
+// Deprecated: use Select. v0.11.0 removes it.
+func (t Table[T]) Into[R any](ctx context.Context, columns constSQL, args ...any) ([]R, error) {
+	return t.Select[R](ctx, columns, args...)
+}
+
+// IntoOne is Get by its first name.
+//
+// Deprecated: use Get. v0.11.0 removes it.
+func (t Table[T]) IntoOne[R any](ctx context.Context, columns constSQL, args ...any) (R, error) {
+	return t.Get[R](ctx, columns, args...)
+}
+
 // GroupBy makes one row of all rows alike in these columns of T, "hosp" or several
-// with a comma, for Into and IntoOne, which read them before the totals unless they
+// with a comma, for Select and Get, which read them before the totals unless they
 // are written there:
 //
 //	type HospTotal struct {
@@ -93,7 +108,7 @@ func (t Table[T]) IntoOne[R any](ctx context.Context, columns constSQL, args ...
 //	}
 //
 //	totals, err := db.From[Visit]().Gte("day", from).GroupBy("hosp").
-//		OrderBy("visits DESC").Into[HospTotal](ctx, "COUNT(*) AS visits")
+//		OrderBy("visits DESC").Select[HospTotal](ctx, "COUNT(*) AS visits")
 //
 // For columns that a client picks use Group.
 func (t Table[T]) GroupBy(columns constSQL) Table[T] {
@@ -108,7 +123,7 @@ func (t Table[T]) GroupBy(columns constSQL) Table[T] {
 // Those not picked keep their zero value in R.
 //
 //	by := orm.GroupBy(input, "hosp", "ward")
-//	totals, err := q.Group(by).Sort(by.Sort(sort, "visits")).Into[Total](ctx, "COUNT(*) AS visits")
+//	totals, err := q.Group(by).Sort(by.Sort(sort, "visits")).Select[Total](ctx, "COUNT(*) AS visits")
 func (t Table[T]) Group(by Group) Table[T] {
 	if by.order.err != nil {
 		return t.failed(by.order.err)
@@ -131,7 +146,7 @@ func (t Table[T]) grouped(what string, terms []term) Table[T] {
 			return t.failed(fmt.Errorf("%w (in %s)", err, what))
 		}
 		if !ok {
-			return t.failed(fmt.Errorf("orm: %s: %q is not a column of %s; to group by an expression write the query for Select", what, g.column, m.typ))
+			return t.failed(fmt.Errorf("orm: %s: %q is not a column of %s; to group by an expression write the query for db.Select", what, g.column, m.typ))
 		}
 		if !slices.Contains(group, ci) {
 			group = append(group, ci)
@@ -169,7 +184,7 @@ func (t Table[T]) into(to reflect.Type, columns constSQL, args []any, single boo
 		return "", nil, fmt.Errorf("%w (in the columns %q)", err, string(columns))
 	}
 	if single && (t.limit != 0 || t.offset != 0) {
-		return "", nil, errors.New("orm: IntoOne reads the one row there is and takes no Limit or Offset")
+		return "", nil, errors.New("orm: Get reads the one row there is and takes no Limit or Offset")
 	}
 	if t.offset > 0 && t.limit == 0 {
 		return "", nil, errOffset
@@ -254,18 +269,18 @@ func (t Table[T]) oneValue(m *model, r *readList) error {
 		return nil
 	}
 	if len(t.group) == 0 && (len(t.order.terms) > 0 || t.limit > 0) {
-		return errors.New("orm: a total without GroupBy is one row, which takes no OrderBy or Limit; use IntoOne")
+		return errors.New("orm: a total without GroupBy is one row, which takes no OrderBy or Limit; use Get")
 	}
 	if t.byKey(m) {
 		return nil
 	}
 	for _, ci := range r.cols {
 		if !t.oneOfGroup(m, ci) {
-			return fmt.Errorf("orm: column %s has many values in a total; add it to GroupBy, or write MAX(%[1]s) or the like, or the whole query for Select", m.cols[ci].name)
+			return fmt.Errorf("orm: column %s has many values in a total; add it to GroupBy, or write MAX(%[1]s) or the like, or the whole query for db.Select", m.cols[ci].name)
 		}
 	}
 	if len(r.others) > 0 {
-		return fmt.Errorf("orm: %s has no field for %q, which may have many values in a total; add the field and name it in GroupBy, write MAX(%[2]s) or the like, or the whole query for Select", m.typ, r.others[0])
+		return fmt.Errorf("orm: %s has no field for %q, which may have many values in a total; add the field and name it in GroupBy, write MAX(%[2]s) or the like, or the whole query for db.Select", m.typ, r.others[0])
 	}
 	if r.all {
 		return errors.New("orm: * has many values in a total; name the columns in GroupBy")
@@ -333,7 +348,7 @@ func (t Table[T]) oneInGroup(m *model, r *readList, having Filter) error {
 	return nil
 }
 
-// intoOrder is the order of an Into: by what it reads, or by any column when each
+// intoOrder is the order of a Select: by what it reads, or by any column when each
 // row stands for itself. With Limit it goes on until no two rows are alike.
 func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
 	order := t.order
@@ -449,7 +464,7 @@ func (m *model) readColumns(d Dialect, text string, args []any, grouped bool) (r
 	r = &readList{text: strings.TrimSpace(text)}
 	if r.text == "" {
 		if !grouped {
-			return nil, nil, errors.New("orm: Into needs the columns to read")
+			return nil, nil, errors.New("orm: Select needs the columns to read")
 		}
 		if len(args) > 0 {
 			return nil, nil, fmt.Errorf("orm: %d values given for no columns", len(args))
@@ -460,7 +475,7 @@ func (m *model) readColumns(d Dialect, text string, args []any, grouped bool) (r
 		return nil, nil, errors.New("orm: a comment could hide what comes after it")
 	}
 	if named, err := namedMode(args); named || err != nil {
-		return nil, nil, errors.New("orm: Into takes ? placeholders, not @name")
+		return nil, nil, errors.New("orm: Select takes ? placeholders, not @name")
 	}
 	p, err := parseCached(d, text, false)
 	if err != nil {
@@ -603,7 +618,7 @@ func (l *listReader) list(text string) error {
 	all := l.tokens(text)
 	if len(all) > 0 && all[0].is("DISTINCT") {
 		if len(all) > 1 && all[1].is("ON") {
-			return errors.New("orm: DISTINCT ON depends on the order; write the query for Select")
+			return errors.New("orm: DISTINCT ON depends on the order; write the query for db.Select")
 		}
 		l.r.distinct = true
 		all = all[1:]
@@ -613,7 +628,7 @@ func (l *listReader) list(text string) error {
 			return errors.New("orm: a ; ends the statement")
 		}
 		if tok.is(afterColumns...) && !(i > 0 && (all[i-1].is("AS") || all[i-1].kind == '.' || all[i-1].is("DISTINCT", "WITHIN"))) {
-			return fmt.Errorf("orm: %s does not go in the columns; the other steps have methods, and a whole query is for Select", strings.ToUpper(tok.text))
+			return fmt.Errorf("orm: %s does not go in the columns; the other steps have methods, and a whole query is for db.Select", strings.ToUpper(tok.text))
 		}
 	}
 	for {

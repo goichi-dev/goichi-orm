@@ -10,7 +10,7 @@ import (
 
 var (
 	errJoinPages = errors.New("orm: a Keyset does not go with Join, where rows can share a key; use Page")
-	errJoinRight = errors.New("orm: after RightJoin a row of the first table can be missing, so read with Into, or start From the other table with LeftJoin")
+	errJoinRight = errors.New("orm: after RightJoin a row of the first table can be missing, so read with Select, or start From the other table with LeftJoin")
 )
 
 const (
@@ -90,11 +90,11 @@ func (t Table[T]) As(alias constSQL) Table[T] {
 //		Join[Admission]("a", "a.patient_id = p.id AND a.hosp = ?", hosp).
 //		Where("p.active").
 //		OrderBy("p.name").
-//		Into[Row](ctx, "p.hn, p.name, a.ward")
+//		Select[Row](ctx, "p.hn, p.name, a.ward")
 //
 // There is a row for every pair that meets on: a patient with two admissions is
 // there twice, in All, Count and Page too. To ask only whether there is one use
-// EXISTS in a Where. All, First and One read the columns of T; Into reads those of
+// EXISTS in a Where. All, First and One read the columns of T; Select reads those of
 // every table.
 //
 // A column that two tables have is written with the name of its table. A name after
@@ -108,7 +108,7 @@ func (t Table[T]) Join[J any](alias, on constSQL, args ...any) Table[T] {
 }
 
 // LeftJoin is Join that keeps the rows of T without a partner, with NULL in the
-// columns of J. Into reads such a column into a field that can be NULL, a pointer or
+// columns of J. Select reads such a column into a field that can be NULL, a pointer or
 // a sql.Null, or as COALESCE(a.ward, '-') AS ward. A condition on J belongs in on: in
 // Where it leaves out the rows without a partner.
 func (t Table[T]) LeftJoin[J any](alias, on constSQL, args ...any) Table[T] {
@@ -117,7 +117,7 @@ func (t Table[T]) LeftJoin[J any](alias, on constSQL, args ...any) Table[T] {
 
 // RightJoin is Join that keeps the rows of J without a partner, with NULL in the
 // columns of the tables before it. As a row of T can be missing then, All, Each,
-// First, One and Page are errors: read with Into, or start From J and use LeftJoin,
+// First, One and Page are errors: read with Select, or start From J and use LeftJoin,
 // which finds the same rows. SQLite has it since 3.39.
 func (t Table[T]) RightJoin[J any](alias, on constSQL, args ...any) Table[T] {
 	return t.join("RightJoin", joinRight, reflect.TypeFor[J](), string(alias), on, args)
@@ -351,7 +351,7 @@ func (m *model) names() []string {
 func bareName(name string) string { return name[strings.LastIndexByte(name, '.')+1:] }
 
 // asWritten is the name of a column for an order. In a query with As or Join one
-// without its table stays so, as Into may give another value that name.
+// without its table stays so, as Select may give another value that name.
 func (m *model) asWritten(ci int, name string) string {
 	if m.tables != nil && !strings.Contains(name, ".") {
 		return bareName(m.cols[ci].name)

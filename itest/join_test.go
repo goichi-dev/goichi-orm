@@ -133,14 +133,14 @@ func TestJoin(t *testing.T) {
 			Days int64
 			N    int64
 		}
-		totals, err := left.GroupBy("p.id, p.name").OrderBy("days DESC, name").Into[total](ctx, "COALESCE(SUM(s.days), 0) AS days, COUNT(s.ward) AS n")
+		totals, err := left.GroupBy("p.id, p.name").OrderBy("days DESC, name").Select[total](ctx, "COALESCE(SUM(s.days), 0) AS days, COUNT(s.ward) AS n")
 		if err == nil || !strings.Contains(err.Error(), "id") {
 			t.Errorf("a column of the group without a field: %v", err)
 		}
 		if totals != nil {
 			t.Errorf("rows with an error: %v", totals)
 		}
-		totals, err = left.GroupBy("p.name").OrderBy("days DESC, name").Into[total](ctx, "COALESCE(SUM(s.days), 0) AS days, COUNT(s.ward) AS n")
+		totals, err = left.GroupBy("p.name").OrderBy("days DESC, name").Select[total](ctx, "COALESCE(SUM(s.days), 0) AS days, COUNT(s.ward) AS n")
 		check(err)
 		same("GroupBy", totals, []total{{"b", 7, 1}, {"ก", 3, 1}, {"c", 0, 0}})
 		type byKey struct {
@@ -148,25 +148,25 @@ func TestJoin(t *testing.T) {
 			Name string
 			N    int64
 		}
-		keys, err := left.GroupBy("p.id").OrderBy("p.id").Into[byKey](ctx, "p.name, COUNT(s.ward) AS n")
+		keys, err := left.GroupBy("p.id").OrderBy("p.id").Select[byKey](ctx, "p.name, COUNT(s.ward) AS n")
 		check(err)
 		same("a group by the key of one table", keys, []byKey{{1, "ก", 1}, {2, "b", 1}, {3, "c", 0}})
-		wards, err := q.OrderBy("ward").Limit(5).Into[string](ctx, "DISTINCT s.ward")
+		wards, err := q.OrderBy("ward").Limit(5).Select[string](ctx, "DISTINCT s.ward")
 		check(err)
 		same("DISTINCT", wards, []string{"w1", "w2"})
-		wards, err = q.OrderBy("p.id, s.hosp").Into[string](ctx, "s.ward")
+		wards, err = q.OrderBy("p.id, s.hosp").Select[string](ctx, "s.ward")
 		check(err)
 		same("one column", wards, []string{"w1", "w2", "w1"})
-		days, err := left.OrderBy("p.id").Into[*orm.Date](ctx, "s.left_on")
+		days, err := left.OrderBy("p.id").Select[*orm.Date](ctx, "s.left_on")
 		check(err)
 		if len(days) != 3 || days[0] == nil || *days[0] != day || days[1] != nil || days[2] != nil {
 			t.Errorf("dates of a LeftJoin: %v", days)
 		}
 		type both struct{ Hosp, At int32 }
-		pairs, err := q.OrderBy("p.id, s.hosp").Into[both](ctx, "p.hosp, s.hosp AS at")
+		pairs, err := q.OrderBy("p.id, s.hosp").Select[both](ctx, "p.hosp, s.hosp AS at")
 		check(err)
 		same("a column of both", pairs, []both{{1, 1}, {1, 2}, {2, 1}})
-		named, err := q.OrderBy("ward DESC").Limit(1).Into[string](ctx, "CONCAT(p.name, s.ward) AS ward")
+		named, err := q.OrderBy("ward DESC").Limit(1).Select[string](ctx, "CONCAT(p.name, s.ward) AS ward")
 		check(err)
 		same("a name given with AS comes before the column", named, []string{"กw2"})
 
@@ -174,7 +174,7 @@ func TestJoin(t *testing.T) {
 			Join[joinStay]("", "orm_join_stay.person_id = orm_join_person.id").
 			Eq("orm_join_person.hosp", 1).
 			OrderBy("orm_join_stay.days").
-			Into[string](ctx, "orm_join_stay.ward")
+			Select[string](ctx, "orm_join_stay.ward")
 		check(err)
 		same("the tables' own names", own, []string{"w1", "w2"})
 		cross, err := p.CrossJoin[joinStay]("s").Count(ctx)
@@ -183,7 +183,7 @@ func TestJoin(t *testing.T) {
 		check(db.Insert(ctx, &joinWard{ID: 1, Ward: "w2", Floor: 4}))
 		check(db.Insert(ctx, &joinWard{ID: 2, Ward: "w7", Floor: 5}))
 		right := q.RightJoin[joinWard]("w", "w.ward = s.ward")
-		floors, err := right.OrderBy("w.id").Into[joinRow](ctx, "p.id, p.name, s.hosp, w.ward, w.floor")
+		floors, err := right.OrderBy("w.id").Select[joinRow](ctx, "p.id, p.name, s.hosp, w.ward, w.floor")
 		check(err)
 		if len(floors) != 2 || floors[0].String() != "1 ก 2 w2 4" || floors[1].String() != "- - - w7 5" {
 			t.Errorf("RightJoin: %v", floors)
@@ -346,9 +346,9 @@ func TestJoinRandom(t *testing.T) {
 				t.Helper()
 				t.Fatalf("round %d, seed %d: %s: %s: got %v, want %v", n, seed, said, what, got, want)
 			}
-			rows, err := q.Into[joinRow](ctx, orm.Unsafe(columns))
+			rows, err := q.Select[joinRow](ctx, orm.Unsafe(columns))
 			if err != nil {
-				fail("Into", err, nil)
+				fail("Select", err, nil)
 			}
 			var got []string
 			for _, row := range rows {
@@ -356,7 +356,7 @@ func TestJoinRandom(t *testing.T) {
 			}
 			slices.Sort(got)
 			if !slices.Equal(got, want) {
-				fail("Into", got, want)
+				fail("Select", got, want)
 			}
 			if c, err := q.Count(ctx); err != nil || c != int64(len(want)) {
 				fail("Count", fmt.Sprint(c, err), len(want))

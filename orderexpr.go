@@ -89,7 +89,7 @@ func (e *orderExpr) check(d Dialect, m *model) error {
 		return errors.New("there is no column in it, so every row would be alike")
 	}
 	if l.scan(all, true); l.r.totals {
-		return errors.New("a total makes one row of all; use GroupBy and Into")
+		return errors.New("a total makes one row of all; use GroupBy and Select")
 	}
 	return nil
 }

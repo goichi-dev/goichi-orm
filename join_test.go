@@ -49,7 +49,7 @@ func TestJoinSQL(t *testing.T) {
 	q := p.Join[joinStay]("s", "s.person_id = p.id AND s.hosp = ?", "h")
 	left := p.LeftJoin[joinStay]("s", "s.person_id = p.id")
 	into := func(q Table[joinPerson], columns constSQL, args ...any) func() error {
-		return func() error { _, err := q.Into[map[string]any](ctx, columns, args...); return err }
+		return func() error { _, err := q.Select[map[string]any](ctx, columns, args...); return err }
 	}
 	all := func(q Table[joinPerson]) func() error {
 		return func() error { _, err := q.All(ctx); return err }
@@ -80,7 +80,7 @@ func TestJoinSQL(t *testing.T) {
 		{"Page", func() error { _, _, err := q.Page(ctx, 2, 10); return err }, cols + join + ` ORDER BY "p"."id", "s"."person_id", "s"."hosp" LIMIT $2 OFFSET $3`, []any{"h", 10, 10}},
 		{"Count", func() error { _, err := q.Eq("ward", "w").Count(ctx); return err }, `SELECT COUNT(*)` + from + join + ` WHERE (("ward" = $2))`, []any{"h", "w"}},
 		{"Exists", func() error { _, err := q.Exists(ctx); return err }, `SELECT EXISTS (SELECT 1` + from + join + `)`, []any{"h"}},
-		{"Into a name of its own", into(q.OrderBy("ward").Limit(2), "p.id, UPPER(s.ward) AS ward"), `SELECT p.id, UPPER(s.ward) AS ward` + from + join + ` ORDER BY "ward", "p"."id", "s"."person_id", "s"."hosp" LIMIT $2`, []any{"h", 2}},
+		{"Select a name of its own", into(q.OrderBy("ward").Limit(2), "p.id, UPPER(s.ward) AS ward"), `SELECT p.id, UPPER(s.ward) AS ward` + from + join + ` ORDER BY "ward", "p"."id", "s"."person_id", "s"."hosp" LIMIT $2`, []any{"h", 2}},
 		{"DISTINCT", into(q.OrderBy("p.name").Limit(2), "DISTINCT p.name, s.ward"), `SELECT DISTINCT p.name, s.ward` + from + join + ` ORDER BY "p"."name", 1, 2 LIMIT $2`, []any{"h", 2}},
 		{"OrderExpr", all(q.OrderExpr("COALESCE(s.left_at, p.born) DESC")), cols + join + ` ORDER BY (COALESCE(s.left_at, p.born)) DESC`, []any{"h"}},
 		{"GroupBy", into(q.GroupBy("s.ward, p.hosp").Having("SUM(s.days) > ?", 9).OrderBy("n DESC, hosp"), "COUNT(*) AS n"), `SELECT "s"."ward", "p"."hosp", COUNT(*) AS n` + from + join + ` GROUP BY "s"."ward", "p"."hosp" HAVING ((SUM(s.days) > $2)) ORDER BY "n" DESC, "hosp"`, []any{"h", 9}},
@@ -115,10 +115,10 @@ func TestJoinRefused(t *testing.T) {
 	right := p.RightJoin[joinStay]("s", "s.person_id = p.id")
 	all := func(q Table[joinPerson]) error { _, err := q.All(ctx); return err }
 	into := func(q Table[joinPerson], columns constSQL) error {
-		_, err := q.Into[map[string]any](ctx, columns)
+		_, err := q.Select[map[string]any](ctx, columns)
 		return err
 	}
-	text := func(q Table[joinPerson], columns constSQL) error { _, err := q.Into[name](ctx, columns); return err }
+	text := func(q Table[joinPerson], columns constSQL) error { _, err := q.Select[name](ctx, columns); return err }
 	on := func(on constSQL, args ...any) error { return all(p.Join[joinStay]("s", on, args...)) }
 	keys := Keyset[joinPerson](Sort("", "name"), "")
 	cursor, err := keys.Next([]joinPerson{{ID: 1, Name: "a"}}, 1)
@@ -139,7 +139,7 @@ func TestJoinRefused(t *testing.T) {
 		{"a column misspelt in a subquery's neighbour", all(q.Where("(p.id > 1 OR (s.wrd = 'a'))")), `no field for column s.wrd`},
 		{"a column misspelt in Eq", all(q.Eq("s.wrd", 1)), `no field for column s.wrd`},
 		{"a table misspelt in Eq", all(q.Eq("x.ward", 1)), `no table x`},
-		{"a column misspelt in Into", into(q, "p.nme"), `no field for column p.nme`},
+		{"a column misspelt in Select", into(q, "p.nme"), `no field for column p.nme`},
 		{"a column misspelt in OrderExpr", all(q.OrderExpr("COALESCE(s.wrd, p.name)")), `no field for column s.wrd`},
 		{"a column misspelt in Having", into(q.GroupBy("ward").Having("MAX(s.dys) > 1"), "COUNT(*) AS n"), `no field for column s.dys`},
 		{"a column of both in Eq", all(q.Eq("hosp", "a")), `write the name of its table before it, as in "p.hosp"`},
@@ -183,7 +183,7 @@ func TestJoinRefused(t *testing.T) {
 		{"NULL into text", text(left, "p.name, s.ward"), "column ward of a table that LeftJoin"},
 		{"NULL into text with a name", text(left, "p.name, s.hosp AS ward"), "column ward of a table that LeftJoin"},
 		{"NULL into text by the group", text(left.GroupBy("s.ward"), "MAX(p.name) AS name"), "column ward of a table that LeftJoin"},
-		{"NULL into one value", func() error { _, err := left.Into[string](ctx, "s.ward"); return err }(), "column ward of a table that LeftJoin"},
+		{"NULL into one value", func() error { _, err := left.Select[string](ctx, "s.ward"); return err }(), "column ward of a table that LeftJoin"},
 		{"many values", into(q.GroupBy("p.id"), "s.ward, COUNT(*) AS n"), "column s.ward has many values"},
 		{"the column of that name in the other table", into(q.GroupBy("p.hosp"), "s.hosp AS at, COUNT(*) AS n"), "column s.hosp has many values"},
 		{"many values with half the key", into(q.GroupBy("s.hosp"), "s.ward, COUNT(*) AS n"), "column s.ward has many values"},
@@ -216,14 +216,14 @@ func TestJoinRefused(t *testing.T) {
 
 	for what, err := range map[string]error{
 		"NULL into a pointer": func() error {
-			_, err := left.Into[struct {
+			_, err := left.Select[struct {
 				Name string
 				Ward *string
 			}](ctx, "p.name, s.ward")
 			return err
 		}(),
 		"NULL into a json field": func() error {
-			_, err := left.Into[struct {
+			_, err := left.Select[struct {
 				Ward struct{ A int } `orm:"json"`
 			}](ctx, "s.ward")
 			return err
@@ -231,7 +231,7 @@ func TestJoinRefused(t *testing.T) {
 		"a name of the subquery": all(q.Where("EXISTS (SELECT 1 FROM wards s WHERE s.floor = p.id)")),
 		"COALESCE":               text(left, "p.name, COALESCE(s.ward, '-') AS ward"),
 		"Join":                   text(q, "p.name, s.ward"),
-		"one pointer":            func() error { _, err := left.Into[*string](ctx, "s.ward"); return err }(),
+		"one pointer":            func() error { _, err := left.Select[*string](ctx, "s.ward"); return err }(),
 		"not the left":           text(left, "p.name, p.hosp AS ward"),
 	} {
 		if err == nil || err.Error() != "captured" {
@@ -307,5 +307,22 @@ func TestWhereIf(t *testing.T) {
 	q.WhereIf(true, "hosp = ? OR active", "h").Delete(ctx)
 	if want := `DELETE FROM "app"."persons" WHERE ((hosp = $1 OR active))`; c.query != want || !reflect.DeepEqual(c.args, []any{"h"}) {
 		t.Errorf("%s %v", c.query, c.args)
+	}
+}
+
+func TestIntoStillWorks(t *testing.T) {
+	ctx := context.Background()
+	c := &captured{}
+	q := New(c, Postgres).From[joinPerson]().Eq("hosp", "h")
+	for old, run := range map[string][2]func(){
+		"Into":    {func() { q.Into[string](ctx, "COALESCE(name, ?)", "-") }, func() { q.Select[string](ctx, "COALESCE(name, ?)", "-") }},
+		"IntoOne": {func() { q.IntoOne[int64](ctx, "COUNT(*)") }, func() { q.Get[int64](ctx, "COUNT(*)") }},
+	} {
+		run[0]()
+		was := *c
+		run[1]()
+		if was.query == "" || !reflect.DeepEqual(was, *c) {
+			t.Errorf("%s: %v, not %v", old, was, *c)
+		}
 	}
 }

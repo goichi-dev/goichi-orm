@@ -69,7 +69,7 @@ func TestLock(t *testing.T) {
 			}
 		})
 		holds(update, func(other *orm.DB) {
-			if _, err := other.From[lockStock]().Eq("id", 1).ForShare().NoWait().Into[int64](ctx, "left_no"); !errors.Is(err, orm.ErrRetry) {
+			if _, err := other.From[lockStock]().Eq("id", 1).ForShare().NoWait().Select[int64](ctx, "left_no"); !errors.Is(err, orm.ErrRetry) {
 				t.Errorf("ForShare of a row locked for update: %v", err)
 			}
 		})
@@ -101,7 +101,7 @@ func TestLock(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		if left, err := db.From[lockStock]().Eq("id", 1).IntoOne[int64](ctx, "left_no"); left != 0 || err != nil {
+		if left, err := db.From[lockStock]().Eq("id", 1).Get[int64](ctx, "left_no"); left != 0 || err != nil {
 			t.Errorf("left after 200 of 200 were taken: %d %v", left, err)
 		}
 		if _, err := db.From[lockStock]().Eq("id", 1).ForUpdate().One(ctx); err == nil {

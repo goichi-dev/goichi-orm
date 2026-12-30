@@ -14,7 +14,7 @@ import (
 )
 
 // TestIntoForms asks the databases about testdata/into_*.txt, which the test of
-// that name in the root holds the check of Into against: each form is one they
+// that name in the root holds the check of Select against: each form is one they
 // take, and with a column outside the group one that they refuse too, where they
 // look. SQLite does not, nor does MariaDB in the OVER of a window.
 func TestIntoForms(t *testing.T) {

@@ -169,17 +169,17 @@ units, err := names[Unit](ctx, db, codes)
 
 ## Totals and other columns
 
-`Into` reads what you write between `SELECT` and `FROM` into another struct, or into one
-value a row. `IntoOne` does so for one row, such as a total:
+`Select` reads what you write between `SELECT` and `FROM` into another struct, or into one
+value a row. `Get` does so for one row, such as a total:
 
 ```go
 type Contact struct{ Name, Phone string }
-contacts, err := q.Into[Contact](ctx, "name, COALESCE(phone, ?) AS phone", "-")
-hosps, err := q.Into[string](ctx, "DISTINCT hosp")
+contacts, err := q.Select[Contact](ctx, "name, COALESCE(phone, ?) AS phone", "-")
+hosps, err := q.Select[string](ctx, "DISTINCT hosp")
 
 type Sums struct{ Visits, Price int64 }
 sums, err := db.From[Visit]().Eq("hosp", hosp).
-	IntoOne[Sums](ctx, "COUNT(*) AS visits, COALESCE(SUM(price), 0) AS price")
+	Get[Sums](ctx, "COUNT(*) AS visits, COALESCE(SUM(price), 0) AS price")
 
 type HospTotal struct {
 	Hosp   string
@@ -188,7 +188,7 @@ type HospTotal struct {
 totals, err := db.From[Visit]().Gte("day", from).
 	GroupBy("hosp").Having("COUNT(*) >= ?", 10).
 	OrderBy("visits DESC").Limit(20).
-	Into[HospTotal](ctx, "COUNT(*) AS visits") // hosp is read as well
+	Select[HospTotal](ctx, "COUNT(*) AS visits") // hosp is read as well
 ```
 
 - The columns are a constant, as a condition is, with values in place of `?`. Every one needs a
@@ -204,7 +204,7 @@ totals, err := db.From[Visit]().Gte("day", from).
   `(SELECT n FROM beds WHERE beds.hosp = visits.hosp)`. Without it only the database knows whose
   column it is, and MariaDB and SQLite do not say.
 - A total that you added to the database yourself is known on Postgres only. Elsewhere its query
-  is one for `Select`.
+  is one for `db.Select`.
 - `OrderBy` takes a column, or a name given with `AS`. In groups and with `DISTINCT` it takes only
   what is read. `Limit` adds the rest of the group, or of the columns of `DISTINCT`, to the
   order, so no page repeats a row.
@@ -214,7 +214,7 @@ totals, err := db.From[Visit]().Gte("day", from).
   does not take: write `CAST(COALESCE(seen, ?) AS DATETIME(6))`.
 
 A `UNION` or a longer report is written in SQL and read with
-[`Select`](queries.md#reading-rows); there is no builder for those.
+[`db.Select`](queries.md#reading-rows), which takes the whole query; there is no builder for those.
 
 ## Several tables
 
@@ -230,7 +230,7 @@ rows, err := db.From[Patient]().As("p").
 	WhereIf(ward != "", "a.ward = ?", ward).
 	OrderBy("p.name").
 	Limit(20).
-	Into[Row](ctx, "p.hn, p.name, a.ward")
+	Select[Row](ctx, "p.hn, p.name, a.ward")
 ```
 
 `As` names the table of `From`, and the first argument of a join the table that it adds. Neither
@@ -240,7 +240,7 @@ Only a table that is there twice needs another one.
 ```go
 rows, err := db.From[Patient]().
 	Join[Admission]("", "admissions.patient_id = patients.id").
-	Into[Row](ctx, "patients.hn, patients.name, admissions.ward")
+	Select[Row](ctx, "patients.hn, patients.name, admissions.ward")
 ```
 
 | | Rows |
@@ -250,7 +250,7 @@ rows, err := db.From[Patient]().
 | `RightJoin[J](name, on, values...)` | those, and the rows of `J` without a partner, with NULL for the others |
 | `CrossJoin[J](name)` | every row with every row of `J`, for a table of all combinations |
 
-- `Into` reads columns of every table. `All`, `Each`, `First`, `One` and `Page` read those of `T`,
+- `Select` reads columns of every table. `All`, `Each`, `First`, `One` and `Page` read those of `T`,
   and after a `RightJoin`, where a row of `T` can be missing, they are an error.
 - **A patient with two admissions is there twice**, in `All`, `Count` and `Page` too. To ask only
   whether there is one, use no join:
@@ -301,7 +301,7 @@ err := db.TxRetry(ctx, 3, func(tx *orm.DB) error {
 | `.NoWait()` | a locked row is `ErrRetry` at once |
 | `.SkipLocked()` | locked rows are left out, for workers that share a queue |
 
-- They go before `All`, `Each`, `First`, `One` or `Into`. Outside a transaction they are an
+- They go before `All`, `Each`, `First`, `One` or `Select`. Outside a transaction they are an
   error, as the lock would end at once, and so they are with a total, a group or `DISTINCT`.
 - On Postgres, a row that was changed while `First` or `Limit` waited for it is looked at again,
   and left out when it no longer meets the conditions: fewer rows come back, or

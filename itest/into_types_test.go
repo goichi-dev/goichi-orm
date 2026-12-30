@@ -55,7 +55,7 @@ type typedTotal struct {
 	Codes     int
 }
 
-// TestIntoTypes reads totals, groups and expressions of every type through Into and
+// TestIntoTypes reads totals, groups and expressions of every type through Select and
 // compares them with the same worked out in Go.
 func TestIntoTypes(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
@@ -137,7 +137,7 @@ func checkTypes(t *testing.T, db *orm.DB) {
 			w.Early++
 		}
 	}
-	got, err := db.From[typedRow]().GroupBy("hosp").OrderBy("hosp").Into[typedTotal](ctx, `COUNT(*) AS visits, SUM(n) AS sum, SUM(small) AS sum_small, AVG(n) AS avg, SUM(price) AS price,
+	got, err := db.From[typedRow]().GroupBy("hosp").OrderBy("hosp").Select[typedTotal](ctx, `COUNT(*) AS visits, SUM(n) AS sum, SUM(small) AS sum_small, AVG(n) AS avg, SUM(price) AS price,
 		MIN(born) AS first_born, MAX(tod) AS last_tod, MIN(seen) AS first_seen, MAX(last_at) AS last_seen, COUNT(DISTINCT born) AS days,
 		SUM(CASE WHEN ok THEN 1 ELSE 0 END) AS good, MAX(CASE WHEN ok THEN 1 ELSE 0 END) = 1 AS any, SUM(CASE WHEN seen < ? THEN 1 ELSE 0 END) AS early, COUNT(DISTINCT code) AS codes`, cut)
 	if err != nil {
@@ -174,24 +174,24 @@ func checkTypes(t *testing.T, db *orm.DB) {
 		return len(m)
 	}
 	q := db.From[typedRow]()
-	born, err := q.Into[orm.Date](ctx, "DISTINCT born")
+	born, err := q.Select[orm.Date](ctx, "DISTINCT born")
 	count("DISTINCT born", len(born), err, distinct(func(v typedRow) string { return v.Born.String() }))
-	seen, err := q.OrderBy("seen").Limit(100).Into[time.Time](ctx, "DISTINCT seen")
+	seen, err := q.OrderBy("seen").Limit(100).Select[time.Time](ctx, "DISTINCT seen")
 	count("DISTINCT seen", len(seen), err, distinct(func(v typedRow) string { return v.Seen.String() }))
-	last, err := q.Into[*time.Time](ctx, "DISTINCT last_at")
+	last, err := q.Select[*time.Time](ctx, "DISTINCT last_at")
 	count("DISTINCT last_at", len(last), err, distinct(func(v typedRow) string { return fmt.Sprint(v.Last) }))
-	tod, err := q.Into[orm.TimeOfDay](ctx, "DISTINCT tod")
+	tod, err := q.Select[orm.TimeOfDay](ctx, "DISTINCT tod")
 	count("DISTINCT tod", len(tod), err, distinct(func(v typedRow) string { return v.Tod.String() }))
-	code, err := q.Into[uuid.UUID](ctx, "DISTINCT code")
+	code, err := q.Select[uuid.UUID](ctx, "DISTINCT code")
 	count("DISTINCT code", len(code), err, len(rows))
-	meta, err := q.OrderBy("id").Into[orm.JSON[typedMeta]](ctx, "meta")
+	meta, err := q.OrderBy("id").Select[orm.JSON[typedMeta]](ctx, "meta")
 	count("meta", len(meta), err, len(rows))
 	for i, m := range meta {
 		if m.V != rows[i].Meta.V {
 			t.Errorf("meta %d: %+v", i, m)
 		}
 	}
-	bin, err := q.OrderBy("id").Into[[]byte](ctx, "bin")
+	bin, err := q.OrderBy("id").Select[[]byte](ctx, "bin")
 	count("bin", len(bin), err, len(rows))
 	for i, b := range bin {
 		if string(b) != string(rows[i].Bin) {
@@ -205,7 +205,7 @@ func checkTypes(t *testing.T, db *orm.DB) {
 		OK   bool `orm:"ok"`
 		N    int
 	}
-	groups, err := q.GroupBy("born, tod, ok").Into[byDay](ctx, "COUNT(*) AS n")
+	groups, err := q.GroupBy("born, tod, ok").Select[byDay](ctx, "COUNT(*) AS n")
 	n := 0
 	for _, g := range groups {
 		for _, v := range rows {
@@ -224,7 +224,7 @@ func checkTypes(t *testing.T, db *orm.DB) {
 		Last *time.Time `orm:"last_at"`
 		N    int
 	}
-	times, err := q.GroupBy("seen, last_at").Into[bySeen](ctx, "COUNT(*) AS n")
+	times, err := q.GroupBy("seen, last_at").Select[bySeen](ctx, "COUNT(*) AS n")
 	n = 0
 	for _, g := range times {
 		for _, v := range rows {
@@ -241,12 +241,12 @@ func checkTypes(t *testing.T, db *orm.DB) {
 
 	asTime := "COALESCE(last_at, ?) AS x"
 	if db.Dialect() == orm.MariaDB {
-		if _, err := q.Into[time.Time](ctx, "COALESCE(last_at, ?) AS x", cut); err == nil || !strings.Contains(err.Error(), "AS DATETIME(6)") {
+		if _, err := q.Select[time.Time](ctx, "COALESCE(last_at, ?) AS x", cut); err == nil || !strings.Contains(err.Error(), "AS DATETIME(6)") {
 			t.Errorf("a time that comes as text: %v", err)
 		}
 		asTime = "CAST(COALESCE(last_at, ?) AS DATETIME(6)) AS x"
 	}
-	filled, err := q.OrderBy("id").Into[time.Time](ctx, orm.Unsafe(asTime), cut)
+	filled, err := q.OrderBy("id").Select[time.Time](ctx, orm.Unsafe(asTime), cut)
 	count("COALESCE", len(filled), err, len(rows))
 	for i, v := range filled {
 		if w := rows[i].Last; w == nil && !v.Equal(cut) || w != nil && !v.Equal(*w) {
@@ -254,7 +254,7 @@ func checkTypes(t *testing.T, db *orm.DB) {
 		}
 	}
 	day := orm.NewDate(2000, time.January, 1)
-	either, err := q.OrderBy("id").Into[orm.Date](ctx, "CASE WHEN ok THEN ? ELSE born END AS x", day)
+	either, err := q.OrderBy("id").Select[orm.Date](ctx, "CASE WHEN ok THEN ? ELSE born END AS x", day)
 	count("CASE", len(either), err, len(rows))
 	for i, v := range either {
 		if w := rows[i].Born; rows[i].OK && v != day || !rows[i].OK && v != w {
@@ -263,25 +263,25 @@ func checkTypes(t *testing.T, db *orm.DB) {
 	}
 
 	none := q.Eq("id", -1)
-	if at, err := none.IntoOne[*time.Time](ctx, "MAX(seen)"); at != nil || err != nil {
+	if at, err := none.Get[*time.Time](ctx, "MAX(seen)"); at != nil || err != nil {
 		t.Errorf("the last time of no rows: %v %v", at, err)
 	}
-	if day, err := none.IntoOne[*orm.Date](ctx, "MAX(born)"); day != nil || err != nil {
+	if day, err := none.Get[*orm.Date](ctx, "MAX(born)"); day != nil || err != nil {
 		t.Errorf("the last day of no rows: %v %v", day, err)
 	}
-	if n, err := none.IntoOne[*int64](ctx, "SUM(n)"); n != nil || err != nil {
+	if n, err := none.Get[*int64](ctx, "SUM(n)"); n != nil || err != nil {
 		t.Errorf("the sum of no rows: %v %v", n, err)
 	}
-	if at, err := q.IntoOne[*time.Time](ctx, "MAX(seen)"); at == nil || err != nil || at.Before(base) {
+	if at, err := q.Get[*time.Time](ctx, "MAX(seen)"); at == nil || err != nil || at.Before(base) {
 		t.Errorf("the last time: %v %v", at, err)
 	}
-	if day, err := q.IntoOne[*orm.Date](ctx, "MIN(born)"); day == nil || err != nil || day.Year != 1990 {
+	if day, err := q.Get[*orm.Date](ctx, "MIN(born)"); day == nil || err != nil || day.Year != 1990 {
 		t.Errorf("the first day: %v %v", day, err)
 	}
-	if n, err := none.IntoOne[int64](ctx, "SUM(n)"); err == nil || !strings.Contains(err.Error(), "COALESCE") {
+	if n, err := none.Get[int64](ctx, "SUM(n)"); err == nil || !strings.Contains(err.Error(), "COALESCE") {
 		t.Errorf("the sum of no rows as an int64: %d %v", n, err)
 	}
-	if n, err := q.IntoOne[int64](ctx, "SUM(price) * 0 + 0.5"); err == nil {
+	if n, err := q.Get[int64](ctx, "SUM(price) * 0 + 0.5"); err == nil {
 		t.Errorf("a half as an int64: %d", n)
 	}
 }

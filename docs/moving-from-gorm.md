@@ -57,7 +57,7 @@ struct with the table.
 | `.Where("name ILIKE ?", "%"+text+"%")` | `.ContainsFold("name", text)`, where a `%` in the text matches itself |
 | `db.Model(&Patient{}).Where(...).Count(&n)` | `n, err := db.From[Patient]().Where(...).Count(ctx)` |
 | `if name != "" { q = q.Where("name = ?", name) }` | `q.WhereIf(name != "", "name = ?", name)` |
-| `db.Table("patients p").Joins("JOIN admissions a ON a.patient_id = p.id AND a.hosp = ?", h).Select("p.hn, a.ward").Scan(&rows)` | `rows, err := db.From[Patient]().As("p").Join[Admission]("a", "a.patient_id = p.id AND a.hosp = ?", h).Into[Row](ctx, "p.hn, a.ward")`; `LeftJoin`, `RightJoin` and `CrossJoin` likewise, see [Several tables](from.md#several-tables) |
+| `db.Table("patients p").Joins("JOIN admissions a ON a.patient_id = p.id AND a.hosp = ?", h).Select("p.hn, a.ward").Scan(&rows)` | `rows, err := db.From[Patient]().As("p").Join[Admission]("a", "a.patient_id = p.id AND a.hosp = ?", h).Select[Row](ctx, "p.hn, a.ward")`; `LeftJoin`, `RightJoin` and `CrossJoin` likewise, see [Several tables](from.md#several-tables) |
 | `db.Create(&p)` | `db.Insert(ctx, &p)` |
 | `db.Model(&Patient{}).Create(map[string]any{"name": n, "seen_at": gorm.Expr("NOW()")})` | `db.InsertValues[Patient](ctx, map[string]any{"name": n, "seen_at": orm.Expr("NOW()")})` |
 | `db.Table(name).Create(&line)` | `db.From[Line]().Table(name, "lab_orders", "xray_orders").Insert(ctx, &line)`, or `.InsertValues(ctx, map[string]any{...})` |
@@ -71,8 +71,8 @@ struct with the table.
 | `db.Where(...).Delete(&Patient{})` | `db.From[Patient]().Where(...).Delete(ctx)` |
 | `db.Clauses(clause.OnConflict{...}).Create(&p)` | `db.Upsert(ctx, &p, orm.OnConflict("code").DoUpdate("name"))` |
 | `db.Where(Device{Code: c}).Assign(d).FirstOrCreate(&d)` | `db.Upsert(ctx, &d, orm.OnConflict("code").DoUpdate("active"))`, or `.DoNothing()` for `Attrs`; `d` then has the key of the row, and its other fields need a `Find` |
-| `db.Model(&Visit{}).Select("hosp, COUNT(*) AS n").Group("hosp").Having("COUNT(*) > ?", 9).Scan(&rows)` | `rows, err := db.From[Visit]().GroupBy("hosp").Having("COUNT(*) > ?", 9).Into[Row](ctx, "COUNT(*) AS n")` |
-| `db.Model(&Visit{}).Distinct().Pluck("hn", &hns)` | `hns, err := db.From[Visit]().Into[string](ctx, "DISTINCT hn")` |
+| `db.Model(&Visit{}).Select("hosp, COUNT(*) AS n").Group("hosp").Having("COUNT(*) > ?", 9).Scan(&rows)` | `rows, err := db.From[Visit]().GroupBy("hosp").Having("COUNT(*) > ?", 9).Select[Row](ctx, "COUNT(*) AS n")` |
+| `db.Model(&Visit{}).Distinct().Pluck("hn", &hns)` | `hns, err := db.From[Visit]().Select[string](ctx, "DISTINCT hn")` |
 | `tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s)` | `s, err := tx.From[Stock]().Eq("code", c).ForUpdate().One(ctx)` |
 | `db.Table(name).Where(...).Count(&n)` | `n, err := db.From[Line]().Table(name, "lab_orders", "xray_orders").Where(...).Count(ctx)`; see [One struct, several tables](from.md#one-struct-several-tables) |
 | `db.Raw(sql, args...).Scan(&rows)` | `rows, err := db.Select[Row](ctx, sql, args...)` |
