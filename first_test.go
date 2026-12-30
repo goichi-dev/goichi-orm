@@ -203,6 +203,7 @@ func TestGroupByName(t *testing.T) {
 		{"with a column", into(q.GroupBy("hosp, w").Having("COUNT(*) > ?", 3), "COUNT(*) AS n, LEFT(ward, 1) AS w"), `SELECT "hosp", COUNT(*) AS n, LEFT(ward, 1) AS w FROM "stays" GROUP BY "hosp", 3 HAVING ((COUNT(*) > $1))`, []any{3}},
 		{"a column that is written", into(q.GroupBy("w, hosp"), "hosp, LEFT(ward, 1) AS w, SUM(days) AS n"), `SELECT hosp, LEFT(ward, 1) AS w, SUM(days) AS n FROM "stays" GROUP BY "hosp", 2`, nil},
 		{"two calls", into(q.GroupBy("y").GroupBy("w"), "LEFT(ward, 1) AS w, days + 1 AS Y"), `SELECT LEFT(ward, 1) AS w, days + 1 AS Y FROM "stays" GROUP BY 1, 2`, nil},
+		{"Limit without OrderBy", into(q.GroupBy("w").Limit(9), "LEFT(ward, 1) AS w, COUNT(*) AS n"), `SELECT LEFT(ward, 1) AS w, COUNT(*) AS n FROM "stays" GROUP BY 1 ORDER BY "w" LIMIT $1`, []any{9}},
 		{"Limit", into(q.GroupBy("w").OrderBy("n DESC").Limit(9), "LEFT(ward, 1) AS w, COUNT(*) AS n"), `SELECT LEFT(ward, 1) AS w, COUNT(*) AS n FROM "stays" GROUP BY 1 ORDER BY "n" DESC, "w" DESC LIMIT $1`, []any{9}},
 		{"Limit and its name", into(q.GroupBy("w").OrderBy("w").Limit(9), "LEFT(ward, 1) AS w, COUNT(*) AS n"), `SELECT LEFT(ward, 1) AS w, COUNT(*) AS n FROM "stays" GROUP BY 1 ORDER BY "w" LIMIT $1`, []any{9}},
 		{"Group", into(q.Group(GroupBy("w", "w", "hosp")), "LEFT(ward, 1) AS w, COUNT(*) AS n"), `SELECT LEFT(ward, 1) AS w, COUNT(*) AS n FROM "stays" GROUP BY 1`, nil},

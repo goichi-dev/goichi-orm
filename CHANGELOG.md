@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
 ### Added
 
 - `Join`, `LeftJoin`, `RightJoin` and `CrossJoin` after `From`, and `As` to name its table:
