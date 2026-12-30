@@ -3,6 +3,7 @@
 [goichi-orm](../README.md)
 
 - [Tags](#tags)
+  - [NULL as the zero value](#null-as-the-zero-value)
   - [Columns with fixed values](#columns-with-fixed-values)
   - [Foreign keys](#foreign-keys)
 - [JSON](#json)
@@ -33,6 +34,7 @@ A field needs no tag when its column is the name in snake_case.
 | `index`, `index=name` | an index that is not unique, named as `unique` is; for `Check`, `Draft` and `AutoMigrate` |
 | `index=name:2:desc:gin` | after the name, in any order: the column's position in the index, `asc` or `desc`, and index types; `unique=` takes the position and direction |
 | `omitzero` | on insert, leave a zero value to the column's `DEFAULT` |
+| `nullzero` | NULL and the zero value are [the same](#null-as-the-zero-value) |
 | `readonly` | read, never written |
 | `version` | an integer that stops [lost updates](writing.md#two-people-editing-one-row) |
 | `json` | the field is kept as [JSON](#json) |
@@ -158,6 +160,34 @@ func (Event) Indexes() []orm.Index {
   the text itself, change the name too, or the old index stays without a word.
 - `Upsert` can target a unique index of columns, `Lower` and `Upper` with
   [`OnConflictIndex`](writing.md#upsert), but not one with `SQL`.
+
+### NULL as the zero value
+
+NULL read into a `string` or an `int` is an error, as it would otherwise pass for an empty text or a 0. Where the two mean the
+same, as in many a table that is older than its program, say so:
+
+```go
+type Patient struct {
+	ID     int64
+	Phone  string    `orm:"nullzero"` // NULL is read as "", and "" is written as NULL
+	Height float64   `orm:"nullzero"`
+	SeenAt time.Time `orm:"nullzero"`
+}
+```
+
+- It goes both ways, so a row that is read and written back with `Update(ctx, db, &p, orm.All)` keeps its NULLs. A `''`
+  or a 0 that is in the table already becomes NULL then.
+- What is zero is asked of the value's `IsZero() bool` method where it has one, as `encoding/json` does: `0.00` of a decimal type is
+  NULL too.
+- `Eq`, `NotEq`, `In` and `NotIn` with the zero value are an error, as nothing equals NULL: use `Null` or `NotNull`. A condition
+  written as text is not checked: `Where("phone = ?", "")` finds no row that has NULL.
+- NULLs are not alike in a unique index, so any number of rows may have the zero value there. An `Upsert` on such a column inserts
+  the row.
+- With `omitzero`, `Insert` leaves the zero value to the column's `DEFAULT`, and `Update` writes NULL.
+- It works in the struct that `Select` reads into as well, which spares the pointers after a `LeftJoin`.
+- `Keyset` does not continue after such a column, since the end of a page would not tell `''` from NULL. A `pk`, a `version`, JSON
+  and a field that can be NULL by itself (`*T`, `sql.Null[T]`, a slice) do not take the tag.
+- `Draft` makes the column NULL-able, and `Check` reports one that is `NOT NULL`.
 
 ### Columns with fixed values
 

@@ -21,7 +21,8 @@ as long as the program uses GORM too, a field can have both:
 | `autoIncrement` | nothing: a key of one integer is numbered by the database |
 | `type:varchar(20)`, `size:20` | `orm:"type=varchar(20)"`, `orm:"size=20"` |
 | `precision:10;scale:2` | `orm:"type=numeric(10,2)"` |
-| `not null` | nothing: only a pointer or a `sql.Null` can be NULL |
+| `not null` | nothing: only a pointer, a `sql.Null` or a field tagged `nullzero` can be NULL |
+| no tag, on a column that can be NULL | `orm:"nullzero"`. GORM reads NULL as `""` or 0 without a word and writes `""` or 0 back; here [the tag says it](models.md#null-as-the-zero-value), and the zero value is written as NULL |
 | `default:0` | `orm:"default=0"`. GORM leaves every zero value to the default; here only a `time.Time` never set, and what is tagged `omitzero` |
 | `unique`, `uniqueIndex`, `uniqueIndex:name` | `orm:"unique"`, `orm:"unique=name"` |
 | `index`, `index:name,priority:2,sort:desc,type:gin` | `orm:"index"`, `orm:"index=name:2:desc:gin"` |

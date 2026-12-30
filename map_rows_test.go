@@ -54,7 +54,7 @@ func (r *mapRows) Next(dest []driver.Value) error {
 	return nil
 }
 
-func mapDB(t *testing.T, d *mapDriver) *DB {
+func mapDB(t testing.TB, d *mapDriver) *DB {
 	mapDrivers++
 	name := fmt.Sprintf("orm-map-%d", mapDrivers)
 	sql.Register(name, d)

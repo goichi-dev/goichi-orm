@@ -32,6 +32,7 @@ type fieldTag struct {
 	pk       bool
 	readOnly bool
 	omitZero bool
+	nullZero bool
 	notNull  bool
 	version  bool
 	json     bool
@@ -109,7 +110,7 @@ func readTag(f reflect.StructField) (fieldTag, error) {
 	if t.name == "" {
 		t.name = snakeCase(f.Name)
 	}
-	return t, nil
+	return t, t.checkNullZero(f.Type)
 }
 
 func (t *fieldTag) options(tag string, opts []string) error {
@@ -178,7 +179,7 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 			return true, fmt.Errorf("tag option ondelete=%s is not cascade, setnull or restrict", v)
 		}
 		return true, nil
-	case "pk", "readonly", "omitzero", "notnull", "version", "json":
+	case "pk", "readonly", "omitzero", "nullzero", "notnull", "version", "json":
 		if hasValue {
 			return true, fmt.Errorf("tag option %s takes no value", k)
 		}
@@ -211,6 +212,8 @@ func (t *fieldTag) option(opt string) (known bool, err error) {
 		t.readOnly = true
 	case "omitzero":
 		t.omitZero = true
+	case "nullzero":
+		t.nullZero = true
 	case "notnull":
 		t.notNull = true
 	case "version":

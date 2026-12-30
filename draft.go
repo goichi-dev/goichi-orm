@@ -756,6 +756,9 @@ func (dr *draft) column(m *model, ci int) colSpec {
 	} else if t.PkgPath() == "database/sql" && strings.HasPrefix(t.Name(), "Null[") {
 		spec.nullable, t = true, t.Field(0).Type
 	}
+	if c.tag.nullZero {
+		spec.nullable = true
+	}
 	if c.tag.notNull || c.pk {
 		spec.nullable = false
 	}

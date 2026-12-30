@@ -318,7 +318,7 @@ rows, err := db.From[Patient]().
   Every column you name so needs a field in its struct.
 - An `on` that does not compare the new table with one before it is an error, as every row would
   meet every other. Where that is meant there is `CrossJoin`.
-- A column that a `LeftJoin` or `RightJoin` can leave NULL is read into a pointer or a `sql.Null`,
+- A column that a `LeftJoin` or `RightJoin` can leave NULL is read into a pointer, a `sql.Null`, a field tagged [`nullzero`](models.md#null-as-the-zero-value),
   or as `COALESCE(a.ward, '-') AS ward`. Anything else is an error at once, not on the day of the
   first row without a partner.
 - After a `LeftJoin` a condition on `J` belongs in `on`. In `Where` it leaves out the rows without
