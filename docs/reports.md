@@ -32,7 +32,8 @@ totals, err := orm.Select[HospTotal](ctx, db, `
 hns, err := orm.Select[string](ctx, db, "SELECT DISTINCT hn FROM visits WHERE ? ORDER BY hn", where)
 ```
 
-The last visit of each patient, on every database, and the shorter form only
+The last visit of each patient is `db.From[Visit]().FirstPer("hn").OrderBy("day DESC").All(ctx)`, for which see
+[One row of each group](from.md#one-row-of-each-group). Written out, on every database, and the shorter form only
 Postgres has:
 
 ```go
@@ -120,7 +121,8 @@ if errors.Is(err, orm.ErrGroup) || errors.Is(err, orm.ErrSort) {
   for the `GROUP BY` anywhere in the text, so with a subquery or a `UNION` check
   yourself that each `SELECT` with a total has its own.
 - To group by a month, name it in a subquery: `FROM (SELECT v.*, TO_CHAR(day,
-  'YYYY-MM') AS month FROM visits v) x`, and list `"month"`.
+  'YYYY-MM') AS month FROM visits v) x`, and list `"month"`. After `From` no subquery is needed:
+  `q.Group(by).Select[Row](ctx, "TO_CHAR(day, 'YYYY-MM') AS month, COUNT(*) AS visits")`, when `by` has the month in it.
 
 ## Long reports
 

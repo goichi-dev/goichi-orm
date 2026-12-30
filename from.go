@@ -45,14 +45,15 @@ type Table[T any] struct {
 	group  []int
 	having Filter
 	lock   rowLock
-	err    error
+	// first says that group is of FirstPer and not of GroupBy.
+	first bool
+	err   error
 	// named is T's model with the name of another table, or nil.
 	named *model
 	// on is the condition of its last join, or nil.
 	on *joinOn
-	// other is the error of an OrderBy with something that is not a column of T,
-	// unless Select reads one of that name.
-	other error
+	// other is what OrderBy and GroupBy name that is not a column of T, or nil.
+	other *unread
 }
 
 // From starts a query on T's table. T is a struct with TableName.
@@ -191,14 +192,28 @@ func (t Table[T]) OrderBy(columns constSQL) Table[T] {
 		name, desc := sortTerm(strings.TrimSpace(part), nil)
 		if ci, ok := m.byName[strings.ToLower(name)]; ok {
 			name = m.asWritten(ci, name)
-		} else if err := m.knows(name); err != nil && t.err == nil && t.other == nil {
-			t.other = fmt.Errorf("%w (in OrderBy(%q))", err, string(columns))
-		} else if t.err == nil && t.other == nil {
-			t.other = fmt.Errorf("orm: OrderBy(%q): %q is not a column of %s; write it as \"name\" or \"name DESC\"", string(columns), strings.TrimSpace(part), m.typ)
+		} else if t.err == nil && (t.other == nil || t.other.order == nil) {
+			other := unread{}
+			if t.other != nil {
+				other = *t.other
+			}
+			if name != "" && !isColumnName(name) {
+				other.order = fmt.Errorf("orm: OrderBy(%q) takes columns; sort by an expression with OrderExpr, one at a time", string(columns))
+			} else if err := m.knows(name); err != nil {
+				other.order = fmt.Errorf("%w (in OrderBy(%q))", err, string(columns))
+			} else {
+				other.order = fmt.Errorf("orm: OrderBy(%q): %q is not a column of %s; write it as \"name\" or \"name DESC\"", string(columns), strings.TrimSpace(part), m.typ)
+			}
+			t.other = &other
 		}
 		terms = append(terms, term{column: name, desc: desc})
 	}
 	return t.sorted(terms)
+}
+
+// isColumnName reports whether name can be that of a column, and no expression.
+func isColumnName(name string) bool {
+	return name != "" && !isDigit(name[0]) && !strings.ContainsFunc(name, func(r rune) bool { return r < 0x80 && r != '.' && !isIdent(byte(r)) })
 }
 
 // Sort sorts by an order from orm.Sort, for one that a client picks from a list,
@@ -270,11 +285,13 @@ func (t Table[T]) mistake() error {
 	switch {
 	case t.db == nil:
 		return errNoFrom
-	case t.other != nil:
-		return t.other
+	case t.other != nil && t.other.order != nil:
+		return t.other.order
 	case t.err != nil:
 		return t.err
-	case len(t.group) > 0 || !t.having.Empty():
+	case t.first:
+		return errFirst
+	case t.grouping() || !t.having.Empty():
 		return errGrouped
 	}
 	return softDelete[T]()
@@ -313,6 +330,9 @@ func (t Table[T]) First(ctx context.Context) (T, error) {
 // One reads the one row there is. No row is ErrNoRows, more than one is
 // ErrManyRows, and no condition at all is ErrNoCondition.
 func (t Table[T]) One(ctx context.Context) (T, error) {
+	if t.first {
+		return t.firstOne(ctx)
+	}
 	if err := t.whole("One"); err != nil {
 		return *new(T), err
 	}
@@ -339,6 +359,9 @@ func (t Table[T]) One(ctx context.Context) (T, error) {
 // Page reads page number page, counted from 1, of size rows, and how many rows
 // there are in all, as ListPage does. Without OrderBy the order is the primary key.
 func (t Table[T]) Page(ctx context.Context, page, size int) (rows []T, total int64, err error) {
+	if t.first {
+		return t.firstPage(ctx, page, size)
+	}
 	if err := t.unlocked("Page"); err != nil {
 		return nil, 0, err
 	}
@@ -359,6 +382,9 @@ func (t Table[T]) Page(ctx context.Context, page, size int) (rows []T, total int
 
 // Count returns how many rows there are.
 func (t Table[T]) Count(ctx context.Context) (int64, error) {
+	if t.first {
+		return t.firstCount(ctx, "Count")
+	}
 	if err := t.unlocked("Count"); err != nil {
 		return 0, err
 	}
@@ -367,6 +393,12 @@ func (t Table[T]) Count(ctx context.Context) (int64, error) {
 
 // Exists reports whether there is a row.
 func (t Table[T]) Exists(ctx context.Context) (bool, error) {
+	if t.first {
+		if _, _, err := t.picks(); err != nil {
+			return false, err
+		}
+		t.first, t.group = false, nil
+	}
 	if err := t.unlocked("Exists"); err != nil {
 		return false, err
 	}
@@ -430,6 +462,10 @@ func (t Table[T]) whole(what string) error {
 	if err := t.mistake(); err != nil {
 		return err
 	}
+	return t.all(what)
+}
+
+func (t Table[T]) all(what string) error {
 	if t.limit != 0 || t.offset != 0 {
 		return fmt.Errorf("orm: %s is for every row that meets the conditions and takes no Limit or Offset", what)
 	}
@@ -478,6 +514,9 @@ func (t Table[T]) changes(what string) error {
 }
 
 func (t Table[T]) query() (constSQL, []any, error) {
+	if t.first {
+		return t.firstQuery()
+	}
 	if err := t.mistake(); err != nil {
 		return "", nil, err
 	}

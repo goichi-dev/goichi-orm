@@ -199,7 +199,12 @@ totals, err := db.From[Visit]().Gte("day", from).
   [`orm.GroupBy`](reports.md#columns-the-client-picks).
 - A column next to a total that is not in `GroupBy`, as in `"name, COUNT(*)"`, is an error.
   MariaDB and SQLite would give the name of any one row. So it is in `Having`, in the `OVER`
-  of a window, and when it is a column of the table that the struct has no field for.
+  of a window, and when it is a column of the table that the struct has no field for. What the databases
+  do with one is [below](#a-column-outside-group-by).
+- To group by an expression, give it a name with `AS` and group by that name. It is written once, also
+  with values in it:
+  `GroupBy("month").OrderBy("month").Select[Row](ctx, "EXTRACT(MONTH FROM day) AS month, COUNT(*) AS n")`.
+  A name that is a column of the table is the column, on every database.
 - In a subquery write such a column with its table, as in
   `(SELECT n FROM beds WHERE beds.hosp = visits.hosp)`. Without it only the database knows whose
   column it is, and MariaDB and SQLite do not say.
@@ -215,6 +220,58 @@ totals, err := db.From[Visit]().Gte("day", from).
 
 A `UNION` or a longer report is written in SQL and read with
 [`db.Select`](queries.md#reading-rows), which takes the whole query; there is no builder for those.
+
+### A column outside GROUP BY
+
+Whether the database refuses it depends on the database and on `ONLY_FULL_GROUP_BY` in its
+`sql_mode`, which is a setting of its own and not part of the strict mode. Asked on Postgres 14 and 18, MySQL
+5.7 to 9.7 and MariaDB 10.11 to 11.8:
+
+| | Postgres | MySQL, as installed | MariaDB, as installed; MySQL with the mode off | MariaDB with the mode on |
+|---|---|---|---|---|
+| another column next to a total | error | error | **the value of any one row** | error |
+| other columns next to the whole primary key | yes | yes | yes | error |
+| `ORDER BY` a column outside the group | error | error | **sorts by any one row** | **sorts by any one row** |
+| `GROUP BY` a name given with `AS` | yes | yes | yes | yes |
+
+Any one row is not the first or the latest: after an index was added, MySQL and MariaDB 10.11 gave another row for
+1,714 of 2,000 groups, and sorting in a subquery first gave the wrong one for 1,712. `Select` refuses the bold ones on every
+database, whatever its setting. For one row of each group there is `FirstPer`.
+
+## One row of each group
+
+`FirstPer` keeps, of all rows alike in a column, the first by `OrderBy`. The last admission of
+each patient:
+
+```go
+last, err := db.From[Admission]().Eq("hosp", hosp).
+	FirstPer("patient_id").OrderBy("day DESC").
+	All(ctx)
+```
+
+- `Limit`, `First`, `One`, `Page`, `Select` and `Get` go on from these rows: `Page` counts patients, not
+  admissions, and `Get[int64](ctx, "COALESCE(SUM(price), 0)")` adds up the last admissions only.
+- The conditions choose the rows that are compared: with `Eq("ward", "ICU")` it is the last admission
+  to the ICU, not the patients whose last one was there.
+- **`OrderBy` says which row and also sorts the result**, here the latest admission first. Without one it is an error,
+  and so is one with only the columns of `FirstPer`, in which the rows are alike.
+- Of two rows alike in `OrderBy` it takes the one by the primary key, so the answer is the same every time.
+- A row with NULL in a column of `OrderBy` comes after those with a value, on every database, when the row is chosen. Postgres by itself
+  puts NULL first with `DESC`, and the last admission would be the one without a day. On Postgres and SQLite `OrderExpr("day DESC NULLS FIRST")` asks for that.
+- NULL in a column of `FirstPer` is a value like the others: the rows without a ward are one group.
+- It goes with joins, after them. Each column that `Select` reads then needs a name of its own, so write the columns for `*` and `AS`
+  after an expression:
+
+```go
+rows, err := db.From[Patient]().As("p").
+	LeftJoin[Admission]("a", "a.patient_id = p.id").
+	FirstPer("p.id").OrderBy("a.day DESC").
+	Select[Row](ctx, "p.hn, p.name, COALESCE(a.ward, '-') AS ward")
+```
+
+- `GroupBy`, `ForUpdate`, a `Keyset`, `Update`, `Delete` and `Insert` do not go with it and are errors.
+- The database reads all rows that meet the conditions, so give it some, and an index on the column of `FirstPer` when they
+  name one patient. 200,000 admissions of 20,000 patients took MySQL and MariaDB 0.5 to 1 second, and one patient with an index 1 ms.
 
 ## Several tables
 
@@ -271,7 +328,7 @@ rows, err := db.From[Patient]().
   every pair before it gives the first: 57 ms for 60,000 of them, against 0.1 ms on Postgres. For a page
   of patients use `EXISTS` and no join, and keep the number of pairs small with `Where`.
 - `GroupBy("p.id")` with the whole key of a table allows its other columns next to a total.
-- `As` goes first and the joins before `OrderBy` and `GroupBy`. `Where` can stand anywhere, and a
+- `As` goes first and the joins before `OrderBy`, `GroupBy` and `FirstPer`. `Where` can stand anywhere, and a
   join can be added in an `if`.
 - `Update`, `Delete`, `Insert`, `ForUpdate` and a [`Keyset`](search.md#page-by-page) do not go with a join and are errors. To
   change rows by what is in another table write a condition with `IN` or `EXISTS`.
