@@ -266,6 +266,10 @@ rows, err := db.From[Patient]().
   first row without a partner.
 - After a `LeftJoin` a condition on `J` belongs in `on`. In `Where` it leaves out the rows without
   a partner, as a `Join` does.
+- `Limit`, `First` and `Page` add the keys of all the tables to the order, or two pages could show
+  the same pair. Where a row has one partner that costs nothing. Where it has many, MariaDB sorts
+  every pair before it gives the first: 57 ms for 60,000 of them, against 0.1 ms on Postgres. For a page
+  of patients use `EXISTS` and no join, and keep the number of pairs small with `Where`.
 - `GroupBy("p.id")` with the whole key of a table allows its other columns next to a total.
 - `As` goes first and the joins before `OrderBy` and `GroupBy`. `Where` can stand anywhere, and a
   join can be added in an `if`.
