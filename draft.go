@@ -56,8 +56,10 @@ type draft struct {
 	looseTimes bool
 	enums      map[string][]string
 	last       []string
-	added      map[int]bool
-	nullable   map[int]bool
+	// modify gives old columns of MySQL and MariaDB their comments, after all else.
+	modify   []string
+	added    map[int]bool
+	nullable map[int]bool
 }
 
 type colSpec struct {
@@ -81,10 +83,9 @@ type colSpec struct {
 // everything else NOT NULL), or from the tag options type, size, notnull and
 // default, as in `orm:"price,type=numeric(10,2),default=0"`. A column added to an existing table gets a DEFAULT of its zero
 // value when it is NOT NULL, so rows already there can take it. A comment is
-// written with a new column, and on Postgres for a column that has none yet; on MySQL
-// and MariaDB, which take one only with the whole definition of the column, a "-- NOTE"
-// holds the statement. A comment the database has already stays, and a "-- NOTE" says
-// where it differs from the tag. Notes do not stop AutoMigrate, and Check has none.
+// written with a new column, and for a column that has none yet. A comment the database
+// has already stays, and a "-- NOTE" says where it differs from the tag, or why a column
+// keeps none. Notes do not stop AutoMigrate, and Check has none.
 func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 	dr, err := buildDraft(ctx, db, models)
 	if err != nil {
@@ -102,6 +103,8 @@ func Draft(ctx context.Context, db *DB, models ...any) (string, error) {
 // on MySQL and MariaDB DDL commits as it goes, and a run that fails midway is
 // completed by the next one, since each run drafts from what the database
 // has. db must be a database (a *sql.DB or *sql.Conn), not a transaction.
+// The comments of columns that were there before come last on MySQL and MariaDB, and one
+// the server refuses is no error: the next run tries again.
 //
 // Prefer migration files (Migrate, with Draft to write them) for databases
 // that matter; AutoMigrate suits development and tests. AutoMigratePlan
@@ -129,15 +132,12 @@ func (db *DB) autoMigrate(ctx context.Context, models []any) error {
 	if err := dr.unsettled(); err != nil {
 		return err
 	}
-	if len(dr.stmts) == 0 {
-		return nil
-	}
 	for _, s := range dr.stmts {
 		if _, err := db.run(ctx, s, nil); err != nil {
 			return fmt.Errorf("orm: AutoMigrate: %w", err)
 		}
 	}
-	return nil
+	return db.runComments(ctx, dr.modify)
 }
 
 // AutoMigratePlan returns the statements AutoMigrate would run now, or the
@@ -150,7 +150,7 @@ func AutoMigratePlan(ctx context.Context, db *DB, models ...any) ([]string, erro
 	if err := dr.unsettled(); err != nil {
 		return nil, err
 	}
-	return dr.stmts, nil
+	return append(dr.stmts, dr.modify...), nil
 }
 
 func (dr *draft) unsettled() error {
@@ -231,11 +231,12 @@ func buildDraft(ctx context.Context, db *DB, models []any) (*draft, error) {
 }
 
 func (dr *draft) String() string {
-	if len(dr.stmts) == 0 && len(dr.todos) == 0 && len(dr.notes) == 0 {
+	stmts := append(slices.Clip(dr.stmts), dr.modify...)
+	if len(stmts) == 0 && len(dr.todos) == 0 && len(dr.notes) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	for _, s := range dr.stmts {
+	for _, s := range stmts {
 		b.WriteString(s)
 		b.WriteString(";\n")
 	}
@@ -245,7 +246,7 @@ func (dr *draft) String() string {
 		b.WriteByte('\n')
 	}
 	if len(dr.todos) > 0 {
-		if len(dr.stmts) > 0 {
+		if len(stmts) > 0 {
 			b.WriteByte('\n')
 		}
 		for _, t := range dr.todos {

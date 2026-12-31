@@ -7,6 +7,17 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `ColumnComments` gives the API reference of goichi the `comment=` of the columns, so a field is described once. See
+  [Comments in an API reference](docs/models.md#comments-in-an-api-reference).
+
+### Changed
+
+- `AutoMigrate` also writes the comments of columns that were there before on MySQL and MariaDB; until now only `Draft` had the
+  statement, in a note. It repeats the definitions the server itself shows and asks for `ALGORITHM=INSTANT`, so the server refuses
+  what would touch a row. A table in use for more than 2 seconds keeps its columns without the comments until the next run, and the app starts.
+
 ## [0.15.0] - 2026-12-31
 
 ### Added
