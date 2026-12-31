@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"uuid"
 )
 
 var (
@@ -193,7 +194,7 @@ func (t Table[T]) join(what, kind string, typ reflect.Type, alias string, on con
 	if last := len(m.tables) - 1; !slices.Contains(used, last) || !slices.ContainsFunc(used, func(i int) bool { return i < last }) {
 		return fail(fmt.Errorf("the condition %q must compare a column of %s with one of another table, each with the name of its table, or every row meets every other", string(on), alias))
 	}
-	if kind != joinRight && m.settles(t.db.dialect, tokens) {
+	if kind != joinRight && m.settles(t.db.dialect, tokens, args) {
 		m = before.with(next, given, kind, true)
 	}
 	t.named = m
@@ -443,11 +444,13 @@ func (m *model) rowKey() []int {
 }
 
 // settles reports whether on, the condition of the last table, finds at most one row of it for
-// each row before: every column of its primary key equals a column of a table before it. Its key
+// each row before: every column of its primary key equals a column of a table before it or, on
+// Postgres, one value. Its key
 // then says nothing more in an order, where every column costs the database time. What is not
 // plainly so is false, which costs that time only.
-func (m *model) settles(d Dialect, on []listToken) bool {
+func (m *model) settles(d Dialect, on []listToken, args []any) bool {
 	last := len(m.tables) - 1
+	values := d.kind == kindPostgres && !slices.ContainsFunc(args, func(arg any) bool { return !oneValue(arg) })
 	var key [8]int
 	found := key[:0]
 	for len(on) > 0 {
@@ -463,6 +466,16 @@ func (m *model) settles(d Dialect, on []listToken) bool {
 			if tok.kind == 'w' && !named && !tok.is("IS", "NOT", "NULL", "TRUE", "FALSE", "IN", "LIKE") || strings.IndexByte("w(v.=<>!+-*/", tok.kind) < 0 {
 				return false
 			}
+		}
+		if len(part) == 5 && values {
+			name, is, value := part[:3], part[3], part[4]
+			if part[0].kind == 'v' {
+				name, is, value = part[2:], part[1], part[0]
+			}
+			if a, ok := m.columnAt(name); ok && is.kind == '=' && value.kind == 'v' && m.cols[a].at == last && slices.Contains(m.pk, a) && !slices.Contains(found, a) {
+				found = append(found, a)
+			}
+			continue
 		}
 		if len(part) != 7 || part[3].kind != '=' {
 			continue
@@ -486,6 +499,15 @@ func (m *model) settles(d Dialect, on []listToken) bool {
 		}
 	}
 	return len(found) == need
+}
+
+// oneValue reports whether arg is plainly one value, not a list or a condition for its ?.
+func oneValue(arg any) bool {
+	switch arg.(type) {
+	case string, *string, int, *int, int32, *int32, int64, *int64, uuid.UUID, *uuid.UUID:
+		return true
+	}
+	return false
 }
 
 // columnAt is the column that three tokens name, as in p.id.

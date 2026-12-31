@@ -84,6 +84,8 @@ func TestJoinOrderRandom(t *testing.T) {
 			{"u", "@.code = i.unit AND @.hosp = i.hosp"},
 			{"u", "i.sub = @.code AND i.hosp = @.hosp AND @.name <> 'b'"},
 			{"u", "@.code = i.unit"},
+			{"u", "@.code = i.unit AND @.hosp = 2"},
+			{"u", "@.code = 'a' AND @.hosp = i.hosp"},
 			{"u", "@.code = i.unit AND @.hosp = i.hosp OR @.name = i.unit"},
 			{"u", "@.code = i.unit AND (@.hosp = i.hosp OR @.name = i.sub)"},
 			{"u", "@.code = i.unit AND NOT @.hosp = i.hosp"},

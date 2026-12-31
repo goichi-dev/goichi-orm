@@ -74,13 +74,13 @@ func TestJoinSQL(t *testing.T) {
 		{"two", into(q.LeftJoin[joinStay]("o", "o.person_id = p.id AND o.hosp <> s.hosp AND o.days > ?", 3).Eq("s.ward", "w"), "p.name, COALESCE(o.ward, ?) AS ward", "-"), `SELECT p.name, COALESCE(o.ward, $1) AS ward` + from + ` JOIN "stays" AS "s" ON ((s.person_id = p.id AND s.hosp = $2)) LEFT JOIN "stays" AS "o" ON ((o.person_id = p.id AND o.hosp <> s.hosp AND o.days > $3)) WHERE (("s"."ward" = $4))`, []any{"-", "h", 3, "w"}},
 		{"a list in on", all(p.Join[joinStay]("s", "s.person_id = p.id AND s.hosp IN (?)", []string{"a", "b"})), cols + ` JOIN "stays" AS "s" ON ((s.person_id = p.id AND s.hosp IN ($1, $2)))`, []any{"a", "b"}},
 		{"a subquery in on", all(p.Join[joinStay]("s", "s.days = (SELECT MAX(x.days) FROM stays x WHERE x.person_id = p.id)")), cols + ` JOIN "stays" AS "s" ON ((s.days = (SELECT MAX(x.days) FROM stays x WHERE x.person_id = p.id)))`, nil},
-		{"OrderBy", all(q.OrderBy("p.NAME DESC, ward").Limit(5)), cols + join + ` ORDER BY "p"."name" DESC, "ward", "p"."id", "s"."person_id", "s"."hosp" LIMIT $2`, []any{"h", 5}},
-		{"First", func() error { _, err := q.First(ctx); return err }, cols + join + ` ORDER BY "p"."id", "s"."person_id", "s"."hosp" LIMIT $2`, []any{"h", 1}},
+		{"OrderBy", all(q.OrderBy("p.NAME DESC, ward").Limit(5)), cols + join + ` ORDER BY "p"."name" DESC, "ward", "p"."id" LIMIT $2`, []any{"h", 5}},
+		{"First", func() error { _, err := q.First(ctx); return err }, cols + join + ` ORDER BY "p"."id" LIMIT $2`, []any{"h", 1}},
 		{"One", func() error { _, err := q.Eq("p.id", 1).One(ctx); return err }, cols + join + ` WHERE (("p"."id" = $2)) LIMIT 2`, []any{"h", 1}},
-		{"Page", func() error { _, _, err := q.Page(ctx, 2, 10); return err }, cols + join + ` ORDER BY "p"."id", "s"."person_id", "s"."hosp" LIMIT $2 OFFSET $3`, []any{"h", 10, 10}},
+		{"Page", func() error { _, _, err := q.Page(ctx, 2, 10); return err }, cols + join + ` ORDER BY "p"."id" LIMIT $2 OFFSET $3`, []any{"h", 10, 10}},
 		{"Count", func() error { _, err := q.Eq("ward", "w").Count(ctx); return err }, `SELECT COUNT(*)` + from + join + ` WHERE (("ward" = $2))`, []any{"h", "w"}},
 		{"Exists", func() error { _, err := q.Exists(ctx); return err }, `SELECT EXISTS (SELECT 1` + from + join + `)`, []any{"h"}},
-		{"Select a name of its own", into(q.OrderBy("ward").Limit(2), "p.id, UPPER(s.ward) AS ward"), `SELECT p.id, UPPER(s.ward) AS ward` + from + join + ` ORDER BY "ward", "p"."id", "s"."person_id", "s"."hosp" LIMIT $2`, []any{"h", 2}},
+		{"Select a name of its own", into(q.OrderBy("ward").Limit(2), "p.id, UPPER(s.ward) AS ward"), `SELECT p.id, UPPER(s.ward) AS ward` + from + join + ` ORDER BY "ward", "p"."id" LIMIT $2`, []any{"h", 2}},
 		{"DISTINCT", into(q.OrderBy("p.name").Limit(2), "DISTINCT p.name, s.ward"), `SELECT DISTINCT p.name, s.ward` + from + join + ` ORDER BY "p"."name", 1, 2 LIMIT $2`, []any{"h", 2}},
 		{"OrderExpr", all(q.OrderExpr("COALESCE(s.left_at, p.born) DESC")), cols + join + ` ORDER BY (COALESCE(s.left_at, p.born)) DESC`, []any{"h"}},
 		{"GroupBy", into(q.GroupBy("s.ward, p.hosp").Having("SUM(s.days) > ?", 9).OrderBy("n DESC, hosp"), "COUNT(*) AS n"), `SELECT "s"."ward", "p"."hosp", COUNT(*) AS n` + from + join + ` GROUP BY "s"."ward", "p"."hosp" HAVING ((SUM(s.days) > $2)) ORDER BY "n" DESC, "hosp"`, []any{"h", 9}},
@@ -357,7 +357,17 @@ func TestJoinOrderKeys(t *testing.T) {
 		{on: "i.unit = u.code", want: both},
 		{on: "i.unit = u.code AND i.unit = u.code", want: both},
 		{on: "i.unit = u.code AND i.hosp = i.unit", want: both},
-		{on: "i.unit = u.code AND u.hosp = ?", args: []any{"x"}, want: both},
+		{on: "i.unit = u.code AND u.hosp = ?", args: []any{"x"}, want: own},
+		{on: "i.unit = u.code AND ? = u.hosp", args: []any{new("x")}, want: own},
+		{on: "i.unit = u.code AND u.hosp = 'x'", want: own},
+		{on: "i.unit = u.code AND i.hosp = ?", args: []any{"x"}, want: both},
+		{on: "i.unit = u.code AND i.id = ?", args: []any{1}, want: both},
+		{on: "i.unit = u.code AND u.name = ?", args: []any{"x"}, want: both},
+		{on: "i.unit = u.code AND u.code = ?", args: []any{"x"}, want: both},
+		{on: "i.unit = u.code AND u.hosp = (u.name)", want: both},
+		{on: "i.unit = u.code AND u.hosp > ?", args: []any{"x"}, want: both},
+		{on: "i.unit = u.code AND ? < u.hosp", args: []any{"x"}, want: both},
+		{on: "i.unit = u.code AND u.hosp = ? AND u.name IN (?)", args: []any{"x", []string{"a", "b"}}, want: both},
 		{on: "i.unit = u.code AND u.hosp = u.name", want: both},
 		{on: "i.unit = u.code AND u.hosp <> i.hosp", want: both},
 		{on: "i.unit = u.code AND u.hosp <= i.hosp", want: both},
@@ -394,8 +404,13 @@ func TestJoinOrderKeys(t *testing.T) {
 	for _, d := range []Dialect{Postgres, MySQL, MariaDB, SQLite} {
 		i := New(c, d).From[joinItem]().As("i")
 		p := i.LeftJoin[joinPerson]("p", "p.id = i.owner")
+		value := `"i"."id", "s"."person_id", "s"."hosp"`
+		if d == Postgres {
+			value = own
+		}
 		for _, tt := range []struct{ what, got, want string }{
 			{"a key of integers", order(p), own},
+			{"a key of integers and a value", order(i.LeftJoin[joinStay]("s", "s.person_id = i.owner AND s.hosp = ?", "h")), value},
 			{"with an order", order(p.OrderBy("p.name DESC")), `"p"."name" DESC, "i"."id" DESC`},
 			{"through a table before", order(p.LeftJoin[joinPerson]("q", "q.id = p.id")), own},
 			{"many after one", order(p.LeftJoin[joinStay]("s", "s.person_id = p.id")), `"i"."id", "s"."person_id", "s"."hosp"`},
