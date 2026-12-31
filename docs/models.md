@@ -168,12 +168,37 @@ func (Event) Indexes() []orm.Index {
 `comment=...` says in the database what a column means, for everybody who opens the table with another tool.
 
 - A new column gets its comment with it.
-- **On Postgres `AutoMigrate` and `Draft` also write it for a column that has none yet**, which changes no data. A user who does not
-  own the table cannot, and then the app starts as before.
-- MySQL and MariaDB take a comment only with the whole definition of the column. `Draft` writes that `ALTER TABLE` in a `-- NOTE`
-  for you to read and run; `AutoMigrate` leaves it out.
+- **`AutoMigrate` and `Draft` also write it for a column that has none yet**, which changes no data.
+- An app never fails to start over a comment: on Postgres a user who does not own the table cannot write one, and on MySQL and MariaDB
+  the server may refuse it. The app starts as before, and `Draft` still shows what is missing.
+- MySQL and MariaDB take a comment only with the whole definition of the column. The statement repeats the definition the server shows,
+  word for word, with `ALGORITHM=INSTANT`, which the server refuses when a row would have to change. It waits 2 seconds at most for a
+  table in use. A generated column, or one with a `CHECK` of its own or a backslash in its default, is left to you, and `Draft` names it in a `-- NOTE`.
 - **A comment that is in the database already stays**, whoever wrote it. `Draft` names the columns where it differs from the tag.
 - SQLite and D1 have no comments.
+
+### Comments in an API reference
+
+`orm.ColumnComments` gives the same texts to the API reference of [goichi](https://github.com/goichi-dev/goichi), so what a field means is
+written once:
+
+```go
+goichi.DocsConfig{
+	Enable: true,
+	Auto:   true,
+	DescribeFields: []func(reflect.Type, reflect.StructField) string{
+		orm.ColumnComments(Unit{}, Asset{}),
+	},
+}
+```
+
+- A field with `comment=` in its own tag has that text.
+- Another field, such as `unit_code` of a request, has the text of the column with that name in the models you list. When two of them
+  describe the column differently, or one does not describe it, the field has none and needs a `doc` tag.
+- A list, a map or a struct borrows only from a column of its own type, and a `bool` only from a `bool`.
+- A borrowed text can be less exact than one written beside the field: `department_name` of a repair is the department that reported it,
+  and the column only says "department". So put this function last in the list, after the comments of the code, or give such a field a `doc` tag.
+- **Whoever can open the reference reads these comments.** Do not list a model whose comments are for the team only.
 
 ### Columns that can be NULL
 
