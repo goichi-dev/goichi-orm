@@ -238,6 +238,9 @@ func TestCommentsKeepTheDefinition(t *testing.T) {
 		if err != nil || len(plan) != 2 {
 			t.Fatalf("plan %q %v", plan, err)
 		}
+		if draft, err := orm.Draft(ctx, db, commentParent{}, commentWide{}); err != nil || !strings.HasPrefix(draft, strings.Join(plan, ";\n")+";\n") {
+			t.Errorf("the draft lacks the statements: %q %v", draft, err)
+		}
 		if err := orm.AutoMigrate(ctx, db, commentParent{}, commentWide{}); err != nil || len(failed) != 0 {
 			t.Fatal(err, failed)
 		}
