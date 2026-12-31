@@ -177,6 +177,9 @@ type model struct {
 	tables []joinedTable
 	// twice are the names of columns that more than one of tables has.
 	twice map[string]bool
+	// ties are the keys that tell the rows of such a query apart, for an order: those of pk without
+	// the ones of a table whose row the join has settled.
+	ties []int
 }
 
 type column struct {

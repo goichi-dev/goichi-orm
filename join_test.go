@@ -309,3 +309,107 @@ func TestWhereIf(t *testing.T) {
 		t.Errorf("%s %v", c.query, c.args)
 	}
 }
+
+type joinUnit struct {
+	Code string `orm:"pk"`
+	Hosp string `orm:"pk"`
+	Name string
+}
+
+func (joinUnit) TableName() string { return "units" }
+
+type joinItem struct {
+	ID     int64
+	Unit   string
+	Sub    *string
+	Hosp   string
+	Owner  *int64
+	Number int64
+}
+
+func (joinItem) TableName() string { return "items" }
+
+// A table whose row the join settles adds nothing to an order but the time of the database.
+func TestJoinOrderKeys(t *testing.T) {
+	const own, both = `"i"."id"`, `"i"."id", "u"."code", "u"."hosp"`
+	ctx := context.Background()
+	c := &captured{}
+	order := func(q Table[joinItem]) string {
+		t.Helper()
+		c.query = ""
+		if _, err := q.Limit(5).Select[map[string]any](ctx, "i.id AS item"); err == nil || !strings.Contains(c.query, " ORDER BY ") {
+			t.Fatalf("no order in %q, %v", c.query, err)
+		}
+		_, after, _ := strings.Cut(c.query, " ORDER BY ")
+		after, _, _ = strings.Cut(after, " LIMIT ")
+		return strings.ReplaceAll(after, "`", `"`)
+	}
+	for _, tt := range []struct {
+		on   constSQL
+		args []any
+		want string
+	}{
+		{on: "i.unit = u.code AND u.hosp = i.hosp", want: own},
+		{on: "u.code = i.sub AND i.hosp = u.hosp", want: own},
+		{on: "U.Code = I.unit and u.hosp = i.hosp", want: own},
+		{on: "i.unit = u.code AND u.hosp = i.hosp AND u.name <> ?", args: []any{"x"}, want: own},
+		{on: "i.unit = u.code AND u.hosp = i.hosp AND i.owner IS NOT NULL AND (u.name = 'a' OR i.number > 3)", want: own},
+		{on: "i.unit = u.code", want: both},
+		{on: "i.unit = u.code AND i.unit = u.code", want: both},
+		{on: "i.unit = u.code AND i.hosp = i.unit", want: both},
+		{on: "i.unit = u.code AND u.hosp = ?", args: []any{"x"}, want: both},
+		{on: "i.unit = u.code AND u.hosp = u.name", want: both},
+		{on: "i.unit = u.code AND u.hosp <> i.hosp", want: both},
+		{on: "i.unit = u.code AND u.hosp <= i.hosp", want: both},
+		{on: "i.unit = u.code AND u.hosp < i.hosp", want: both},
+		{on: "i.unit = u.code AND u.name = i.hosp", want: both},
+		{on: "i.unit = u.code AND u.name = u.hosp", want: both},
+		{on: "i.unit = u.code AND u.hosp = i.number", want: both},
+		{on: "i.unit = u.code AND u.hosp = i.hosp OR u.name = i.hosp", want: both},
+		{on: "i.unit = u.code AND (u.hosp = i.hosp OR u.name = i.hosp)", want: both},
+		{on: "i.unit = u.code AND NOT u.hosp = i.hosp", want: both},
+		{on: "i.unit = u.code AND i.number BETWEEN 1 AND u.hosp = i.hosp", want: both},
+		{on: "i.unit = u.code AND CASE WHEN i.number = 1 AND u.hosp = i.hosp AND i.id = 2 THEN TRUE ELSE TRUE END", want: both},
+		{on: "i.unit = u.code AND u.hosp = i.hosp || u.name = i.hosp", want: both},
+		{on: "i.unit = u.code AND LOWER(u.hosp) = i.hosp", want: both},
+		{on: "i.unit = u.code AND u.hosp = i.hosp = TRUE", want: both},
+	} {
+		for _, d := range []Dialect{Postgres, MySQL, MariaDB, SQLite} {
+			want := tt.want
+			if d != Postgres {
+				want = both
+			}
+			i := New(c, d).From[joinItem]().As("i")
+			if got := order(i.LeftJoin[joinUnit]("u", tt.on, tt.args...)); got != want {
+				t.Errorf("%v: LeftJoin on %s: ORDER BY %s, want %s", d, tt.on, got, want)
+			}
+			if got := order(i.Join[joinUnit]("u", tt.on, tt.args...)); got != want {
+				t.Errorf("%v: Join on %s: ORDER BY %s, want %s", d, tt.on, got, want)
+			}
+			if got := order(i.RightJoin[joinUnit]("u", tt.on, tt.args...)); got != both {
+				t.Errorf("%v: RightJoin on %s: ORDER BY %s, want %s", d, tt.on, got, both)
+			}
+		}
+	}
+	for _, d := range []Dialect{Postgres, MySQL, MariaDB, SQLite} {
+		i := New(c, d).From[joinItem]().As("i")
+		p := i.LeftJoin[joinPerson]("p", "p.id = i.owner")
+		for _, tt := range []struct{ what, got, want string }{
+			{"a key of integers", order(p), own},
+			{"with an order", order(p.OrderBy("p.name DESC")), `"p"."name" DESC, "i"."id" DESC`},
+			{"through a table before", order(p.LeftJoin[joinPerson]("q", "q.id = p.id")), own},
+			{"many after one", order(p.LeftJoin[joinStay]("s", "s.person_id = p.id")), `"i"."id", "s"."person_id", "s"."hosp"`},
+			{"one after many", order(i.LeftJoin[joinStay]("s", "s.person_id = i.owner").LeftJoin[joinPerson]("p", "p.id = s.person_id")), `"i"."id", "s"."person_id", "s"."hosp"`},
+			{"one after RightJoin", order(i.RightJoin[joinStay]("s", "s.person_id = i.owner").LeftJoin[joinPerson]("p", "p.id = s.person_id")), `"i"."id", "s"."person_id", "s"."hosp"`},
+			{"|| is OR on MySQL", order(i.LeftJoin[joinPerson]("p", "i.number = 1 || i.number = 2 AND p.id = i.owner")), `"i"."id", "p"."id"`},
+			{"CrossJoin", order(i.CrossJoin[joinPerson]("p")), `"i"."id", "p"."id"`},
+		} {
+			if tt.got != tt.want {
+				t.Errorf("%v: %s: ORDER BY %s, want %s", d, tt.what, tt.got, tt.want)
+			}
+		}
+	}
+	if err := New(c, Postgres).From[joinItem]().As("i").Join[joinUnit]("u", "u.code = i.unit AND u.hosp = i.hosp").GroupBy("u.name").err; err != nil {
+		t.Error(err)
+	}
+}

@@ -205,7 +205,7 @@ func TestJoin(t *testing.T) {
 
 var joinKinds = []string{"Join", "LeftJoin", "RightJoin", "CrossJoin", "nothing"}
 
-func joinAs[J any](q orm.Table[joinPerson], kind int, alias, on string, args ...any) orm.Table[joinPerson] {
+func joinAs[J, T any](q orm.Table[T], kind int, alias, on string, args ...any) orm.Table[T] {
 	switch kind {
 	case 0:
 		return q.Join[J](orm.Unsafe(alias), orm.Unsafe(on), args...)

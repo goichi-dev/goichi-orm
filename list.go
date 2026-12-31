@@ -93,7 +93,7 @@ func (m *model) settled(sort Order) Order {
 	}
 	sort.terms = slices.Clone(sort.terms)
 	desc := sort.terms[len(sort.terms)-1].desc
-	for _, ci := range m.pk {
+	for _, ci := range m.rowKey() {
 		if name := m.cols[ci].name; !slices.ContainsFunc(sort.terms, func(t term) bool { return t.column == name }) {
 			sort.terms = append(sort.terms, term{column: name, desc: desc})
 		}

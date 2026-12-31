@@ -88,7 +88,9 @@ _, err = q.Delete(ctx)
   error, since they work on every row that meets the conditions.
 - `First`, `Page` and `Limit` add the primary key to the order, or sort by it when there is
   no `OrderBy`. Rows alike in the order would otherwise change places between two pages, and
-  one be shown twice and another never.
+  one be shown twice and another never. After a join that is the key of every table, but for one whose row `on` has
+  settled: `LeftJoin[Ward]("w", "w.id = p.ward_id")` finds one ward at most, so `w.id` would only cost time. That takes each
+  column of its key with `=`, a column of a table before it, and fields of one type. Texts settle it on Postgres only.
 - `OrderExpr` sorts by one expression, with `?` for its values, and another call sorts what is alike in it:
   `q.OrderExpr("id = ?", otherID).OrderBy("updated_at DESC, id")` puts that row last, as false comes before
   true. `ASC`, `DESC` and, on Postgres and SQLite, `NULLS FIRST` or `NULLS LAST` may follow it. A comma, a comment
