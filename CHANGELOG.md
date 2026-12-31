@@ -7,6 +7,14 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- `Limit`, `First`, `Page` and `SelectPage` of a query with joins sorted by the primary key of every joined table too, also where the
+  join had settled the row. The order was right and cost the database time: a list of 2,200 rows with 14 `LeftJoin`s took Postgres
+  46 ms where 40 do. A table is left out of the order when every column of its primary key equals a column of a table before it
+  in `on` or, on Postgres, one value. The rows and their order stay the same. On MySQL, MariaDB, SQLite and D1 this is for keys of integers only, as two texts
+  can be equal there and not the same.
+
 ## [0.14.0] - 2026-12-31
 
 ### Added

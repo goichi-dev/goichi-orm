@@ -502,7 +502,7 @@ func (t Table[T]) intoOrder(m *model, r *readList) (Order, error) {
 		}
 		return order, nil
 	}
-	last := m.pk
+	last := m.rowKey()
 	if grouped {
 		last = t.group
 	}

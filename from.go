@@ -571,8 +571,9 @@ func (m *model) keyOrder() (Order, error) {
 	if len(m.pk) == 0 {
 		return Order{}, fmt.Errorf("orm: %s has no primary key to sort by; add OrderBy", m.typ)
 	}
-	terms := make([]term, len(m.pk))
-	for i, ci := range m.pk {
+	key := m.rowKey()
+	terms := make([]term, len(key))
+	for i, ci := range key {
 		terms[i] = term{column: m.cols[ci].name}
 	}
 	return Order{terms: terms}, nil

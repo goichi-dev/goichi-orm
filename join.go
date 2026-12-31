@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"uuid"
 )
 
 var (
@@ -54,6 +55,8 @@ type joinKey struct {
 	next  *model
 	alias string
 	kind  string
+	// one says that a row has at most one of next.
+	one bool
 }
 
 // As gives T's table another name in the query, for conditions and columns that
@@ -178,17 +181,21 @@ func (t Table[T]) join(what, kind string, typ reflect.Type, alias string, on con
 	if m.tableNamed(alias) >= 0 {
 		return fail(fmt.Errorf("the query has a table %s already; give this one another name", alias))
 	}
-	m = m.with(next, given, kind)
+	before := m
+	m = before.with(next, given, kind, false)
 	if kind == joinCross {
 		t.named, t.on = m, &joinOn{prev: t.on}
 		return t
 	}
-	used, err := m.checkText(t.db.dialect, string(on))
+	used, tokens, err := m.readText(t.db.dialect, string(on))
 	if err != nil {
 		return fail(err)
 	}
 	if last := len(m.tables) - 1; !slices.Contains(used, last) || !slices.ContainsFunc(used, func(i int) bool { return i < last }) {
 		return fail(fmt.Errorf("the condition %q must compare a column of %s with one of another table, each with the name of its table, or every row meets every other", string(on), alias))
+	}
+	if kind != joinRight && m.settles(t.db.dialect, tokens, args) {
+		m = before.with(next, given, kind, true)
 	}
 	t.named = m
 	t.on = &joinOn{prev: t.on, cond: Where(on, args...)}
@@ -257,6 +264,7 @@ func (m *model) start(alias string) *model {
 	}
 	s.table = alias
 	s.add(m, joinedTable{alias: alias, typ: m.typ})
+	s.ties = s.pk
 	columns := func(d Dialect) string {
 		names := make([]string, len(s.cols))
 		for i, c := range s.cols {
@@ -270,8 +278,8 @@ func (m *model) start(alias string) *model {
 }
 
 // with is m and one more table.
-func (m *model) with(next *model, alias, kind string) *model {
-	key := joinKey{prev: m, next: next, alias: alias, kind: kind}
+func (m *model) with(next *model, alias, kind string, one bool) *model {
+	key := joinKey{prev: m, next: next, alias: alias, kind: kind, one: one}
 	if j, ok := models.Load(key); ok {
 		return j.(*model)
 	}
@@ -299,6 +307,10 @@ func (m *model) with(next *model, alias, kind string) *model {
 		on = ""
 	}
 	j.add(next, joinedTable{alias: alias, typ: next.typ, null: kind == joinLeft, from: ident{ansi: kind + from.ansi + on, mysql: kind + from.mysql + on}})
+	j.ties = m.ties
+	if !one {
+		j.ties = slices.Concat(m.ties, j.pk[len(m.pk):])
+	}
 	actual, _ := models.LoadOrStore(key, &j)
 	return actual.(*model)
 }
@@ -406,13 +418,119 @@ func (m *model) checkText(d Dialect, text string) (used []int, err error) {
 	if m.tables == nil {
 		return nil, nil
 	}
+	used, _, err = m.readText(d, text)
+	return used, err
+}
+
+// readText is checkText that also gives what text is made of.
+func (m *model) readText(d Dialect, text string) (used []int, tokens []listToken, err error) {
 	if p, err := parseCached(d, text, false); err != nil {
-		return nil, err
+		return nil, nil, err
 	} else if p.loose {
-		return nil, errors.New("orm: the parentheses do not match")
+		return nil, nil, errors.New("orm: the parentheses do not match")
 	}
 	l := &listReader{d: d, m: m}
-	return l.tablesIn(l.tokens(text), nil, true)
+	tokens = l.tokens(text)
+	used, err = l.tablesIn(tokens, nil, true)
+	return used, tokens, err
+}
+
+// rowKey are the columns that tell the rows apart, for an order.
+func (m *model) rowKey() []int {
+	if m.tables == nil {
+		return m.pk
+	}
+	return m.ties
+}
+
+// settles reports whether on, the condition of the last table, finds at most one row of it for
+// each row before: every column of its primary key equals a column of a table before it or, on
+// Postgres, one value. Its key
+// then says nothing more in an order, where every column costs the database time. What is not
+// plainly so is false, which costs that time only.
+func (m *model) settles(d Dialect, on []listToken, args []any) bool {
+	last := len(m.tables) - 1
+	values := d.kind == kindPostgres && !slices.ContainsFunc(args, func(arg any) bool { return !oneValue(arg) })
+	var key [8]int
+	found := key[:0]
+	for len(on) > 0 {
+		end := slices.IndexFunc(on, func(tok listToken) bool { return tok.is("AND") })
+		if end < 0 {
+			end = len(on)
+		}
+		part := on[:end]
+		on = on[min(end+1, len(on)):]
+		// OR, BETWEEN and CASE give an AND beside them another meaning, as || does on MySQL.
+		for i, tok := range part {
+			named := i > 0 && part[i-1].kind == '.' || i+1 < len(part) && part[i+1].kind == '.'
+			if tok.kind == 'w' && !named && !tok.is("IS", "NOT", "NULL", "TRUE", "FALSE", "IN", "LIKE") || strings.IndexByte("w(v.=<>!+-*/", tok.kind) < 0 {
+				return false
+			}
+		}
+		if len(part) == 5 && values {
+			name, is, value := part[:3], part[3], part[4]
+			if part[0].kind == 'v' {
+				name, is, value = part[2:], part[1], part[0]
+			}
+			if a, ok := m.columnAt(name); ok && is.kind == '=' && value.kind == 'v' && m.cols[a].at == last && slices.Contains(m.pk, a) && !slices.Contains(found, a) {
+				found = append(found, a)
+			}
+			continue
+		}
+		if len(part) != 7 || part[3].kind != '=' {
+			continue
+		}
+		a, okA := m.columnAt(part[:3])
+		b, okB := m.columnAt(part[4:])
+		if !okA || !okB {
+			continue
+		}
+		if m.cols[b].at == last {
+			a, b = b, a
+		}
+		if m.cols[a].at == last && m.cols[b].at < last && slices.Contains(m.pk, a) && !slices.Contains(found, a) && m.sameValues(d, a, b) {
+			found = append(found, a)
+		}
+	}
+	need := 0
+	for _, ci := range m.pk {
+		if m.cols[ci].at == last {
+			need++
+		}
+	}
+	return len(found) == need
+}
+
+// oneValue reports whether arg is plainly one value, not a list or a condition for its ?.
+func oneValue(arg any) bool {
+	switch arg.(type) {
+	case string, *string, int, *int, int32, *int32, int64, *int64, uuid.UUID, *uuid.UUID:
+		return true
+	}
+	return false
+}
+
+// columnAt is the column that three tokens name, as in p.id.
+func (m *model) columnAt(name []listToken) (int, bool) {
+	if name[0].kind != 'w' || name[1].kind != '.' || name[2].kind != 'w' {
+		return 0, false
+	}
+	return m.lookup(name[0].text, name[2].text)
+}
+
+// sameValues reports whether = finds at most one a, a column that is unique, for a value of b.
+// Two types, and on databases other than Postgres two collations, can make it find '1' and '01',
+// or two spellings of a name.
+func (m *model) sameValues(d Dialect, a, b int) bool {
+	bare := func(ci int) reflect.Type {
+		typ := m.field(ci)
+		if typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		return typ
+	}
+	typ := bare(a)
+	return typ == bare(b) && (d.kind == kindPostgres || isInteger(typ.Kind()))
 }
 
 func (l *listReader) tablesIn(all []listToken, used []int, check bool) ([]int, error) {
