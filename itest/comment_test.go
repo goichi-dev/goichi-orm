@@ -198,7 +198,7 @@ func TestCommentsKeepTheDefinition(t *testing.T) {
 			"CREATE TABLE comment_items_parent (code varchar(20) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY) DEFAULT CHARSET=utf8mb4",
 			`CREATE TABLE comment_items (id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY, parent varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT 'it''s, a',
 				price decimal(10,2) NOT NULL DEFAULT 1.50, up datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, kind enum('a','b') CHARACTER SET utf8mb4 NOT NULL DEFAULT 'b',
-				note text CHARACTER SET utf8mb4, small tinyint(1) NOT NULL DEFAULT 0, sum bigint GENERATED ALWAYS AS (id + 1) VIRTUAL,
+				note text CHARACTER SET utf8mb4, small tinyint(1) NOT NULL DEFAULT 0, sum bigint GENERATED ALWAYS AS (small + 1) VIRTUAL,
 				KEY comment_items_parent_idx (parent), CONSTRAINT comment_items_fk FOREIGN KEY (parent) REFERENCES comment_items_parent (code) ON DELETE CASCADE) DEFAULT CHARSET=latin1`,
 			"INSERT INTO comment_items_parent VALUES ('ก')",
 			"INSERT INTO comment_items (parent, note) VALUES ('ก', 'x')",
