@@ -196,7 +196,8 @@ type Ward struct {
 | `*string`, `sql.Null[string]` | `nil`, not valid | `""` |
 
 Take `nullable` when your program does not care whether a value is NULL or empty, and a pointer when it does: with `nullable` you
-cannot tell the two apart. Numbers, `bool` and `time.Time` work the same way.
+cannot tell the two apart. Numbers, `bool` and `time.Time` work the same way. **Give a `time.Time` that may be unset `nullzero`**: its zero
+value is the first of January of the year 1, which Postgres stores as that and MySQL refuses.
 
 **In a table where most columns can be NULL**, as in many a table that is older than its program, say it once for all of them, and tag
 the few that never are:

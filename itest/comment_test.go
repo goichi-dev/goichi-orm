@@ -69,7 +69,7 @@ type commentPlain struct {
 	ID    int64     `orm:"pk"`
 	Code  string    `orm:"size=20,default='-'"`
 	Total int32     `orm:"default=5"`
-	Seen  time.Time `orm:"nullable"`
+	Seen  time.Time `orm:"nullzero"`
 }
 
 func (commentPlain) TableName() string { return "comment_items" }
@@ -78,7 +78,7 @@ type commentLater struct {
 	ID    int64     `orm:"pk,comment=รหัส"`
 	Code  string    `orm:"size=20,default='-',comment='it''s a code, ไทย; -- ? $1'"`
 	Total int32     `orm:"default=5,comment=จำนวน"`
-	Seen  time.Time `orm:"nullable,comment=เห็นล่าสุด"`
+	Seen  time.Time `orm:"nullzero,comment=เห็นล่าสุด"`
 }
 
 func (commentLater) TableName() string { return "comment_items" }
