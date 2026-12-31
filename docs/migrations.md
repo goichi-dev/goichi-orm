@@ -141,8 +141,9 @@ key, declared unique keys and indexes), `ADD COLUMN` for a missing column,
 and `CREATE UNIQUE INDEX` or `CREATE INDEX` for a declared one the table lacks. It never
 drops, renames or changes what exists. Everything else `Check` would report,
 a column type it cannot choose and an index name already used for something
-else come out as `-- TODO` comments for you to settle by hand. It returns ""
-when there is nothing to write.
+else come out as `-- TODO` comments for you to settle by hand. A `-- NOTE` is
+something to know that `AutoMigrate` does not stop at, such as a
+[comment](models.md#comments-of-columns) that differs. It returns "" when there is nothing to write.
 
 | Go field | Postgres | MySQL / MariaDB |
 |---|---|---|

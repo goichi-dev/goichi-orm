@@ -37,6 +37,7 @@ func (pagedRow) TableName() string { return "orm_keyset_any" }
 // together are the list read at once.
 func TestKeysetRandom(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		t.Parallel()
 		db := orm.New(sqlDB, d)
 		dropAll(t, db, "orm_keyset_any")
 		fillPaged(t, db)
@@ -50,6 +51,7 @@ func TestKeysetRandom(t *testing.T) {
 }
 
 func TestKeysetRandomSQLite(t *testing.T) {
+	t.Parallel()
 	db, _ := emptySQLite(t, keysOn)
 	fillPaged(t, db)
 	walkPages(t, db)

@@ -62,6 +62,7 @@ func (a anyQuery) and(q orm.Table[anyRow], said string, c func(anyRow) bool) any
 // compares what they answer with the same conditions worked out in Go.
 func TestFromRandom(t *testing.T) {
 	forEach(t, func(t *testing.T, sqlDB *sql.DB, d orm.Dialect) {
+		t.Parallel()
 		db := orm.New(sqlDB, d)
 		dropAll(t, db, "orm_from_any")
 		checkRandom(t, db)
@@ -73,6 +74,7 @@ func TestFromRandom(t *testing.T) {
 }
 
 func TestFromRandomSQLite(t *testing.T) {
+	t.Parallel()
 	db, _ := emptySQLite(t, keysOn)
 	checkRandom(t, db)
 }

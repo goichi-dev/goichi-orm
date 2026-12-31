@@ -72,6 +72,7 @@ func nullsAfter[V any](a, b *V, desc bool, compare func(V, V) int) int {
 
 func TestFirstPerRandom(t *testing.T) {
 	forEachFirst(t, func(t *testing.T, db *orm.DB) {
+		t.Parallel()
 		ctx := context.Background()
 		seed := uint64(time.Now().UnixNano())
 		rounds := 150
