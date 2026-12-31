@@ -695,6 +695,8 @@ func (dr *draft) badComment(s string) string {
 		return "is not UTF-8"
 	case strings.ContainsRune(s, '\\') || strings.ContainsFunc(s, unicode.IsControl):
 		return "holds a backslash or a control character"
+	case dr.d.kind == kindMySQL && strings.ContainsFunc(s, func(r rune) bool { return r > 0xFFFF }):
+		return "holds an emoji or another character outside of utf8mb3, which " + dr.d.String() + " would keep as ?"
 	case dr.d.kind == kindMySQL && utf8.RuneCountInString(s) > 1024:
 		return "is longer than the 1024 characters " + dr.d.String() + " takes"
 	}

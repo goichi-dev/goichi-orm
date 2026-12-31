@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 var textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
@@ -244,7 +245,8 @@ func singleValue(t reflect.Type) bool {
 }
 
 // columnLine is the definition of a column in the text of SHOW CREATE TABLE, or "" when
-// something in it may not stand before a COMMENT.
+// something in it may not stand before a COMMENT. A backslash in a default means another
+// value in the sql_mode NO_BACKSLASH_ESCAPES, and SHOW CREATE TABLE writes it the same.
 func columnLine(text, quoted string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		def, ok := strings.CutPrefix(strings.TrimSpace(line), quoted+" ")
@@ -253,7 +255,7 @@ func columnLine(text, quoted string) string {
 		}
 		upper := strings.ToUpper(def)
 		if strings.Count(def, "'")%2 != 0 || strings.Contains(def, "/*") || strings.Contains(def, "--") ||
-			strings.ContainsAny(def, ";#\r") || strings.Contains(upper, "CHECK") || strings.Contains(upper, "GENERATED") || strings.Contains(upper, " COMMENT ") {
+			strings.ContainsAny(def, ";#\r\\") || !utf8.ValidString(def) || strings.Contains(upper, "CHECK") || strings.Contains(upper, "GENERATED") || strings.Contains(upper, " COMMENT ") {
 			return ""
 		}
 		return quoted + " " + strings.TrimSuffix(def, ",")

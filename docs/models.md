@@ -173,7 +173,7 @@ func (Event) Indexes() []orm.Index {
   the server may refuse it. The app starts as before, and `Draft` still shows what is missing.
 - MySQL and MariaDB take a comment only with the whole definition of the column. The statement repeats the definition the server shows,
   word for word, with `ALGORITHM=INSTANT`, which the server refuses when a row would have to change. It waits 2 seconds at most for a
-  table in use. A generated column, or one with a `CHECK` of its own, is left to you, and `Draft` names it in a `-- NOTE`.
+  table in use. A generated column, or one with a `CHECK` of its own or a backslash in its default, is left to you, and `Draft` names it in a `-- NOTE`.
 - **A comment that is in the database already stays**, whoever wrote it. `Draft` names the columns where it differs from the tag.
 - SQLite and D1 have no comments.
 
