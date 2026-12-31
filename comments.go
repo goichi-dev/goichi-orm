@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"encoding"
 	"errors"
 	"fmt"
@@ -162,8 +163,8 @@ func (db *DB) runComments(ctx context.Context, stmts []string) error {
 // such as one of a request, has the text of the column with the name in its json, query,
 // param, header or form tag, when every model with such a column says the same about it:
 // where one says something else or nothing, the answer is "". It is "" too for a list, a
-// map or a struct, unless the column has the same type. A model Check could not read
-// panics.
+// map or a struct, unless the column has the same type, and where only one of the two is
+// a bool. A model Check could not read panics.
 func ColumnComments(models ...any) func(owner reflect.Type, field reflect.StructField) string {
 	type said struct {
 		text string
@@ -185,7 +186,7 @@ func ColumnComments(models ...any) func(owner reflect.Type, field reflect.Struct
 		for _, c := range m.cols {
 			f := t.FieldByIndex(c.index)
 			names := []string{c.name}
-			if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" && name != "-" && name != c.name {
+			if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" && name != "-" {
 				names = append(names, name)
 			}
 			for _, name := range names {
@@ -219,7 +220,7 @@ func ColumnComments(models ...any) func(owner reflect.Type, field reflect.Struct
 }
 
 // sameThing reports whether a field can mean what a column of the same name does: a list
-// of units is not the code of one.
+// of units is not the code of one, and a number of withdrawals not the leave to withdraw.
 func sameThing(field, column reflect.Type) bool {
 	for field.Kind() == reflect.Pointer {
 		field = field.Elem()
@@ -227,7 +228,10 @@ func sameThing(field, column reflect.Type) bool {
 	for column.Kind() == reflect.Pointer {
 		column = column.Elem()
 	}
-	return field == column || singleValue(field) && singleValue(column)
+	if field == column || field.Kind() == reflect.Interface {
+		return true
+	}
+	return singleValue(field) && singleValue(column) && (field.Kind() == reflect.Bool) == (column.Kind() == reflect.Bool || column == reflect.TypeFor[sql.NullBool]())
 }
 
 // singleValue reports whether JSON writes t as a single value, such as a text or a time.

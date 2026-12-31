@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"database/sql"
 	"reflect"
 	"strings"
 	"testing"
@@ -45,15 +46,16 @@ func TestBadCommentIsANote(t *testing.T) {
 }
 
 type saidUnit struct {
-	ID     int64     `json:"id" orm:"pk,comment=รหัสหน่วย"`
-	Code   string    `json:"unit_code" orm:"code,comment=รหัส"`
-	Name   string    `json:"name" orm:"comment=ชื่อหน่วย"`
-	Type   string    `json:"type" orm:"comment=ชนิด"`
-	Tags   []string  `json:"tags" orm:"json,comment=ป้าย"`
-	Active *bool     `json:"active" orm:"comment=ใช้งาน"`
-	Bare   string    `json:"bare"`
-	Seen   time.Time `json:"seen" orm:"comment=เห็นล่าสุด"`
-	Secret string    `json:"-" orm:"comment=ลับ"`
+	ID     int64        `json:"id" orm:"pk,comment=รหัสหน่วย"`
+	Code   string       `json:"unit_code" orm:"code,comment=รหัส"`
+	Name   string       `json:"name" orm:"comment=ชื่อหน่วย"`
+	Type   string       `json:"type" orm:"comment=ชนิด"`
+	Tags   []string     `json:"tags" orm:"json,comment=ป้าย"`
+	Active *bool        `json:"active" orm:"comment=ใช้งาน"`
+	Bare   string       `json:"bare"`
+	May    sql.NullBool `json:"may" orm:"comment=อนุญาต"`
+	Seen   time.Time    `json:"seen" orm:"comment=เห็นล่าสุด"`
+	Secret string       `json:"-" orm:"comment=ลับ"`
 }
 
 func (saidUnit) TableName() string { return "said_units" }
@@ -87,6 +89,12 @@ func TestColumnCommentsOfFields(t *testing.T) {
 		{reflect.TypeFor[[]string](), `json:"tags"`, "ป้าย"},
 		{text, `json:"tags"`, ""},
 		{reflect.TypeFor[bool](), `json:"active"`, "ใช้งาน"},
+		{reflect.TypeFor[*bool](), `query:"active"`, "ใช้งาน"},
+		{reflect.TypeFor[bool](), `json:"may"`, "อนุญาต"},
+		{reflect.TypeFor[int64](), `json:"active"`, ""},
+		{text, `query:"active"`, ""},
+		{reflect.TypeFor[any](), `query:"active"`, "ใช้งาน"},
+		{reflect.TypeFor[bool](), `json:"type"`, ""},
 		{text, `json:"seen"`, "เห็นล่าสุด"},
 		{reflect.TypeFor[Date](), `json:"seen"`, "เห็นล่าสุด"},
 		{text, `json:"bare"`, ""},
