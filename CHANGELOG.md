@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-31
+
 ### Added
 
 - `comment=` also reaches a column that was there before it: on Postgres `AutoMigrate` and `Draft` write the comment where the database
