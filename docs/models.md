@@ -197,7 +197,7 @@ goichi.DocsConfig{
   describe the column differently, or one does not describe it, the field has none and needs a `doc` tag.
 - A list, a map or a struct borrows only from a column of its own type, and a `bool` only from a `bool`.
 - A borrowed text can be less exact than one written beside the field: `department_name` of a repair is the department that reported it,
-  and the column only says "department". Give such a field a `doc` tag, or put the comments of the code first in the list.
+  and the column only says "department". So put this function last in the list, after the comments of the code, or give such a field a `doc` tag.
 - **Whoever can open the reference reads these comments.** Do not list a model whose comments are for the team only.
 
 ### Columns that can be NULL

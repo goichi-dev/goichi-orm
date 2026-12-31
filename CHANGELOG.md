@@ -7,6 +7,8 @@ version is bumped for breaking changes.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-31
+
 ### Added
 
 - `ColumnComments` gives the API reference of goichi the `comment=` of the columns, so a field is described once. See
